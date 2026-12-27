@@ -11,13 +11,28 @@ const FILLERS: &[&str] = &[
 ];
 const TRAILERS: &[&str] = &["por favor", "por gentileza", "pra mim", "para mim", "ai", "agora", "aqui", "entao"];
 
+/// "colar" and "cola" are the same order. Infinitives become the form listed below.
+const INFINITIVES: &[(&str, &str)] = &[
+    ("abrir", "abre"), ("iniciar", "inicia"), ("acessar", "acessa"), ("entrar", "entra"), ("ir", "vai"),
+    ("pesquisar", "pesquisa"), ("procurar", "procura"), ("buscar", "busca"), ("tocar", "toca"), ("colocar", "coloca"),
+    ("botar", "bota"), ("clicar", "clica"), ("apertar", "aperta"), ("rolar", "rola"), ("descer", "desce"), ("subir", "sobe"),
+    ("voltar", "volta"), ("fechar", "fecha"), ("atualizar", "atualiza"), ("recarregar", "recarrega"), ("copiar", "copia"),
+    ("colar", "cola"), ("recortar", "recorta"), ("selecionar", "seleciona"), ("salvar", "salva"), ("desfazer", "desfaz"),
+    ("refazer", "refaz"), ("aumentar", "aumenta"), ("diminuir", "diminui"), ("abaixar", "abaixa"), ("pausar", "pausa"),
+    ("continuar", "continua"), ("pular", "pula"), ("passar", "passa"), ("tirar", "tira"), ("sair", "sai"), ("mutar", "muta"),
+    ("minimizar", "minimiza"), ("maximizar", "maximiza"), ("dar", "da"), ("digitar", "digita"), ("escrever", "escreve"),
+    ("mandar", "manda"), ("enviar", "envia"), ("ler", "le"), ("ver", "ve"), ("mostrar", "mostra"), ("resumir", "resume"),
+    ("baixar", "baixa"), ("comprar", "compra"), ("curtir", "curte"), ("comentar", "comenta"), ("apagar", "apaga"),
+    ("excluir", "exclui"), ("criar", "cria"), ("fazer", "faz"), ("explicar", "explica"), ("traduzir", "traduz"),
+];
+
 const OPEN: &[&str] = &[
-    "abra", "abre", "abrir", "inicie", "inicia", "acesse", "acessa", "entre em", "entra em", "entre no",
+    "abra", "abre", "inicie", "inicia", "acesse", "acessa", "entre em", "entra em", "entre no",
     "entra no", "entre na", "entra na", "vai para", "va para", "vai pro", "vai pra", "va pro", "va pra", "vai no", "va no",
 ];
-const SEARCH: &[&str] = &["pesquise", "pesquisa", "pesquisar", "procure", "procura", "procurar", "busque", "busca", "buscar"];
+const SEARCH: &[&str] = &["pesquise", "pesquisa", "procure", "procura", "busque", "busca"];
 const PLAY: &[&str] = &["toque", "toca", "coloque", "coloca", "bote", "bota", "ponha", "poe", "assista", "assiste"];
-const CLICK: &[&str] = &["clique", "clica", "clicar", "aperte", "aperta"];
+const CLICK: &[&str] = &["clique", "clica", "aperte", "aperta"];
 const ARTICLES: &[&str] = &["o", "a", "os", "as", "um", "uma", "meu", "minha", "meus", "minhas", "no", "na", "do", "da", "em", "por"];
 
 /// Verbs that show a second instruction follows, so the phrase isn't one command.
@@ -26,6 +41,28 @@ const NEXT_STEP: &[&str] = &[
     "mande", "manda", "envie", "envia", "feche", "fecha", "copie", "copia", "cole", "cola", "baixe", "baixa", "leia", "le",
     "resuma", "resume", "me", "depois", "pesquise", "pesquisa", "procure", "procura", "selecione", "seleciona", "entre", "entra",
     "salve", "salva", "mostre", "mostra", "veja", "ve", "role", "rola", "compre", "compra", "curta", "curte", "comente", "comenta",
+    "apague", "apaga", "exclua", "exclui", "crie", "cria", "faca", "faz", "explique", "explica", "traduza", "traduz",
+    "desca", "desce", "suba", "sobe", "volte", "volta", "recorte", "recorta", "minimize", "minimiza", "maximize", "maximiza",
+    "aumente", "aumenta", "diminua", "diminui", "abaixe", "abaixa", "pause", "pausa", "aperte", "aperta", "atualize", "atualiza", "bote", "bota",
+];
+
+const JOINERS: &[&str] = &["e", "depois", "entao", "ai"];
+
+const BARE_VERBS: &[&str] = &[
+    "pesquise", "pesquisa", "procure", "busque", "clique", "clica", "escreva", "digite", "digita", "mande", "abra", "abre", "selecione",
+];
+const REQUIREMENTS: &[&str] = &[
+    "precisa ser", "precisa ter", "precisa estar", "tem que", "tem de", "deve ser", "deve ter", "que seja", "que sejam", "que tenha",
+    "que custe", "que custem", "nao quero", "nao pode", "nao precisa", "eu quero", "eu nao quero", "so quero", "quero que", "no maximo", "no minimo",
+    "de preferencia", "ordena", "ordene", "filtra", "filtre", "exceto", "sem ser",
+];
+
+/// Conditions only before an amount: "até 5 mil", but not "de São Paulo até o Rio".
+const LIMITS: &[&str] = &["ate", "abaixo de", "acima de", "menos de", "mais de", "a partir de"];
+const AMOUNTS: &[&str] = &[
+    "r$", "$", "us$", "um", "dois", "duas", "tres", "quatro", "cinco", "seis", "sete", "oito", "nove", "dez", "quinze", "vinte", "trinta",
+    "quarenta", "cinquenta", "sessenta", "setenta", "oitenta", "noventa", "cem", "cento", "duzentos", "trezentos", "quatrocentos",
+    "quinhentos", "seiscentos", "setecentos", "oitocentos", "novecentos", "mil",
 ];
 
 struct Words {
@@ -35,13 +72,59 @@ struct Words {
 
 impl Words {
     fn new(text: &str) -> Self {
+        // How recognizers write names said with a Brazilian accent.
+        let heard = |w: String| match fold(&w).as_str() {
+            "ibei" | "ibay" | "ibey" | "ebei" | "ebey" | "ib" | "ibe" => "ebay".to_owned(),
+            "xopi" | "shopi" | "xope" | "shoppe" => "shopee".to_owned(),
+            "iutube" | "iutubi" | "youtub" => "youtube".to_owned(),
+            "uatsap" | "uotsap" | "zap" | "zapzap" | "whats" => "whatsapp".to_owned(),
+            _ => w,
+        };
         let spoken: Vec<String> = text
             .split_whitespace()
             .map(|w| w.trim_matches(|c: char| matches!(c, '.' | ',' | '!' | '?' | ';' | '…')).to_lowercase())
             .filter(|w| !w.is_empty())
+            .map(heard)
             .collect();
-        let plain = spoken.iter().map(|w| fold(w)).collect();
+        let plain = spoken
+            .iter()
+            .map(|w| {
+                let w = fold(w);
+                INFINITIVES.iter().find(|(verb, _)| *verb == w).map_or(w, |(_, base)| (*base).to_owned())
+            })
+            .collect();
         Self { spoken, plain }
+    }
+
+    /// Where this instruction ends and the next one starts: "… e cola", "… pesquise por",
+    /// "… precisa ser até".
+    fn next_instruction(&self) -> Option<(usize, usize)> {
+        let word = |i: usize| self.plain.get(i).map(String::as_str).unwrap_or_default();
+        let searching = self.after(SEARCH).is_some();
+        (1..self.plain.len()).find_map(|i| {
+            if JOINERS.contains(&word(i)) {
+                let next = i + self.plain[i..].iter().take_while(|w| JOINERS.contains(&w.as_str())).count();
+                if NEXT_STEP.contains(&word(next)) || self.requirement_at(next) {
+                    return Some((i, next));
+                }
+            }
+            // Live text has no commas. These verbs hardly ever follow a name by accident.
+            let verb = i >= 2 && BARE_VERBS.contains(&word(i)) && !ARTICLES.contains(&word(i - 1)) && word(i - 1) != "de";
+            (verb || searching && i >= 2 && self.requirement_at(i)).then_some((i, i))
+        })
+    }
+
+    /// "precisa ser", "até 5 mil", "não quero": a condition, not more words to search.
+    fn requirement_at(&self, i: usize) -> bool {
+        let Some(rest) = self.plain.get(i..) else { return false };
+        let begins = |phrase: &&&str| {
+            let words: Vec<_> = phrase.split(' ').collect();
+            rest.len() >= words.len() && rest.iter().zip(&words).all(|(a, b)| a == b)
+        };
+        REQUIREMENTS.iter().any(|r| begins(&r)) || LIMITS.iter().find(begins).is_some_and(|limit| {
+            rest.get(limit.split(' ').count())
+                .is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()) || AMOUNTS.contains(&n.as_str()))
+        })
     }
 
     fn slice(&self, from: usize, to: usize) -> Self {
@@ -167,11 +250,118 @@ pub fn canonical(text: &str) -> Option<String> {
     Some(format!("open {}", place(&target.plain()).map_or_else(|| target.spoken(), str::to_owned)))
 }
 
+/// Splits "abre o eBay, pesquisa carros antigos, até 5 mil" into its instructions.
+/// Every one stands alone: the second becomes "pesquisa carros antigos no ebay".
+pub fn steps(text: &str) -> Vec<String> {
+    split(text)
+}
+
+/// Like [`steps`], but opening a site only to search it is a single step.
+pub fn direct_steps(text: &str) -> Vec<String> {
+    let mut steps = steps(text);
+    if steps.len() > 1 && opened_site(&steps[0]).is_some_and(|site| searched_site(&steps[1]) == Some(site)) {
+        steps.remove(0);
+    }
+    steps
+}
+
+/// Steps of an unfinished sentence that can no longer change: the user already moved on.
+pub fn settled_steps(partial: &str) -> Vec<String> {
+    let mut steps = split(partial);
+    steps.pop();
+    // Keep only what may run mid-sentence: opening something and searching a site.
+    let local = steps.iter().take_while(|s| canonical(s).is_some_and(|c| c.starts_with("open ") || c.starts_with("search "))).count();
+    steps.truncate(local);
+    // Google and YouTube home pages are useless when a search comes next.
+    if steps.first().is_some_and(|s| matches!(opened_site(s), Some("google" | "youtube"))) {
+        let all = split(partial);
+        if all.get(1).is_some_and(|next| Words::new(next).after(SEARCH).is_some()) {
+            steps.remove(0);
+        }
+    }
+    steps
+}
+
+/// The name at the start of an unfinished sentence, when nobody extends it into another
+/// one. Trust it only after the live text stays the same for a moment.
+pub fn named_app(partial: &str) -> Option<String> {
+    const WHOLE_NAMES: &[&str] = &[
+        "calculator", "notepad", "whatsapp", "spotify", "discord", "gmail", "github", "instagram", "netflix",
+        "twitch", "chatgpt", "telegram", "facebook", "gerenciador de tarefas", "file explorer", "painel de controle",
+    ];
+    let command = Words::new(partial).spoken();
+    canonical(&command)?.strip_prefix("open ").is_some_and(|t| WHOLE_NAMES.contains(&t)).then_some(command)
+}
+
+fn split(text: &str) -> Vec<String> {
+    // Commas from the final transcript separate instructions too. Live text has none.
+    let mut out: Vec<String> = Vec::new();
+    let mut site = None;
+    for part in text.split([',', ';']) {
+        let mut rest = Words::new(part);
+        while !rest.plain.is_empty() {
+            let joined = rest.plain.iter().take_while(|w| JOINERS.contains(&w.as_str())).count();
+            if joined < rest.plain.len() {
+                rest = rest.slice(joined, rest.plain.len());
+            }
+            let (end, next) = rest.next_instruction().unwrap_or((rest.plain.len(), rest.plain.len()));
+            let step = rest.slice(0, end);
+            rest = rest.slice(next, rest.plain.len());
+            let mut spoken = step.spoken();
+            if let (Some(name), true) = (site, step.after(SEARCH).is_some() && searched_site(&spoken).is_none()) {
+                spoken = format!("{spoken} no {name}");
+            }
+            site = opened_site(&spoken).or_else(|| searched_site(&spoken)).or(site);
+            out.push(spoken);
+        }
+    }
+    out
+}
+
+struct Site {
+    names: &'static [&'static str],
+    home: &'static str,
+    /// Results page, with `{}` for the words. Spaces become `+`, or `-` where noted.
+    results: &'static str,
+    dashes: bool,
+}
+
+const SITES: &[Site] = &[
+    Site { names: &["youtube"], home: "youtube", results: "https://www.youtube.com/results?search_query={}", dashes: false },
+    Site { names: &["google", "navegador", "chrome", "google chrome", "internet", "web"], home: "google", results: "https://www.google.com/search?q={}", dashes: false },
+    Site { names: &["ebay", "e bay"], home: "https://www.ebay.com/", results: "https://www.ebay.com/sch/i.html?_nkw={}", dashes: false },
+    Site { names: &["amazon"], home: "https://www.amazon.com.br/", results: "https://www.amazon.com.br/s?k={}", dashes: false },
+    Site { names: &["mercado livre", "mercadolivre"], home: "https://www.mercadolivre.com.br/", results: "https://lista.mercadolivre.com.br/{}", dashes: true },
+    Site { names: &["olx"], home: "https://www.olx.com.br/", results: "https://www.olx.com.br/brasil?q={}", dashes: false },
+    Site { names: &["shopee"], home: "https://shopee.com.br/", results: "https://shopee.com.br/search?keyword={}", dashes: false },
+    Site { names: &["github"], home: "github", results: "https://github.com/search?q={}", dashes: false },
+    Site { names: &["wikipedia"], home: "https://pt.wikipedia.org/", results: "https://pt.wikipedia.org/w/index.php?search={}", dashes: false },
+    Site { names: &["reddit"], home: "reddit", results: "https://www.reddit.com/search/?q={}", dashes: false },
+];
+
+fn site(name: &str) -> Option<&'static Site> {
+    SITES.iter().find(|s| s.names.contains(&name))
+}
+
+fn opened_site(step: &str) -> Option<&'static str> {
+    let target = Words::new(step).trimmed().after(OPEN)?.without_articles().plain();
+    site(&target).map(|s| s.names[0])
+}
+
+fn searched_site(step: &str) -> Option<&'static str> {
+    let words = Words::new(step).trimmed();
+    words.after(SEARCH)?;
+    SITES.iter().find(|s| s.names.iter().any(|n| {
+        [format!("no {n}"), format!("na {n}"), format!("pelo {n}")].iter()
+            .any(|p| words.ends(p).is_some() || words.after(SEARCH).is_some_and(|r| r.starts(p).is_some()))
+    })).map(|s| s.names[0])
+}
+
 /// True when a phrase already is a whole command, so waiting for more speech is pointless.
 pub fn is_complete_command(text: &str) -> bool {
     canonical(text).is_some_and(|c| {
         // Names and searches can keep growing ("procura gatos no YouTube ... fofos").
-        !c.starts_with("where is ") && !c.contains("search ") && !c.starts_with("play ")
+        !c.starts_with("where is ") && !c.starts_with("search ") && !c.starts_with("play ") && !c.contains('?')
     })
 }
 
@@ -185,6 +375,9 @@ pub fn is_risky_button(label: &str) -> bool {
 }
 
 fn place(name: &str) -> Option<&'static str> {
+    if let Some(site) = site(name).filter(|s| s.home.starts_with("https:")) {
+        return Some(site.home);
+    }
     Some(match name {
         "calculadora" => "calculator",
         "bloco de notas" => "notepad",
@@ -209,49 +402,61 @@ fn place(name: &str) -> Option<&'static str> {
 }
 
 fn search(words: &Words) -> Option<String> {
-    let youtube = ["no youtube", "pelo youtube"];
-    let google = ["no google", "na internet", "na web", "no navegador", "no chrome"];
     // "abre o youtube e procura X" is one search, not two steps.
     if let Some(rest) = words.after(OPEN) {
         let rest = rest.without_articles();
-        for (sites, english) in [(&["youtube"][..], "search youtube for "), (&["google", "navegador", "chrome", "google chrome"][..], "search google for ")] {
-            let Some(tail) = rest.after(sites) else { continue };
+        for s in SITES {
+            let Some(tail) = rest.after(s.names) else { continue };
             let tail = tail.after(&["e", "e depois", "depois"]).and_then(|t| t.after(SEARCH));
             if let Some(query) = tail.and_then(query) {
-                return Some(format!("{english}{query}"));
+                return Some(results(s, &query));
             }
         }
         return None;
     }
-    let playing = words.after(PLAY);
+    let playing = words.after(PLAY).is_some();
     let rest = words.after(SEARCH).or_else(|| words.after(PLAY))?;
-    for (places, site) in [(&youtube[..], "youtube"), (&google[..], "google")] {
-        let text = if let Some(tail) = rest.after(places) {
-            Some(tail)
-        } else {
-            places.iter().filter_map(|p| rest.ends(p)).min().map(|n| rest.slice(0, n))
-        };
+    for s in SITES {
+        let places: Vec<String> = s.names.iter().flat_map(|n| [format!("no {n}"), format!("na {n}"), format!("pelo {n}")]).collect();
+        let places: Vec<&str> = places.iter().map(String::as_str).collect();
+        let text = rest.after(&places)
+            .or_else(|| places.iter().filter_map(|p| rest.ends(p)).min().map(|n| rest.slice(0, n)));
         if let Some(query) = text.and_then(query) {
-            return match (playing.is_some(), site) {
+            return match (playing, s.names[0]) {
                 (true, "youtube") => Some(format!("play {query} on youtube")),
                 (true, _) => None,
-                _ => Some(format!("search {site} for {query}")),
+                _ => Some(results(s, &query)),
             };
         }
     }
     None
 }
 
+fn results(site: &Site, query: &str) -> String {
+    if matches!(site.names[0], "youtube" | "google") {
+        return format!("search {} for {query}", site.names[0]);
+    }
+    let mut text = String::new();
+    for b in query.bytes() {
+        match b {
+            b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-' => text.push(b as char),
+            b' ' => text.push(if site.dashes { '-' } else { '+' }),
+            b => text.push_str(&format!("%{b:02X}")),
+        }
+    }
+    format!("open {}", site.results.replace("{}", &text))
+}
+
 fn query(words: Words) -> Option<String> {
     let skip = words.after(&["por", "sobre", "o video de", "um video de", "um video sobre", "o video", "a musica", "uma musica de", "um video do", "um video da"]);
     let words = skip.unwrap_or(words);
-    (!words.plain.is_empty() && !words.has_next_step() && !matches!(words.plain().as_str(), "isso" | "algo" | "um video" | "uma musica" | "musica" | "video"))
+    (!words.plain.is_empty() && !words.has_next_step() && !(1..words.plain.len()).any(|i| words.requirement_at(i)) && !matches!(words.plain().as_str(), "isso" | "algo" | "um video" | "uma musica" | "musica" | "video"))
         .then(|| words.spoken())
 }
 
 fn shortcut(plain: &str) -> Option<&'static str> {
     // "role a página para baixo", "desce um pouco", "sobe mais"...
-    let scroll = ["role", "rola", "rolar", "desca", "desce", "suba", "sobe"].iter()
+    let scroll = ["role", "rola", "desca", "desce", "suba", "sobe"].iter()
         .find_map(|v| plain.strip_prefix(v).filter(|r| r.is_empty() || r.starts_with(' ')).map(|r| (*v, r)));
     if let Some((verb, rest)) = scroll {
         let mut rest = rest.trim().to_owned();
@@ -277,7 +482,7 @@ fn shortcut(plain: &str) -> Option<&'static str> {
     Some(match plain {
         "vai para o topo" | "volta para o topo" | "volta pro topo" | "vai pro topo" => "scroll to top",
         "vai para o final" | "vai pro final" | "vai para o fim" | "vai pro fim" => "scroll to bottom",
-        "volta" | "volte" | "voltar" | "volta a pagina" | "volta uma pagina" | "volta para a pagina anterior"
+        "volta" | "volte" | "volta a pagina" | "volta uma pagina" | "volta para a pagina anterior"
         | "volte para a pagina anterior" | "pagina anterior" => "go back",
         "avanca a pagina" | "avanca uma pagina" | "proxima pagina" => "go forward",
         "atualiza a pagina" | "atualize a pagina" | "recarrega a pagina" | "recarregue a pagina"
@@ -291,13 +496,16 @@ fn shortcut(plain: &str) -> Option<&'static str> {
         | "volta pra aba anterior" => "previous tab",
         "reabre a aba" | "reabra a aba" | "reabre a ultima aba" | "abre a aba que eu fechei"
         | "abre a ultima aba fechada" => "reopen tab",
-        "desfaz" | "desfaca" | "desfazer" | "desfaz isso" => "undo",
-        "refaz" | "refaca" | "refazer" | "refaz isso" => "redo",
-        "copia" | "copie" | "copiar" | "copia isso" | "copie isso" | "copia esse texto" | "copie esse texto" => "copy",
-        "cola" | "cole" | "colar" | "cola isso" | "cole isso" => "paste",
+        "desfaz" | "desfaca" | "desfaz isso" => "undo",
+        "refaz" | "refaca" | "refaz isso" => "redo",
+        "copia" | "copie" | "copia isso" | "copie isso" | "copia esse texto" | "copie esse texto" => "copy",
+        "cola" | "cole" | "cola isso" | "cole isso" | "cola la" | "cole la" | "cola nele" | "cole nele"
+        | "cola o codigo" | "cole o codigo" | "cola o texto" | "cole o texto" | "cola o link" | "cole o link"
+        | "cola o conteudo" | "cole o conteudo" | "cola o que eu copiei" | "cole o que eu copiei"
+        | "cola o que esta copiado" | "cole o que esta copiado" => "paste",
         "recorta" | "recorte" | "recorta isso" | "recorte isso" => "cut",
-        "seleciona tudo" | "selecione tudo" | "selecionar tudo" => "select all",
-        "salva" | "salve" | "salvar" | "salva isso" | "salva o arquivo" | "salve o arquivo" => "save",
+        "seleciona tudo" | "selecione tudo" => "select all",
+        "salva" | "salve" | "salva isso" | "salva o arquivo" | "salve o arquivo" => "save",
         "aumenta o zoom" | "aumente o zoom" | "da zoom" | "mais zoom" => "zoom in",
         "diminui o zoom" | "diminua o zoom" | "tira o zoom" | "menos zoom" => "zoom out",
         "aperta enter" | "aperte enter" | "da enter" | "aperta o enter" => "press enter",
@@ -312,7 +520,7 @@ fn shortcut(plain: &str) -> Option<&'static str> {
         | "minimize essa janela" => "minimize window",
         "maximiza" | "maximize" | "maximiza a janela" | "maximize a janela" | "maximiza essa janela"
         | "maximize essa janela" => "maximize window",
-        "pausa" | "pause" | "pausar" | "pausa o video" | "pause o video" | "pausa a musica" | "pause a musica" => "pause video",
+        "pausa" | "pause" | "pausa o video" | "pause o video" | "pausa a musica" | "pause a musica" => "pause video",
         "da play" | "de play" | "continua o video" | "continue o video" | "despausa" | "continua a musica"
         | "continue a musica" | "volta o video" => "play video",
         "muta" | "mute" | "tira o som" | "tire o som" | "muta o video" => "mute",
@@ -348,6 +556,7 @@ mod tests {
             ("Pausa o vídeo.", "pause video"),
             ("Pesquisa receita de pão no YouTube", "search youtube for receita de pão"),
             ("Pesquise no Google como instalar mods", "search google for como instalar mods"),
+            ("Pesquisa tênis na Shopee", "open https://shopee.com.br/search?keyword=t%C3%AAnis"),
             ("Abre o YouTube e procura um vídeo de receita de bolo.", "search youtube for receita de bolo"),
             ("Abra o navegador e pesquise a previsão do tempo para amanhã.", "search google for a previsão do tempo para amanhã"),
             ("Toca Legião Urbana no YouTube", "play legião urbana on youtube"),
@@ -371,6 +580,59 @@ mod tests {
         ] {
             let got = canonical(spoken);
             assert!(got.is_none() || spoken == "Desce" && got.as_deref() == Some("scroll down"), "{spoken}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn splits_instructions_without_breaking_names_or_searches() {
+        let cut = |s: &str| steps(s).join(" | ");
+        assert_eq!(cut("Abrir bloco de notas e colar o código."), "abrir bloco de notas | colar o código");
+        assert_eq!(cut("Abre o Discord, e depois manda oi para o João"), "abre o discord | manda oi para o joão");
+        assert_eq!(cut("Seleciona tudo e copia e fecha a aba"), "seleciona tudo | copia | fecha a aba");
+        assert_eq!(cut("Manda mensagem para o João e a Maria"), "manda mensagem para o joão e a maria");
+        assert_eq!(direct_steps("Abre o YouTube e procura receita de pão"), ["procura receita de pão no youtube"]);
+        assert_eq!(canonical("colar o código").as_deref(), Some("paste"));
+        assert_eq!(canonical("Colar o código do João no site"), None);
+    }
+
+    #[test]
+    fn requirements_stay_out_of_the_search() {
+        let request = "Abra o eBay, pesquise por carros antigos, precisa ser até 5000 dólares, não quero carros da Ford.";
+        assert_eq!(steps(request), [
+            "abra o ebay", "pesquise por carros antigos no ebay", "precisa ser até 5000 dólares", "não quero carros da ford",
+        ]);
+        assert_eq!(direct_steps(request).len(), 3);
+        assert_eq!(canonical("abra o ebay").as_deref(), Some("open https://www.ebay.com/"));
+        assert_eq!(
+            canonical("pesquise por carros antigos no ebay").as_deref(),
+            Some("open https://www.ebay.com/sch/i.html?_nkw=carros+antigos"),
+        );
+        assert_eq!(
+            canonical("procura cafeteira elétrica no mercado livre").as_deref(),
+            Some("open https://lista.mercadolivre.com.br/cafeteira-el%C3%A9trica"),
+        );
+        // The same request as live text, without commas, growing word by word.
+        let live = "abra o ebay pesquise por carros antigos precisa ser até cinco mil dólares não quero carros da ford";
+        assert_eq!(settled_steps(live), ["abra o ebay", "pesquise por carros antigos no ebay"]);
+        assert_eq!(settled_steps("abra o ebay pesquise"), ["abra o ebay"]);
+        assert_eq!(settled_steps("abra o ebay pesquise por carros"), ["abra o ebay"]);
+        assert!(settled_steps("abra o ebay").is_empty());
+        assert_eq!(settled_steps("Abra Ib, pesquise por carros antigos, precisa ser até"), ["abra ebay", "pesquise por carros antigos no ebay"]);
+        assert_eq!(steps("Pesquisa no Google a distância de São Paulo até o Rio").len(), 1);
+        assert_eq!(steps("Pesquisa tênis no Mercado Livre até 200 reais").len(), 2);
+    }
+
+    #[test]
+    fn opens_mid_sentence_only_when_the_name_is_settled() {
+        assert_eq!(settled_steps("abrir bloco de notas e colar"), ["abrir bloco de notas"]);
+        assert_eq!(settled_steps("Abre o Photoshop e cria um arquivo"), ["abre o photoshop"]);
+        assert_eq!(settled_steps("abre o youtube e clica no primeiro"), ["abre o youtube"]);
+        assert_eq!(settled_steps("abre o youtube e procura receita de bolo e clica no primeiro"), ["procura receita de bolo no youtube"]);
+        assert_eq!(named_app("abrir bloco de notas").as_deref(), Some("abrir bloco de notas"));
+        for wait in ["abrir bloco", "abre o photoshop", "abre o google", "abre o youtube e", "abre o youtube e procura",
+            "abre o youtube e procura receita de", "não abre o bloco de notas e cola", "manda mensagem e abre o discord", "fecha a aba e abre outra", ""] {
+            assert!(settled_steps(wait).is_empty(), "{wait}");
+            assert_eq!(named_app(wait), None, "{wait}");
         }
     }
 

@@ -28,6 +28,9 @@ pub enum SteerSignal {
     PrepareSession,
     /// The user stopped for a moment. The text so far may not be final.
     SpeechPause,
+    /// An app or site named in a sentence that is still being spoken. Only starts a new
+    /// task. A running one ignores it and waits for the whole sentence.
+    FirstStep,
     DirectLocal,
     AppendDependency,
     ParallelPrep,
@@ -183,6 +186,12 @@ impl SteerEvent {
         }
     }
 
+    pub fn first_step(command: impl Into<String>) -> Self {
+        let command = command.into();
+        let words = command.split_whitespace().count();
+        Self { signal: SteerSignal::FirstStep, ..Self::voice_partial(command.clone(), command, words) }
+    }
+
     pub fn speech_pause(heard: impl Into<String>) -> Self {
         Self { signal: SteerSignal::SpeechPause, ..Self::prepare_session(heard) }
     }
@@ -300,7 +309,7 @@ impl SteerEvent {
     }
 
     pub fn is_user_intent(&self) -> bool {
-        matches!(
+        self.signal != SteerSignal::FirstStep && matches!(
             self.source,
             SteerSource::VoicePartial
                 | SteerSource::VoiceFinal

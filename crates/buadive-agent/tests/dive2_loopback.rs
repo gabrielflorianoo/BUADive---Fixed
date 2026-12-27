@@ -14,7 +14,7 @@ use buadive_providers::ProviderEngine;
 use buadive_uia::UiaEngine;
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 fn shared_uia() -> UiaEngine {
@@ -216,6 +216,106 @@ async fn one_step_portuguese_commands_run_at_once_without_a_model() {
         let run = traces.get_run(&out.run_id).unwrap();
         assert_eq!((run.metrics.model_calls, run.metrics.local_actions), (0, 1), "{command}");
         eprintln!("[PT BENCH] {command:?} in {} ms", out.total_ms);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens Notepad"]
+async fn app_opens_while_the_user_talks_and_the_rest_follows_without_a_model() {
+    let hub = SteeringHub::new();
+    let traces = TraceStore::new();
+    let harness = AgentHarness::new(
+        ProviderEngine::new(),
+        ToolExecutor::new(shared_uia(), None, AppCatalog::new_indexed()),
+        traces.clone(),
+        hub.clone(),
+    );
+    let mut cfg = AppConfig::default();
+    cfg.provider = ProviderKind::OpenAiByok;
+    cfg.model = "offline-test".into();
+    cfg.byok.openai_base_url = "http://127.0.0.1:1/v1".into();
+    cfg.byok.openai_api_key = "test-key".into();
+    cfg.animate_cursor = false;
+    cfg.network_health_monitoring = false;
+
+    for (sentence, actions) in [("Abrir o bloco de notas.", 1), ("Abra o bloco de notas e cole o código.", 2)] {
+        let mut events = hub.subscribe();
+        let first = buadive_core::SteerEvent::first_step("abrir bloco de notas").in_session(5).in_utterance(1);
+        assert!(harness.opens_something(&first));
+        let (talking, said_at) = (hub.clone(), Arc::new(Mutex::new(None)));
+        let said = said_at.clone();
+        tokio::spawn(async move {
+            // The user needs three more seconds to finish the sentence.
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            *said.lock().unwrap() = Some(std::time::Instant::now());
+            let words = sentence.split_whitespace().count();
+            talking.send(buadive_core::SteerEvent::voice_final(sentence, words).in_session(5).in_utterance(1));
+        });
+        let started = std::time::Instant::now();
+        let out = harness.run_with_events(first, cfg.clone(), None, None, &mut events).await.unwrap();
+        let run = traces.get_run(&out.run_id).unwrap();
+        assert!(out.success, "{}", out.summary);
+        assert_eq!((run.metrics.model_calls, run.metrics.local_actions), (0, actions), "{sentence}");
+        let opened = run.metrics.first_effect_ms.unwrap();
+        assert!(opened < 2900, "Notepad opened after the sentence: {opened} ms");
+        eprintln!("[SPEAKING BENCH] {sentence:?}: open at {opened} ms, end of speech at {} ms, done at {} ms",
+            (said_at.lock().unwrap().unwrap() - started).as_millis(), started.elapsed().as_millis());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens the default browser"]
+async fn search_runs_during_the_sentence_and_the_model_gets_all_conditions_at_once() {
+    use buadive_core::SteerEvent;
+    // One scripted reply: the model must finish in a single call.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let prompt = Arc::new(Mutex::new(String::new()));
+    let seen = prompt.clone();
+    let server = tokio::spawn(async move {
+        let (sock, _) = listener.accept().await.unwrap();
+        let mut reader = BufReader::new(sock);
+        let request = read_http_request(&mut reader).await;
+        *seen.lock().unwrap() = request;
+        let mut sock = reader.into_inner();
+        sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").await.unwrap();
+        sock.write_all(sse_chunk("{\"done\":\"Resultados filtrados.\"}").as_bytes()).await.unwrap();
+    });
+    let hub = SteeringHub::new();
+    let traces = TraceStore::new();
+    let harness = AgentHarness::new(
+        ProviderEngine::new(),
+        ToolExecutor::new(shared_uia(), None, AppCatalog::new_indexed()),
+        traces.clone(),
+        hub.clone(),
+    );
+    let mut cfg = AppConfig::default();
+    cfg.provider = ProviderKind::OpenAiByok;
+    cfg.model = "scripted".into();
+    cfg.byok.openai_base_url = format!("http://{addr}/v1");
+    cfg.byok.openai_api_key = "test-key".into();
+    cfg.animate_cursor = false;
+    cfg.network_health_monitoring = false;
+
+    let mut events = hub.subscribe();
+    let part = |text: &str| SteerEvent::first_step(text).in_session(5).in_utterance(1);
+    let (talking, second) = (hub.clone(), part("pesquise por carros antigos no ebay"));
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        talking.send(second);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let text = "Abra o eBay, pesquise por carros antigos, precisa ser até 5000 dólares, não quero carros da Ford.";
+        talking.send(SteerEvent::voice_final(text, 16).in_session(5).in_utterance(1));
+    });
+    let out = harness.run_with_events(part("abra o ebay"), cfg, None, None, &mut events).await.unwrap();
+    server.await.unwrap();
+    let run = traces.get_run(&out.run_id).unwrap();
+    assert_eq!((run.metrics.model_calls, run.metrics.local_actions), (1, 2), "{}", out.summary);
+    let urls: Vec<_> = run.events.iter().filter_map(|e| e.tool_args.as_ref()?.get("url")?.as_str().map(str::to_owned)).collect();
+    assert_eq!(urls, ["https://www.ebay.com/", "https://www.ebay.com/sch/i.html?_nkw=carros+antigos"]);
+    let prompt = prompt.lock().unwrap();
+    for condition in ["precisa ser até 5000 dólares", "não quero carros da ford", "Still to do"] {
+        assert!(prompt.contains(condition), "missing {condition}");
     }
 }
 

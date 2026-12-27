@@ -314,6 +314,9 @@ pub fn launch_with_catalog_state(
     }
 
     let cmd = command(goal);
+    if let Some(url) = cmd.strip_prefix("open ").filter(|url| url.starts_with("https://")) {
+        return Some(("open_url", json!({"url": url})));
+    }
     if let Some(action) = switch_target_action(&cmd, is_final, apps) {
         return Some(action);
     }
@@ -738,6 +741,19 @@ fn direct_folder_or_web_search(goal: &str, is_final: bool) -> Option<LocalLaunch
 /// "open google docs and", "open calculator and", or "open blender, delete the cube"
 /// so the browser or desktop app opens in <25ms WHILE the user keeps speaking!
 pub fn early_launch(input: &buadive_core::SteerEvent, apps: Option<&AppCatalog>) -> Option<LocalLaunch> {
+    if input.is_final {
+        // Portuguese requests with several parts, such as "abre o eBay, pesquisa carros
+        // antigos, até 5 mil". The first part runs now and the rest follows.
+        let steps = buadive_core::portuguese::direct_steps(&input.text);
+        if steps.len() > 1 && buadive_core::portuguese::canonical(&steps[0]).is_some() {
+            if let Some((tool, args)) = launch_with_catalog_state(&steps[0], true, apps) {
+                return Some(LocalLaunch { tool, args, has_trailing_clause: true });
+            }
+            if let Some(launch) = direct_folder_or_web_search(&steps[0], true) {
+                return Some(LocalLaunch { has_trailing_clause: true, ..launch });
+            }
+        }
+    }
     if let Some(special) = direct_folder_or_web_search(&input.text, input.is_final) {
         return Some(special);
     }
@@ -787,6 +803,34 @@ pub fn early_launch(input: &buadive_core::SteerEvent, apps: Option<&AppCatalog>)
         }
     }
     None
+}
+
+/// Opening something is reversible and shows at once whether it worked.
+pub(crate) fn is_opening(launch: &LocalLaunch) -> bool {
+    matches!(launch.tool, "open_app" | "open_url" | "open_path" | "switch_tab")
+}
+
+/// A later instruction of the same sentence that needs neither the model nor the screen.
+pub(crate) fn follow_up(step: &str, more: bool, apps: Option<&AppCatalog>) -> Option<LocalLaunch> {
+    let words = step.split_whitespace().count();
+    let launch = early_launch(&buadive_core::SteerEvent::voice_final(step, words), apps)?;
+    (!launch.has_trailing_clause && !buadive_providers::is_consequential_step(launch.tool, &launch.args))
+        .then_some(LocalLaunch { has_trailing_clause: more, ..launch })
+}
+
+/// Instructions still to run after `done`, the actions already taken while the user spoke.
+/// If the live text was wrong, the whole sentence runs, or `None` when that needs the model.
+pub(crate) fn remaining_steps(sentence: &str, done: &[(&'static str, Value)], apps: Option<&AppCatalog>) -> Option<Vec<String>> {
+    let steps = buadive_core::portuguese::steps(sentence);
+    for steps in [&steps, &buadive_core::portuguese::direct_steps(sentence)] {
+        let matches = steps.len() >= done.len() && steps.iter().zip(done).all(|(step, done)| {
+            follow_up(step, false, apps).is_some_and(|l| (l.tool, &l.args) == (done.0, &done.1))
+        });
+        if matches {
+            return Some(steps[done.len()..].to_vec());
+        }
+    }
+    steps.iter().all(|s| follow_up(s, false, apps).is_some()).then_some(steps)
 }
 
 /// Location questions point to an existing control or text. Preserve filenames and punctuation.
@@ -1065,6 +1109,32 @@ mod tests {
         }
         // Mid-sentence, "volta" may still become "volta para o WhatsApp".
         assert!(early_launch(&SteerEvent::voice_partial("Volta", "Volta", 1), None).is_none());
+    }
+
+    #[test]
+    fn a_whole_sentence_can_run_without_the_model() {
+        let done = [launch("abrir bloco de notas").unwrap()];
+        let rest = remaining_steps("Abra o bloco de notas e cole o código.", &done, None).unwrap();
+        assert_eq!(rest, ["cole o código"]);
+        assert_eq!(follow_up(&rest[0], false, None).unwrap().args["keys"], "ctrl+v");
+        assert_eq!(remaining_steps("Abra o bloco de notas.", &done, None).unwrap().len(), 0);
+        // Heard wrong while speaking: the finished sentence decides.
+        let youtube = [launch("abre o youtube").unwrap()];
+        assert_eq!(remaining_steps("Abre o YouTube e procura receita de bolo.", &youtube, None).unwrap().len(), 1);
+        assert!(remaining_steps("Abra a calculadora e some dois mais dois", &done, None).is_none());
+        // Two parts ran during the sentence. Only the conditions are left for the model.
+        let request = "Abra o eBay, pesquise por carros antigos, precisa ser até 5000 dólares, não quero carros da Ford.";
+        let done = [launch("abra o ebay").unwrap(), launch("pesquise por carros antigos no ebay").unwrap()];
+        assert_eq!(remaining_steps(request, &done, None).unwrap(), ["precisa ser até 5000 dólares", "não quero carros da ford"]);
+        // Heard only at the end: go straight to the results.
+        let first = early_launch(&buadive_core::SteerEvent::voice_final(request, 16), None).unwrap();
+        assert_eq!(first.args["url"], "https://www.ebay.com/sch/i.html?_nkw=carros+antigos");
+        assert!(first.has_trailing_clause);
+        assert_eq!(remaining_steps(request, &[(first.tool, first.args)], None).unwrap().len(), 2);
+        // These need the model or the screen.
+        for step in ["escreve um poema", "clica no primeiro vídeo", "manda oi para o joão"] {
+            assert!(follow_up(step, false, None).is_none(), "{step}");
+        }
     }
 
     #[test]

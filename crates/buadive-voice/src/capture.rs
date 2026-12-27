@@ -487,6 +487,7 @@ fn run_continuous_listening(
     let mut utterance_pcm: Vec<f32> = Vec::with_capacity(16_000);
     // Every frame of the phrase, pauses included, for the precise pass.
     let mut phrase: Vec<f32> = Vec::with_capacity(64_000);
+    let mut opening = Opening::default();
     let mut voiced_frames = 0usize;
     let session_clock = Instant::now();
     let session = crate::steerer::next_session();
@@ -557,6 +558,7 @@ fn run_continuous_listening(
                     utterance_pcm.clear();
                     phrase.clear();
                     voiced_frames = 0;
+                    opening = Opening::default();
                     sent_partial.clear();
                     speech_epoch = hub.cancel_epoch();
                     steerer.reset();
@@ -603,14 +605,22 @@ fn run_continuous_listening(
             }
             let mut command_done = false;
             if let Some(worker) = precise.as_deref_mut().filter(|w| w.available()) {
-                if quiet_frames >= COMMAND_PAUSE_FRAMES {
+                if opening.checking {
+                    // The precise model is reading the part of the sentence said so far.
+                    if let Some(text) = worker.peek().map(str::to_owned) {
+                        opening.steps = buadive_core::portuguese::settled_steps(&text);
+                        opening.checking = false;
+                        worker.cancel();
+                    }
+                } else if quiet_frames >= COMMAND_PAUSE_FRAMES {
                     // "Abra a calculadora" needs no more words. Longer requests get the full pause.
                     command_done = worker.peek().is_some_and(buadive_core::portuguese::is_complete_command);
                 }
-                if voiced {
+                if voiced && !opening.checking {
                     // Still talking: the early attempt is missing words.
                     worker.cancel();
                 } else if quiet_frames == EARLY_PASS_FRAMES && voiced_frames >= MIN_VOICED_FRAMES {
+                    opening.checking = false;
                     worker.submit(&phrase, corrector.vocabulary())?;
                 }
             }
@@ -621,7 +631,9 @@ fn run_continuous_listening(
             {
                 let text = stt.feed_voiced(&frame, voiced)?;
                 let trimmed = text.trim();
+                opening.unchanged += 1;
                 if !trimmed.is_empty() && trimmed != last_partial {
+                    opening.unchanged = 0;
                     last_partial = trimmed.to_string();
                     ui.write().partial_transcript = last_partial.clone();
 
@@ -708,6 +720,25 @@ fn run_continuous_listening(
                 }
             }
 
+            if matches!(stt, TranscribeEngine::Vosk(_)) {
+                if voiced && opening.should_check(&last_partial) {
+                    if let Some(worker) = precise.as_deref_mut().filter(|w| w.available() && !w.pending()) {
+                        worker.submit(&phrase, corrector.vocabulary())?;
+                        opening.checking = true;
+                        opening.checks += 1;
+                    }
+                }
+                while let Some(command) = opening.next(&last_partial, voiced) {
+                    if speech_epoch == hub.cancel_epoch()
+                        && !speech_guard.is_likely_self_echo(&command, false)
+                        && speaker_verifier.verify(&utterance_pcm, false).should_accept_for_capture()
+                    {
+                        tracing::info!("Running while the user speaks: {command:?}");
+                        hub.send(SteerEvent::first_step(command).in_session(session).in_utterance(utterance));
+                    }
+                }
+            }
+
             // Wall-clock gaps between recognizer updates are not pauses. On a
             // loaded CPU, several voiced frames can share the same transcript.
             let vad_done = ended || quiet_frames >= silence_limit;
@@ -717,7 +748,7 @@ fn run_continuous_listening(
                     // A click or cough is too short to be a word.
                     Some(_) if voiced_frames < MIN_VOICED_FRAMES => Some(String::new()),
                     Some(worker) => {
-                        if !worker.pending() {
+                        if !worker.pending() || std::mem::take(&mut opening.checking) {
                             worker.submit(&phrase, corrector.vocabulary())?;
                         }
                         worker.finish(|| listening_flag.load(Ordering::SeqCst))
@@ -814,6 +845,74 @@ const EARLY_PASS_FRAMES: usize = 6;
 const COMMAND_PAUSE_FRAMES: usize = 12;
 /// 128 ms of voice, shorter than any spoken command.
 const MIN_VOICED_FRAMES: usize = 4;
+
+/// Finds the parts of a sentence that can run before the sentence ends.
+#[derive(Default)]
+struct Opening {
+    sent: usize,
+    /// The precise model is busy with the unfinished sentence.
+    checking: bool,
+    checks: usize,
+    checked_words: usize,
+    /// Frames since the live text last changed.
+    unchanged: usize,
+    /// Settled parts, as heard by the precise model.
+    steps: Vec<String>,
+}
+
+impl Opening {
+    /// Live text often mishears ("para calcular" for "abra a calculadora"). When another
+    /// part of the sentence seems to start, the precise model reads what was said so far.
+    /// The limit keeps long dictation from using the processor all the time.
+    fn should_check(&mut self, live: &str) -> bool {
+        const BOUNDARIES: [&str; 14] = ["e", "depois", "então", "aí", "pesquise", "pesquisa", "pesquisar", "procure", "procura",
+            "clique", "clica", "até", "precisa", "não"];
+        let words: Vec<_> = live.split_whitespace().collect();
+        let boundary = words.iter().skip(self.checked_words.max(2)).any(|w| BOUNDARIES.contains(w));
+        if self.checking || self.checks >= 4 || !boundary || words.len() < self.checked_words + 2 {
+            return false;
+        }
+        self.checked_words = words.len();
+        true
+    }
+
+    /// The next part to run. Live text is trusted only for the name of an app or site,
+    /// never for what to search.
+    fn next(&mut self, live: &str, voiced: bool) -> Option<String> {
+        use buadive_core::portuguese::{canonical, named_app, settled_steps};
+        let step = self.steps.get(self.sent).cloned().or_else(|| {
+            if self.sent > 0 { return None; }
+            let first = settled_steps(live).into_iter().next()
+                .filter(|s| canonical(s).is_some_and(|c| !c.contains('?') && !c.starts_with("search ")));
+            // 256 ms without a longer name, while the user is still talking.
+            first.or_else(|| (voiced && self.unchanged >= 8).then(|| named_app(live)).flatten())
+        })?;
+        self.sent += 1;
+        Some(step)
+    }
+}
+
+#[test]
+fn parts_of_a_sentence_run_before_it_ends() {
+    let mut o = Opening::default();
+    assert_eq!(o.next("abrir bloco de notas", true), None);
+    o.unchanged = 8;
+    assert_eq!(o.next("abrir bloco de notas", false), None);
+    assert_eq!(o.next("abrir bloco de notas", true).as_deref(), Some("abrir bloco de notas"));
+    assert_eq!(o.next("abrir bloco de notas e colar", true), None);
+
+    let mut o = Opening::default();
+    assert!(!o.should_check("abra o ibei"));
+    assert!(o.should_check("abra o ibei pesquise por"));
+    o.steps = vec!["abra o ebay".into(), "pesquise por carros antigos no ebay".into()];
+    assert_eq!(o.next("", true).as_deref(), Some("abra o ebay"));
+    assert_eq!(o.next("", true).as_deref(), Some("pesquise por carros antigos no ebay"));
+    assert_eq!(o.next("abra o discord e manda", true), None);
+    assert!(!o.should_check("abra o ibei pesquise por carros antigos"));
+    assert!(o.should_check("abra o ibei pesquise por carros antigos precisa ser"));
+    // A misheard search in the live text never runs.
+    assert_eq!(Opening::default().next("procura receita de bolo no youtube e clica", true), None);
+}
 
 fn is_cancel_command(text: &str) -> bool {
     let clean: String = text

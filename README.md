@@ -46,7 +46,7 @@ If the model is slow, the notch reports the wait after six seconds. A connection
 
 ## How it works
 
-BUA Dive saves time by deciding which work Windows can do locally and which decisions need a model. A finished one-step command, such as "abra a calculadora" or "scroll down", runs at once without the model. Before the first local action of a longer request, the selected model must answer a short readiness check. This request can add latency and count against your provider quota. A model-planned run uses its first valid plan as the check. A drawing can take a whole sequence of actions before the agent checks its work.
+BUA Dive saves time by deciding which work Windows can do locally and which decisions need a model. A finished one-step command, such as "abra a calculadora" or "scroll down", runs at once without the model. In a spoken request, the parts that open or search something run while you are still talking, and the model gets everything left in one turn. Before the first local action of a longer request, the selected model must answer a short readiness check. This request can add latency and count against your provider quota. A model-planned run uses its first valid plan as the check. A drawing can take a whole sequence of actions before the agent checks its work.
 
 | What you ask for | What runs under the hood |
 | --- | --- |

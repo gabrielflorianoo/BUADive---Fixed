@@ -108,9 +108,10 @@ pub async fn run_cli_turn_with_opts(
                 "stream-json".into(),
                 "--verbose".into(),
                 "--include-partial-messages".into(),
-                "--effort".into(),
-                req.effort.as_str().into(),
             ]);
+            if !crate::claude_stream::answers_without_thinking(&req.model) {
+                args.extend(["--effort".into(), req.effort.as_str().into()]);
+            }
             if !req.model.is_empty() && req.model != "default" {
                 args.push("--model".into());
                 args.push(req.model.clone());

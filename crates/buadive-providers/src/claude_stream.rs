@@ -61,6 +61,9 @@ impl LiveClaudeProcess {
             cmd.env_clear()
                 .envs(account_env(&ProviderKind::Claude, account)?);
         }
+        if answers_without_thinking(model) {
+            cmd.env("MAX_THINKING_TOKENS", "0");
+        }
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
 
@@ -390,6 +393,13 @@ impl WarmClaudeClient {
     }
 }
 
+/// Claude Code can't turn thinking off on Haiku 5.5 and other current models, where effort
+/// is the only control. Haiku 4.5 still allows it and has no effort levels.
+/// https://code.claude.com/docs/en/model-config
+pub(crate) fn answers_without_thinking(model: &str) -> bool {
+    model.trim().starts_with("claude-haiku-4-5")
+}
+
 pub(crate) fn build_claude_stream_args(model: &str, effort: ReasoningEffort) -> Vec<String> {
     let mut args = vec![
         "-p".to_string(),
@@ -406,9 +416,11 @@ pub(crate) fn build_claude_stream_args(model: &str, effort: ReasoningEffort) -> 
         "--no-session-persistence".into(),
         "--system-prompt".into(),
         CLAUDE_COMPACT_BASE_PROMPT.into(),
-        "--effort".into(),
-        effort.as_str().into(),
     ];
+    if !answers_without_thinking(model) {
+        args.push("--effort".into());
+        args.push(effort.as_str().into());
+    }
     if !model.is_empty() && model != "default" {
         args.push("--model".into());
         args.push(model.to_string());
@@ -513,6 +525,12 @@ mod tests {
         assert!(args.contains(&"--disable-slash-commands".to_string()));
         assert!(args.contains(&"xhigh".to_string()));
         assert!(args.contains(&"claude-sonnet-5-6".to_string()));
+
+        let args = build_claude_stream_args("claude-haiku-5-5", ReasoningEffort::Low);
+        assert!(args.windows(2).any(|a| a == ["--effort", "low"]));
+        assert!(!answers_without_thinking("claude-haiku-5-5"));
+        assert!(answers_without_thinking("claude-haiku-4-5"));
+        assert!(!build_claude_stream_args("claude-haiku-4-5", ReasoningEffort::Low).contains(&"--effort".to_string()));
 
         let msg = build_claude_user_message(
             "Click Send",

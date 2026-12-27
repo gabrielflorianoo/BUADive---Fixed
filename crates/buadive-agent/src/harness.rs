@@ -10,7 +10,7 @@ use crate::verify::VerificationTracker;
 use anyhow::Result;
 use buadive_core::{
     diagnose_provider_error, diagnose_slow_turn, AppConfig, FailureDiagnosis, RunTrace,
-    SteerEvent, SteerSource, SteeringHub, TraceEvent, TraceEventKind, TraceStore,
+    SteerEvent, SteerSignal, SteerSource, SteeringHub, TraceEvent, TraceEventKind, TraceStore,
     VerificationState,
 };
 use buadive_cursor::{emergency_release_all_inputs, DiveLensStore};
@@ -201,6 +201,11 @@ impl AgentHarness {
         if let Some(ref snap) = ctx.snapshot {
             self.record_snapshot_visit(snap);
         }
+    }
+
+    /// True when the words name an installed app, a known site or a folder.
+    pub fn opens_something(&self, ev: &SteerEvent) -> bool {
+        crate::local::early_launch(ev, Some(&self.executor.apps)).is_some_and(|l| crate::local::is_opening(&l))
     }
 
     /// The user paused, so a command is probably about to arrive. Do now whatever the
@@ -499,6 +504,10 @@ impl AgentHarness {
         let mut last_tool_sig = String::new();
         let mut repeat_count = 0usize;
         let mut recovery_note = String::new();
+        // First action of a spoken sentence, then the instructions after it that need no model.
+        let mut opened_while_speaking = false;
+        let mut spoken_actions: Vec<(&'static str, serde_json::Value)> = Vec::new();
+        let mut local_steps: std::collections::VecDeque<String> = Default::default();
         let mut needs_visual_verify = false;
         let mut verify_passes = 0usize;
         const MAX_VISUAL_VERIFY_PASSES: usize = 2;
@@ -874,6 +883,64 @@ impl AgentHarness {
 
             self.live_status.write().step = step;
 
+            // The app opened while the user was talking. Hear the rest before planning.
+            if opened_while_speaking && input.signal == SteerSignal::FirstStep && local_steps.is_empty() {
+                self.live_status.write().thinking_text = "Listening…".into();
+                tokio::select! {
+                    biased;
+                    _ = self.hub.cancelled() => {
+                        final_summary = "Cancelled by user.".into();
+                        break;
+                    }
+                    // The next part of the same sentence.
+                    Some(ev) = next_spoken(steer_rx) => {
+                        if ev.signal == SteerSignal::FirstStep {
+                            if ev.utterance == input.utterance {
+                                local_steps.push_back(ev.text);
+                            }
+                        } else if let Some(change) = agenda::route(&input, &ev) {
+                            transition = Some(change);
+                            continue 'planning;
+                        } else {
+                            let mut notes = Vec::new();
+                            self.apply_steer_event(&run_id, step, &ev, &mut input, &mut committed_prefix, &mut notes);
+                            task_record.ingest_utterance(&input);
+                        }
+                    }
+                    // Nothing understandable followed. The app the user asked for is open.
+                    _ = tokio::time::sleep(Duration::from_secs(30)) => {
+                        final_success = !last_action_report.is_empty();
+                        final_summary = std::mem::take(&mut last_action_report);
+                        break;
+                    }
+                }
+            }
+            if input.is_final && !spoken_actions.is_empty() {
+                let done = std::mem::take(&mut spoken_actions);
+                match crate::local::remaining_steps(&input.text, &done, Some(&self.executor.apps)) {
+                    Some(steps) if steps.is_empty() => {
+                        final_success = true;
+                        verification_state = VerificationState::Verified;
+                        final_summary = std::mem::take(&mut last_action_report);
+                        self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::RunCompleted,
+                            "Done", &final_summary).with_duration(started.elapsed().as_millis() as u64));
+                        break;
+                    }
+                    Some(steps) => {
+                        // One plan for everything left, instead of one turn per condition.
+                        recovery_note = format!(
+                            "The start of the request already ran. Still to do: {}. Handle all of it together, in one batch.",
+                            steps.iter().map(|s| format!("\"{s}\"")).collect::<Vec<_>>().join("; ")
+                        );
+                        local_steps = steps.into();
+                    }
+                    None => recovery_note = format!(
+                        "While the user was still speaking, this already ran: {}. The full request is: \"{}\". Don't repeat it, and ignore it if it was a mishearing.",
+                        last_action_report.lines().next().unwrap_or_default(), input.text
+                    ),
+                }
+            }
+
             let pending_launch = if round == 1 && pinned_hwnd.is_none() {
                 crate::local::early_launch(&input, Some(&self.executor.apps))
                     .map(|action| (input.clone(), action))
@@ -884,7 +951,7 @@ impl AgentHarness {
             while let Ok(ev) = steer_rx.try_recv() {
                 if ev.source == SteerSource::DomChange {
                     dom_steers.push(ev);
-                } else if ev.signal != buadive_core::SteerSignal::SpeechPause {
+                } else if !matches!(ev.signal, SteerSignal::SpeechPause | SteerSignal::FirstStep) {
                     if let Some(change) = agenda::route(&input, &ev) {
                         transition = Some(change);
                         continue 'planning;
@@ -915,11 +982,23 @@ impl AgentHarness {
                 self.apply_steer_event(&run_id, step, &ev, &mut input, &mut committed_prefix, &mut steer_notes);
             }
 
-            if last_action_report.is_empty() && pinned_hwnd.is_none() {
+            let speaking = input.signal == SteerSignal::FirstStep;
+            let more_steps = speaking || local_steps.len() > 1;
+            let queued = local_steps.pop_front()
+                .and_then(|s| crate::local::follow_up(&s, more_steps, Some(&self.executor.apps)));
+            if queued.is_none() {
+                // From here on the model sees the whole request and what is already done.
+                local_steps.clear();
+            }
+            if (last_action_report.is_empty() || queued.is_some()) && pinned_hwnd.is_none() {
                 // GS1-inspired deterministic controller: handles status queries ("What's left?"),
                 // filler prep, missing-composer targeted UIA escalation, consequential auth checks,
                 // and fast local actions before touching the cloud planner!
-                let ctrl_decision = controller::decide(&input, last_snap.as_ref(), Some(&self.executor.apps));
+                let ctrl_decision = if queued.is_some() {
+                    ControllerDecision::WaitForSpeech { reason: "Next instruction of the same sentence.".into() }
+                } else {
+                    controller::decide(&input, last_snap.as_ref(), Some(&self.executor.apps))
+                };
                 match &ctrl_decision {
                     ControllerDecision::Stop => {
                         self.hub.request_cancel();
@@ -1000,8 +1079,9 @@ impl AgentHarness {
 
                 let prefix = pending_launch.filter(|(first, _)| input.extends(first));
                 let has_more = prefix.is_some();
-                let direct = prefix
-                    .map(|(_, action)| action)
+                let is_queued = queued.is_some();
+                let direct = queued
+                    .or_else(|| prefix.map(|(_, action)| action))
                     .or_else(|| {
                         if !cfg.controller_observation_mode {
                             match &ctrl_decision {
@@ -1034,7 +1114,15 @@ impl AgentHarness {
                             }
                         })
                     });
-                let standalone = !has_more && direct.as_ref().is_some_and(|d| !needs_model_check(&input, d));
+                let standalone = is_queued
+                    || direct.as_ref().is_some_and(|d| (!has_more || crate::local::is_opening(d)) && !needs_model_check(&input, d));
+                if standalone && !model_ready && direct.as_ref().is_some_and(|d| d.has_trailing_clause) {
+                    // The model is probably next, so get its session ready meanwhile.
+                    let (p, kind, model, effort) = (providers.clone(), cfg.provider.clone(), cfg.model.clone(), cfg.reasoning_effort);
+                    tokio::spawn(async move {
+                        let _ = p.warm_up_session(kind, &model, effort, SYSTEM_PROMPT).await;
+                    });
+                }
                 if !model_ready && !standalone && (direct.is_some() || crate::bot::requested(&input.text)) {
                     // Scoped ReadinessCache with single-flight coalescing (DIVE2.md §1):
                     // Reuses verified session readiness in 0ms; when unknown, holds desktop actions
@@ -1184,6 +1272,10 @@ impl AgentHarness {
                     let tool = launch.tool;
                     let args = launch.args;
                     let has_trailing = has_more || launch.has_trailing_clause;
+                    opened_while_speaking |= speaking;
+                    if speaking || !is_queued && has_trailing && input.is_final {
+                        spoken_actions.push((tool, args.clone()));
+                    }
                     let local_rev = exec_gate.next_plan_revision();
                     let local_key = ActionKey {
                         run_id: run_id.clone(),
@@ -1254,7 +1346,11 @@ impl AgentHarness {
                                     final_summary = "Cancelled by user.".into();
                                     break None;
                                 }
-                                Some(ev) = next_user_intent(steer_rx) => {
+                                Some(ev) = next_spoken(steer_rx) => {
+                                    if ev.signal == SteerSignal::FirstStep {
+                                        if speaking && ev.utterance == input.utterance { local_steps.push_back(ev.text); }
+                                        continue;
+                                    }
                                     if let Some(change) = agenda::route(&input, &ev) {
                                         let _ = emergency_release_all_inputs();
                                         transition = Some(change);
@@ -1315,7 +1411,9 @@ impl AgentHarness {
                             }
                             let mut redirected = has_trailing || local_steered_in_flight;
                             while let Ok(ev) = steer_rx.try_recv() {
-                                if ev.is_user_intent() {
+                                if speaking && ev.signal == SteerSignal::FirstStep && ev.utterance == input.utterance {
+                                    local_steps.push_back(ev.text);
+                                } else if ev.is_user_intent() {
                                     if let Some(change) = agenda::route(&input, &ev) {
                                         transition = Some(change);
                                         continue 'planning;
@@ -3269,6 +3367,17 @@ impl AgentHarness {
     }
 }
 
+/// Like [`next_user_intent`], but also returns the parts of a sentence still being spoken.
+async fn next_spoken(rx: &mut tokio::sync::broadcast::Receiver<SteerEvent>) -> Option<SteerEvent> {
+    loop {
+        match rx.recv().await {
+            Ok(ev) if ev.is_user_intent() || ev.signal == SteerSignal::FirstStep => return Some(ev),
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+            _ => {}
+        }
+    }
+}
+
 async fn next_user_intent(rx: &mut tokio::sync::broadcast::Receiver<SteerEvent>) -> Option<SteerEvent> {
     loop {
         match rx.recv().await {
@@ -3317,7 +3426,11 @@ fn apply_cumulative_voice_update(
 /// A finished one-step command never uses the model, so it can't stop halfway when the
 /// model is unavailable. Everything else waits until the model is known to answer.
 fn needs_model_check(input: &SteerEvent, launch: &crate::local::LocalLaunch) -> bool {
-    !input.is_final || launch.has_trailing_clause || crate::bot::requested(&input.text)
+    // Opening the first thing the user names is reversible, and a spoken request should
+    // show a result while the user is still talking. A typed one can wait for the check.
+    let spoken_opening = matches!(input.source, SteerSource::VoicePartial | SteerSource::VoiceFinal)
+        && crate::local::is_opening(launch);
+    crate::bot::requested(&input.text) || !spoken_opening && (!input.is_final || launch.has_trailing_clause)
 }
 
 #[test]
@@ -3325,9 +3438,11 @@ fn only_finished_one_step_commands_skip_the_model_check() {
     let check = |ev: SteerEvent| needs_model_check(&ev, &crate::local::early_launch(&ev, None).unwrap());
     assert!(!check(SteerEvent::voice_final("Abra a calculadora", 3)));
     assert!(!check(SteerEvent::voice_final("Open Calculator", 2)));
-    assert!(check(SteerEvent::voice_final("Open Calculator and type 5", 5)));
-    assert!(check(SteerEvent::voice_final("Abre o YouTube e clica no primeiro vídeo", 8)));
-    assert!(check(SteerEvent::voice_partial("Open YouTube and", "Open YouTube and", 3)));
+    assert!(check(SteerEvent::text_final("Open Calculator and type 5", 5)));
+    assert!(check(SteerEvent::voice_final("Desce um pouco e clica no primeiro vídeo", 8)));
+    // Spoken: open right away, even before the sentence ends.
+    assert!(!check(SteerEvent::voice_final("Abre o YouTube e clica no primeiro vídeo", 8)));
+    assert!(!check(SteerEvent::first_step("abrir bloco de notas")));
 }
 
 fn is_explicit_correction(text: &str) -> bool {

@@ -331,6 +331,11 @@ fn run_gui(rt: tokio::runtime::Runtime) -> Result<()> {
                     }
                     continue;
                 }
+                // Only names that open something here may start a task before the sentence ends.
+                Ok(ev) if ev.signal == SteerSignal::FirstStep => {
+                    if runner.status().running || !runner.opens_something(&ev) { continue; }
+                    ev
+                }
                 Ok(ev) if ev.is_user_intent() => ev,
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 _ => continue,
