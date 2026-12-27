@@ -19,7 +19,7 @@ fn find_onnxruntime_dll(model: &Path) -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
-fn ensure_ort_env(model: &Path) -> Result<Environment> {
+pub(crate) fn ensure_ort_env(model: &Path) -> Result<Environment> {
     let res = ORT_ENV.get_or_init(|| {
         let Some(dll) = find_onnxruntime_dll(model) else {
             return Err("ONNX Runtime is missing. Install the voice pack in Settings.".to_string());

@@ -57,7 +57,7 @@ BUA Dive saves time by deciding which work Windows can do locally and which deci
 
 ### Live speech recognition
 
-Portuguese speech recognition runs incrementally on the CPU. The overlay shows tentative words while you speak. The final phrase passes through the speaker and echo checks before dispatch. Short stop commands can interrupt a running task. The [voice steerer](crates/buadive-voice/src/steerer.rs) retains live three-word steering for the legacy English models.
+Portuguese speech recognition runs on the CPU in two passes. Vosk shows tentative words while you speak. When you pause, a FastConformer model transcribes the whole phrase again and favors command verbs, installed apps and visible controls. The final phrase passes through the speaker and echo checks before dispatch. Short stop commands can interrupt a running task. The [voice steerer](crates/buadive-voice/src/steerer.rs) retains live three-word steering for the legacy English models.
 
 ### Interrupt a task and come back to it
 
@@ -105,7 +105,7 @@ Open the companion timeline to inspect the utterance, steering updates, UI snaps
 
 1. Download **BUA-Dive-Setup.exe** from [Releases](https://github.com/AliSharjeell/BUADive/releases) when available, or [build from source](#developer-quick-start). Close any earlier instance first.
 2. Open the installer. It copies the app to `%LOCALAPPDATA%\Programs\BUA Dive`, adds **BUA Dive** to Start and opens the welcome screen. The installed app runs without a Rust toolchain.
-3. Choose **Instalar voz em português** or continue with text. The one-time download (about 63 MiB) contains the Portuguese Vosk model, native decoder, Silero VAD and ONNX Runtime. The installer checks SHA-256 hashes. An existing complete pack can also be copied to `%LOCALAPPDATA%\BUADive-Computer\voice-pt-1` before launching the app. No internet connection, Python or GPU is needed for recognition once installed. The legacy English pack remains separate.
+3. Choose **Instalar voz em português** or continue with text. The one-time download (about 188 MiB) contains the Portuguese Vosk model, native decoder, Silero VAD, ONNX Runtime and the high-accuracy NVIDIA `stt_pt_fastconformer_hybrid_large_pc` model (CC BY-NC 4.0, non-commercial use). If you already have the earlier pack, **Instalar reconhecimento preciso** downloads only the new model (125 MiB). Without it, recognition falls back to Vosk. The installer checks SHA-256 hashes. An existing complete pack can also be copied to `%LOCALAPPDATA%\BUADive-Computer\voice-pt-1` before launching the app. No internet connection, Python or GPU is needed for recognition once installed. The legacy English pack remains separate.
 4. Choose one provider and sign in using its own interface. Onboarding offers Codex and Antigravity. **Settings → Providers** also offers Claude Code, OpenCode and setup guides for other tools. The install buttons use Windows Package Manager and accept its package and source agreements. Windows may ask to approve runtime dependencies. If WinGet is missing, install Microsoft App Installer when prompted, then retry. For direct API access, enter your key in **Controls** and select a matching model. Keys are saved in the local configuration file.
 
 Speech recognition runs locally. Model-based commands send the transcript, relevant screen context and requested screenshots to the selected provider. Only use the app on content you are comfortable sharing. The installer is unsigned.
@@ -126,7 +126,7 @@ Speech recognition runs locally. Model-based commands send the transcript, relev
 | `buadive-uia` | Native Windows UI Automation (UIA) DOM extractor, live browser tab discovery/switching (Dia, Chrome, Edge, Brave, Firefox), Chromium/Electron accessibility wake-up, bounded modal-safe pattern executor, and live event watcher |
 | `buadive-cursor` | Win32 cursor overlay, native input, screen annotation, clipboard, app discovery, screenshots and visual change detection |
 | `buadive-providers` | Persistent warm sessions for ACP (`agy acp`, `opencode acp`, Cursor, Kiro), `codex app-server`, Claude `stream-json`, streaming HTTP/2 BYOK clients, full BYOS CLI discovery, and balanced-brace JSON decision parser |
-| `buadive-voice` | WASAPI microphone capture via `cpal`, Silero speech detection, offline Portuguese via Vosk, and legacy GGUF support |
+| `buadive-voice` | WASAPI microphone capture via `cpal`, Silero speech detection, offline Portuguese via Vosk and FastConformer, and legacy GGUF support |
 | `buadive-agent` | OpenBUA-inspired DOM-first computer-use agent loop, mid-flight steering merger, recovery guardrails, and out-of-process Win32 sandbox test target |
 | `buadive-app` | Dynamic Notch overlay, system tray, global hotkey (`Alt+Shift+Space`), full Companion Observability App, and CLI benchmark runner |
 

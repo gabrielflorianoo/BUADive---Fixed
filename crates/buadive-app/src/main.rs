@@ -567,6 +567,7 @@ fn run_test_stt(wav_path: Option<String>, model_override: Option<String>) -> Res
         );
         println!("VAD engine: {}", vad.label());
         let mut stream_started = false;
+        let mut phrase: Vec<f32> = Vec::new();
         let mut pre_speech: std::collections::VecDeque<Vec<f32>> = std::collections::VecDeque::new();
         let t0 = std::time::Instant::now();
         let mut last = String::new();
@@ -585,6 +586,7 @@ fn run_test_stt(wav_path: Option<String>, model_override: Option<String>) -> Res
                         lead.extend_from_slice(&f);
                     }
                     if !lead.is_empty() {
+                        phrase.extend_from_slice(&lead);
                         eng.feed_voiced(&lead, true)?;
                     }
                 } else {
@@ -595,6 +597,7 @@ fn run_test_stt(wav_path: Option<String>, model_override: Option<String>) -> Res
                     continue;
                 }
             }
+            phrase.extend_from_slice(chunk);
             let text = eng.feed_voiced(chunk, voiced)?;
             if !text.is_empty() && text != last {
                 let audio_ms = (idx + 1) * 32;
@@ -639,6 +642,29 @@ fn run_test_stt(wav_path: Option<String>, model_override: Option<String>) -> Res
             t0.elapsed().as_millis(),
             chosen,
             dec
+        );
+        let model = Path::new(&cfg.voice.vad_model_path)
+            .with_file_name(buadive_core::config::PT_PRECISE_MODEL);
+        if !matches!(eng, TranscribeEngine::Vosk(_)) || !model.is_file() {
+            println!("Precise pass not installed: {}", model.display());
+            return Ok(());
+        }
+        let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).min(4);
+        let t1 = std::time::Instant::now();
+        let mut precise = buadive_voice::PreciseEngine::load(&model, threads)?;
+        let load_ms = t1.elapsed().as_millis();
+        // Same warm-up as the live worker, so the time below is what the user waits for.
+        let vocab = buadive_voice::Vocabulary::new([], []);
+        precise.transcribe(&[0.0; 16_000], &vocab)?;
+        let t2 = std::time::Instant::now();
+        let text = precise.transcribe(&phrase, &vocab)?;
+        println!(
+            "Precise pass: loaded in {}ms, {:.2}s of speech in {}ms with {} threads | PRECISE: \"{}\"",
+            load_ms,
+            phrase.len() as f32 / 16_000.0,
+            t2.elapsed().as_millis(),
+            threads,
+            text
         );
         return Ok(());
     }

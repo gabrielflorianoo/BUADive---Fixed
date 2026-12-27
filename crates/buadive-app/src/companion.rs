@@ -195,7 +195,7 @@ impl CompanionState {
             network_summary: None,
             cli_startup: deps.harness.providers.startup_status_for(&cfg.provider),
             active_lens_label: None,
-            portuguese_installed: buadive_core::config::portuguese_pack().is_some(),
+            portuguese_installed: buadive_core::config::portuguese_complete(),
             live_word_steer: true,
             text_session: buadive_voice::next_session(),
             text_steerer: IncrementalWordSteerer::new(stride),
@@ -1130,7 +1130,7 @@ fn portuguese_prompt_banner(s: &CompanionState, k: &Kit) -> Option<El> {
                     .min_w(0.0)
                     .gap(2.0)
                     .child(
-                        text("Voz em português ainda não instalada")
+                        text(if buadive_core::config::portuguese_pack().is_some() { "Reconhecimento mais preciso disponível" } else { "Voz em português ainda não instalada" })
                             .font(inter_style(12.5, 600.0).lh(16.0))
                             .color(text_primary()),
                     )
@@ -1138,7 +1138,7 @@ fn portuguese_prompt_banner(s: &CompanionState, k: &Kit) -> Option<El> {
                         text(
                             s.setup_error
                                 .clone()
-                                .unwrap_or_else(|| "Reconhecimento de voz offline com Vosk (63 MiB).".into()),
+                                .unwrap_or_else(|| "Entende melhor o português e funciona sem internet.".into()),
                         )
                         .font(inter_style(11.5, 400.0).lh(15.0))
                         .color(text_muted())
@@ -1887,12 +1887,12 @@ fn voice_setup(s: &CompanionState, k: &Kit) -> El {
     let label = if s.setup_error.is_some() {
         "Tentar novamente"
     } else {
-        "Instalar voz em português · 63 MiB"
+        if buadive_core::config::portuguese_pack().is_some() { "Instalar reconhecimento preciso · 125 MiB" } else { "Instalar voz em português · 188 MiB" }
     };
     panel.child(Button::new(label)
         .variant(ButtonVariant::Contrast).control_size(ControlSize::Large)
         .on_press(|s: &mut CompanionState| s.install_voice()).build(k).key("install-voice"))
-        .child(field_label("Vosk e Silero VAD · reconhecimento local sem internet"))
+        .child(field_label("Reconhecimento local, sem internet · modelo NVIDIA para uso não comercial"))
 }
 
 fn build_models_pane(s: &CompanionState, k: &Kit) -> El {

@@ -1,5 +1,6 @@
 use crate::corrector::ContextSpeechCorrector;
 use crate::TranscribeEngine;
+use crate::precise::PreciseWorker;
 use crate::resampler::Resampler16k;
 use crate::ring::AudioRingBuffer;
 use crate::silero::VadEngine;
@@ -237,10 +238,25 @@ fn run_with_config(
         st.backend_label = "Voice disabled in settings".into();
     }
 
+    // Loads in the background. Vosk answers alone until it is ready or if it is missing.
+    let mut precise = match engine {
+        Some(TranscribeEngine::Vosk(_)) => {
+            let ui = Arc::clone(ui);
+            PreciseWorker::start(
+                Path::new(&cfg.vad_model_path).with_file_name(buadive_core::config::PT_PRECISE_MODEL),
+                move || ui.write().backend_label = "Português (Brasil) · alta precisão".into(),
+            )
+        }
+        _ => None,
+    };
+
     let mut steerer = IncrementalWordSteerer::new(cfg.steer_word_stride);
+    // The precise pass starts at the first short pause, so a longer silence limit
+    // stops cutting people off mid-sentence without making them wait for it.
+    let silence_ms = cfg.vad_silence_ms.max(if precise.is_some() { 640 } else { 0 });
     let mut vad = VadEngine::load_or_fallback(
         Path::new(&cfg.vad_model_path),
-        cfg.vad_silence_ms.clamp(380, 1100),
+        silence_ms.clamp(380, 1100),
         32,
     );
 
@@ -269,6 +285,7 @@ fn run_with_config(
 
             let res = run_continuous_listening(
                 stt,
+                precise.as_mut(),
                 &mut steerer,
                 &mut vad,
                 &hub,
@@ -430,6 +447,7 @@ fn build_resampled_input_stream(
 #[allow(clippy::too_many_arguments)]
 fn run_continuous_listening(
     stt: &mut TranscribeEngine,
+    mut precise: Option<&mut PreciseWorker>,
     steerer: &mut IncrementalWordSteerer,
     vad: &mut VadEngine,
     hub: &SteeringHub,
@@ -457,7 +475,9 @@ fn run_continuous_listening(
     );
     ui.write().mic_name = dev_name;
 
-    let (pcm_tx, pcm_rx) = mpsc::sync_channel::<Vec<f32>>(128);
+    // About 20 s of 10 ms callbacks. A slow CPU may fall behind while recognizing, and
+    // a full queue silently drops the user's words.
+    let (pcm_tx, pcm_rx) = mpsc::sync_channel::<Vec<f32>>(2048);
     let stream = build_resampled_input_stream(&device, &stream_cfg, sample_fmt, pcm_tx)?;
     stream.play()?;
 
@@ -465,6 +485,9 @@ fn run_continuous_listening(
     // Ephemeral timestamped ring buffer (~1.5s) replays only unconsumed frames across barge-in boundaries
     let mut ring = AudioRingBuffer::new(48);
     let mut utterance_pcm: Vec<f32> = Vec::with_capacity(16_000);
+    // Every frame of the phrase, pauses included, for the precise pass.
+    let mut phrase: Vec<f32> = Vec::with_capacity(64_000);
+    let mut voiced_frames = 0usize;
     let session_clock = Instant::now();
     let session = crate::steerer::next_session();
     let mut utterance = session;
@@ -532,6 +555,8 @@ fn run_continuous_listening(
                     utterance = crate::steerer::next_session();
                     utterance_onset_ms = Some(now_ms);
                     utterance_pcm.clear();
+                    phrase.clear();
+                    voiced_frames = 0;
                     sent_partial.clear();
                     speech_epoch = hub.cancel_epoch();
                     steerer.reset();
@@ -546,6 +571,8 @@ fn run_continuous_listening(
                         if utterance_pcm.len() < 48_000 {
                             utterance_pcm.extend_from_slice(&lead);
                         }
+                        phrase.extend_from_slice(&lead);
+                        voiced_frames += 1;
                         stt.feed_voiced(&lead, true)?;
                         // Current frame was included in `lead`, skip feeding it twice!
                         speech_frames += 1;
@@ -564,6 +591,16 @@ fn run_continuous_listening(
                 quiet_frames += 1;
             }
             ring.mark_consumed(frame_seq);
+            phrase.extend_from_slice(&frame);
+            voiced_frames += usize::from(voiced);
+            if let Some(worker) = precise.as_deref_mut().filter(|w| w.available()) {
+                if voiced {
+                    // Still talking: the early attempt is missing words.
+                    worker.cancel();
+                } else if quiet_frames == EARLY_PASS_FRAMES && voiced_frames >= MIN_VOICED_FRAMES {
+                    worker.submit(&phrase, corrector.vocabulary())?;
+                }
+            }
             if voiced && utterance_pcm.len() < 48_000 {
                 utterance_pcm.extend_from_slice(&frame);
             }
@@ -663,7 +700,24 @@ fn run_continuous_listening(
             let vad_done = ended || quiet_frames >= silence_limit;
             let max_len = speech_frames >= 900;
             if vad_done || max_len {
-                let final_text = stt.finalize()?;
+                let better = match precise.as_deref_mut().filter(|w| w.available()) {
+                    // A click or cough is too short to be a word.
+                    Some(_) if voiced_frames < MIN_VOICED_FRAMES => Some(String::new()),
+                    Some(worker) => {
+                        if !worker.pending() {
+                            worker.submit(&phrase, corrector.vocabulary())?;
+                        }
+                        worker.finish(|| listening_flag.load(Ordering::SeqCst))
+                    }
+                    None => None,
+                };
+                if !listening_flag.load(Ordering::SeqCst) {
+                    break;
+                }
+                let final_text = match better {
+                    Some(text) => text,
+                    None => stt.finalize()?,
+                };
                 let chosen_raw = if final_text.trim().is_empty() && !matches!(stt, TranscribeEngine::Vosk(_)) {
                     last_partial.trim().to_string()
                 } else {
@@ -740,6 +794,11 @@ fn run_continuous_listening(
     drop(stream);
     Ok(exit_reason)
 }
+
+/// 192 ms of quiet: long enough to skip the gaps between syllables.
+const EARLY_PASS_FRAMES: usize = 6;
+/// 128 ms of voice, shorter than any spoken command.
+const MIN_VOICED_FRAMES: usize = 4;
 
 fn is_cancel_command(text: &str) -> bool {
     let clean: String = text

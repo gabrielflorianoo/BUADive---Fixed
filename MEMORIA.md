@@ -18,6 +18,7 @@ O programa guarda opções de voz junto com dados de acesso em `%APPDATA%\BUADiv
 | `crates/buadive-core/src/config.rs` | Configuração, seleção e migração do pacote de voz |
 | `crates/buadive-voice/src/` | Captura, reamostragem, VAD, transcrição e encaminhamento |
 | `crates/buadive-voice/src/vosk.rs`, `engine.rs` | Vosk incremental via DLL e seleção do backend |
+| `crates/buadive-voice/src/precise.rs`, `mel.rs`, `lexicon.rs` | Segunda passada de alta precisão, características mel do NeMo e vocabulário de comandos e apps |
 | `crates/buadive-voice/src/ffi.rs` | Integração legada transcribe.cpp/GGUF |
 | `crates/buadive-app/src/install.rs`, `companion.rs`, `main.rs` | Instalação do pacote, interface e comandos de diagnóstico |
 | `crates/buadive-uia/`, `buadive-cursor/`, `buadive-agent/`, `buadive-providers/` | Automação UIA, cursor e visão, execução de tarefas e provedores |
@@ -28,6 +29,9 @@ O programa guarda opções de voz junto com dados de acesso em `%APPDATA%\BUADiv
 
 - O padrão de voz em português passou do Moonshine inglês para Vosk small pt 0.3, CPU e `libvosk.dll` incremental a 16 kHz. Silero VAD delimita a fala. A captura guarda o começo da fala em memória e pré-calcula os coeficientes de reamostragem para poupar CPU durante a escuta.
 - Em `vosk.rs`, o modelo permanece carregado, o programa pede uma prévia a cada 2.048 amostras (128 ms de áudio, sem garantia de que o texto mudou) e o resultado final pode escolher uma alternativa próxima com verbo de abertura e o mesmo aplicativo. Essa regra não deve inventar destinos. Na integração nativa, hipóteses Vosk aparecem na interface e o comando final passa pelas verificações de voz e eco antes do envio. Palavras de parada podem interromper antes disso.
+- A frase final em português vem de uma segunda passada com `pt-fastconformer.int8.onnx` (NVIDIA `stt_pt_fastconformer_hybrid_large_pc`, exportado pelo sherpa-onnx, CC BY-NC 4.0, uso não comercial). O Vosk continua responsável pela prévia e pelas palavras de parada. A segunda passada começa com 192 ms de silêncio, em outra thread, e é cancelada se a pessoa voltar a falar. Por isso o limite de silêncio subiu para 640 ms no mínimo sem somar espera. Se o modelo faltar, falhar ou demorar, vale o texto do Vosk.
+- `lexicon.rs` pesa a busca CTC com verbos de comando no começo da frase, nomes de apps instalados, textos visíveis e a frequência de 50 mil palavras. Os pesos foram medidos. Somar o texto do Vosk à busca foi testado e não trouxe ganho.
+- A fila do microfone passou de 128 para 2.048 blocos, porque uma fila cheia descarta áudio sem aviso em CPU lenta.
 - A configuração seleciona o pacote completo em `%LOCALAPPDATA%\BUADive-Computer\voice-pt-1` quando aplicável. O instalador baixa artefatos fixados, verifica tamanho e SHA-256 e extrai as DLLs e o modelo. A voz inglesa legada permanece disponível em caminhos próprios.
 - Faster Whisper via Python foi descartado neste computador porque o NumPy disponível exigia X86_V2, ausente no Core 2 Quad. Evitar dependência de Python na solução de produção.
 
@@ -41,6 +45,8 @@ A integração nativa carrega `libvosk.dll` diretamente pelo nome da DLL e receb
 
 - `target/final_check.log` registra seis WAV sintéticos com sotaque pt-BR produzidos localmente, executados no aplicativo original com adaptador. Foram 3/6 frases exatas. O carregamento ficou entre 1.851 e 2.413 ms e o processamento/finalização dos WAVs entre 519 e 1.513 ms. Esses tempos não medem a latência desde a fala real. Não houve teste com o microfone do usuário.
 - `target/nativecheck.log` registra 13 testes de core e 22 de voice aprovados, incluindo o teste local normalmente ignorado, executado com `BUA_TEST_PT_PCM`. O teste usa PCM mono signed 16-bit little-endian a 16 kHz e verifica a palavra “calculadora”, além de testar reset com silêncio.
+- Comparação de 27/12/2026 com 432 áudios sintéticos (54 frases, quatro vozes Piper, limpo e com ruído de 12 dB), ignorando variações como "abra/abre". Três vozes inteligíveis, erro por palavra: conjunto de comandos limpo 33,9% (Vosk) → 3,8%, com ruído 59,6% → 10,3%. Segundo conjunto, com frases fora do primeiro (os pesos foram escolhidos olhando os dois): 32,1% → 7,7% e 55,1% → 13,0%. A quarta voz é ruim até para ouvir: 41,2% → 16,4% e 63,0% → 21,2% no primeiro conjunto.
+- O fluxo ao vivo foi testado em Linux com microfone virtual (pausa no meio da frase, ruído curto, modelo ausente e corrompido). O modelo também rodou numa CPU Penryn emulada, sem SSE4.2 nem AVX. Falta medir com a voz do usuário no PC dele.
 - Os logs e ferramentas em `target/` são ignorados pelo Git e podem não existir em outra cópia. São evidência local, não artefatos versionados.
 
 Na raiz do projeto, execute primeiro os comandos de ambiente da seção de compilação. Depois, no mesmo terminal, use estes testes.

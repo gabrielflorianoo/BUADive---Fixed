@@ -269,6 +269,16 @@ pub struct VoiceConfig {
 
 pub const PT_MODEL: &str = "vosk-model-small-pt-0.3";
 pub const PT_FOLDER: &str = "voice-pt-1";
+pub const PT_PRECISE_MODEL: &str = "pt-fastconformer.int8.onnx";
+/// Exact size, so an interrupted copy never counts as installed.
+pub const PT_PRECISE_BYTES: u64 = 131_279_704;
+
+/// Vosk alone still works. This also needs the model that transcribes final phrases.
+pub fn portuguese_complete() -> bool {
+    portuguese_pack().is_some_and(|dir| {
+        dir.join(PT_PRECISE_MODEL).metadata().is_ok_and(|m| m.len() == PT_PRECISE_BYTES)
+    })
+}
 
 pub fn portuguese_pack() -> Option<PathBuf> {
     let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?)

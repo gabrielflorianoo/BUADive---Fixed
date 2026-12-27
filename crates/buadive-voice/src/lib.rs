@@ -1,6 +1,9 @@
 pub mod capture;
 pub mod corrector;
 pub mod ffi;
+pub mod lexicon;
+mod mel;
+pub mod precise;
 pub mod resampler;
 pub mod ring;
 pub mod silero;
@@ -14,6 +17,8 @@ pub use corrector::{ContextSpeechCorrector, CorrectionContext, CorrectionOutcome
 mod engine;
 mod vosk;
 pub use engine::TranscribeEngine;
+pub use lexicon::Vocabulary;
+pub use precise::{PreciseEngine, PreciseWorker};
 pub use resampler::Resampler16k;
 pub use ring::{AudioRingBuffer, TimestampedFrame};
 pub use silero::{SileroVad, VadEngine};

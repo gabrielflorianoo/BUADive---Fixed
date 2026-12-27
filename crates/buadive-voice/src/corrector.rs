@@ -90,6 +90,15 @@ impl ContextSpeechCorrector {
         self.ctx.write().installed_apps = apps;
     }
 
+    /// Words worth expecting in the next phrase: installed apps and what is on screen.
+    pub fn vocabulary(&self) -> crate::lexicon::Vocabulary {
+        let ctx = self.ctx.read();
+        crate::lexicon::Vocabulary::new(
+            ctx.custom_vocabulary.iter().chain(&ctx.installed_apps).map(String::as_str),
+            ctx.visible_labels.iter().map(String::as_str),
+        )
+    }
+
     pub fn correct(&self, raw: &str) -> CorrectionOutcome {
         let original = raw.trim().to_string();
         if original.is_empty() {
@@ -433,7 +442,7 @@ fn is_common_english_word(w: &str) -> bool {
     )
 }
 
-fn levenshtein(a: &str, b: &str) -> usize {
+pub(crate) fn levenshtein(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
     let mut prev: Vec<usize> = (0..=b.len()).collect();

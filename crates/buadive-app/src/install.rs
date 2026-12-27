@@ -2,13 +2,13 @@
 use anyhow::{Context, Result, ensure};
 use buadive_core::{
     VoiceConfig,
-    config::{PT_FOLDER, PT_MODEL},
+    config::{PT_FOLDER, PT_MODEL, PT_PRECISE_BYTES, PT_PRECISE_MODEL, portuguese_pack},
 };
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use tokio::io::AsyncWriteExt;
 
-const FILES: [(&str, &str, u64, &str); 4] = [
+const FILES: [(&str, &str, u64, &str); 5] = [
     (
         "vosk.whl",
         "https://files.pythonhosted.org/packages/c0/4c/deb0861f7da9696f8a255f1731bb73e9412cca29c4b3888a3fcb2a930a59/vosk-0.3.45-py3-none-win_amd64.whl",
@@ -32,6 +32,13 @@ const FILES: [(&str, &str, u64, &str); 4] = [
         "https://alphacephei.com/vosk/models/vosk-model-small-pt-0.3.zip",
         32453112,
         "6e1ce909032e1afa7a88e68a3d628ecafff302bdf195befab308826c395e93b7",
+    ),
+    // NVIDIA stt_pt_fastconformer_hybrid_large_pc, CC BY-NC 4.0, exported by sherpa-onnx.
+    (
+        PT_PRECISE_MODEL,
+        "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-stt_pt_fastconformer_hybrid_large_pc-int8/resolve/main/model.int8.onnx",
+        PT_PRECISE_BYTES,
+        "cc4135abd8cf485f2588fa584a9fd2e006e26ab5cae23703e3db37c9151f75b5",
     ),
 ];
 
@@ -102,10 +109,13 @@ pub async fn download(dir: &Path, mut progress: impl FnMut(u8)) -> Result<()> {
         .read_timeout(std::time::Duration::from_secs(45))
         .build()?;
     tokio::fs::create_dir_all(dir).await?;
-    let total = FILES.iter().map(|f| f.2).sum::<u64>();
+    // Windows locks DLLs in use, so an installed pack only gets what it lacks.
+    let upgrade = portuguese_pack().is_some_and(|pack| pack == dir);
+    let files: Vec<_> = FILES.into_iter().filter(|f| !upgrade || f.0 == PT_PRECISE_MODEL).collect();
+    let total = files.iter().map(|f| f.2).sum::<u64>();
     let mut received = 0;
     let mut percent = 0;
-    for (name, url, size, hash) in FILES {
+    for (name, url, size, hash) in files {
         let stage = dir.join(format!("{name}.part"));
         let dest = dir.join(name);
         let mut response = client.get(url).send().await?.error_for_status()?;
@@ -138,6 +148,9 @@ pub async fn download(dir: &Path, mut progress: impl FnMut(u8)) -> Result<()> {
         }
         received += size;
     }
+    if upgrade {
+        return Ok(());
+    }
     let model = dir.join(PT_MODEL);
     tokio::fs::write(
         model.join("conf/model.conf"),
@@ -155,7 +168,7 @@ pub async fn download(dir: &Path, mut progress: impl FnMut(u8)) -> Result<()> {
 }
 
 #[tokio::test]
-#[ignore = "Downloads the pinned Windows voice pack (63 MiB)"]
+#[ignore = "Downloads the pinned Windows voice pack (188 MiB)"]
 async fn verify_voice_pack() -> Result<()> {
     let path = std::env::temp_dir().join(format!("buadive-voice-test-{}", std::process::id()));
     std::fs::create_dir(&path)?;
