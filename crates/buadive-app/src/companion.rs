@@ -101,6 +101,9 @@ pub enum ActiveTab {
     Tests,
 }
 
+/// Choices of the "Notch position" control, in its order.
+const NOTCH_SPOTS: [&str; 4] = ["top", "bottom", "left", "right"];
+
 pub struct AppDeps {
     pub harness: AgentHarness,
     pub voice: VoiceEngine,
@@ -2366,6 +2369,44 @@ fn build_models_pane(s: &CompanionState, k: &Kit) -> El {
                                 crate::notch::wake();
                             })
                             .build(k),
+                    ),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(12.0)
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0)
+                            .gap(2.0)
+                            .child(
+                                text("Notch position")
+                                    .font(inter_style(13.0, 500.0).lh(16.0))
+                                    .color(text_primary()),
+                            )
+                            .child(
+                                text("You can also drag the notch to any side of the screen, or say “move a barra para a direita”.")
+                                    .font(inter_style(11.5, 400.0).lh(15.0))
+                                    .color(text_dim())
+                                    .wrap(),
+                            ),
+                    )
+                    .child(
+                        SegmentedControl::new(
+                            &["Top", "Bottom", "Left", "Right"],
+                            NOTCH_SPOTS.iter().position(|s| Some(*s) == buadive_cursor::notch::current_spot()),
+                        )
+                        .key("seg-notch-place")
+                        .fit()
+                        .on_pick(|_: &mut CompanionState, idx: usize, _| {
+                            buadive_cursor::notch::move_to(NOTCH_SPOTS[idx]);
+                            crate::notch::wake();
+                        })
+                        .build(k),
                     ),
             )
             .child(toggle_row("Live typing", "Start after three words while typing", s.live_word_steer,

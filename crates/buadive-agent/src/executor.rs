@@ -4,10 +4,10 @@ use buadive_cursor::{
     capture_cv_region, capture_screenshot, capture_snippet, capture_snippet_sized,
     clear_screen_annotations, clipboard_read, clipboard_write_files, clipboard_write_image_file,
     clipboard_write_text, emergency_release_all_inputs, ensure_foreground_pointer_allowed,
-    focus_window_by_hwnd, foreground_window_rect, generate_arc_points, generate_ellipse_points,
+    focus_window_by_hwnd, foreground_window_rect, front_app_window, generate_arc_points, generate_ellipse_points,
     generate_star_points, hold_key, hover_point, manage_window_hwnd, mouse_click,
-    mouse_drag_cancellable, mouse_scroll, relative_move, send_hotkey, show_screen_annotations,
-    type_unicode_text, wait_for_visual_transition, wait_for_visual_transition_cancellable,
+    mouse_drag_cancellable, mouse_scroll, relative_move, same_app_window, send_hotkey, shell_surface_at, show_screen_annotations,
+    type_unicode_text, wait_for_visual_transition, wait_for_visual_transition_cancellable, window_title,
     AnnotationItem, AppCatalog, BatchCursorScope, ClipboardContent, CursorAnimator, DragOptions,
     EaseCurve, MouseButton, ScreenResolution, ScreenshotScope, WindowAction,
 };
@@ -35,6 +35,8 @@ pub struct ToolExecutor {
     pub apps: AppCatalog,
     pub memory: MemoryStore,
     pub uia_signal: Option<UiaChangeSignal>,
+    /// Set while a window that our own action called may still be coming to the front.
+    switching: std::sync::Arc<std::sync::Mutex<Option<Instant>>>,
 }
 
 /// Short verbs for the notch and overlay. Never expose clipboard or typed content here.
@@ -69,6 +71,7 @@ pub(crate) fn action_label(tool: &str) -> &'static str {
         "screenshot" => "Capturing screen",
         "annotate_screen" | "highlight" => "Highlighting",
         "clear_annotations" => "Clearing highlights",
+        "move_notch" => "Moving my bar",
         "inspect" => "Reading controls",
         "wait" | "watch_dom" => "Watching for changes",
         "memory_save" => "Saving memory",
@@ -102,6 +105,33 @@ pub(crate) fn action_caption(tool: &str, args: &Value) -> String {
     if target.is_empty() { action_label(tool).into() } else { format!("{verb} {}", short_label(target, 30)) }
 }
 
+/// How long a slow app may take to come to the front after we called it.
+const SWITCH_WINDOW: Duration = Duration::from_secs(15);
+
+/// Whether an action is meant to bring another window forward, and how long to wait for it.
+/// `from_start` is true while the Start menu or Windows search is the observed window.
+fn switch_wait(tool: &str, args: &Value, on_shell: bool, from_start: bool, in_browser: bool) -> Option<Duration> {
+    let ms = match tool {
+        // These already find or wait for their window in their own way.
+        "open_app" | "open_path" | "switch_tab" | "window_control" | "focus_window" => 0,
+        "open_url" if !in_browser => 4000,
+        "click" if on_shell || from_start => 1200,
+        "type_text" if from_start && args["press_enter"].as_bool() == Some(true) => 1200,
+        "hotkey" | "press" | "press_key" | "keypress" | "key" => {
+            let keys = extract_hotkey_string(args).to_ascii_lowercase();
+            let mut parts = keys.split('+').map(str::trim);
+            let calls = parts.clone().any(|k| matches!(k, "win" | "windows" | "super" | "meta" | "lwin"))
+                || (parts.clone().any(|k| k == "alt") && parts.any(|k| matches!(k, "tab" | "esc" | "escape")));
+            if !calls && !(from_start && keys.trim() == "enter") {
+                return None;
+            }
+            600
+        }
+        _ => return None,
+    };
+    Some(Duration::from_millis(ms))
+}
+
 impl ToolExecutor {
     pub fn new(uia: UiaEngine, cursor: Option<CursorAnimator>, apps: AppCatalog) -> Self {
         Self {
@@ -110,7 +140,29 @@ impl ToolExecutor {
             apps,
             memory: MemoryStore::new_default(),
             uia_signal: None,
+            switching: Default::default(),
         }
+    }
+
+    /// Reads the window in front when our own last action moved there after `observed` was
+    /// taken. Without this, the next action would pull the old window back to the front.
+    /// A window that the user opened alone does not count: typing must not follow it.
+    pub(crate) async fn follow_switch(&self, observed: Option<&UiSnapshot>) -> Option<UiSnapshot> {
+        let observed = observed?.window.hwnd;
+        {
+            let mut switching = self.switching.lock().unwrap_or_else(|e| e.into_inner());
+            if (*switching)?.elapsed() > SWITCH_WINDOW {
+                *switching = None;
+                return None;
+            }
+        }
+        let front = front_app_window().filter(|&w| w != observed)?;
+        let fresh = self.uia.snapshot_foreground(90).await.ok()?;
+        if fresh.window.hwnd != front {
+            return None;
+        }
+        *self.switching.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        Some(fresh)
     }
 
     pub fn with_uia_signal(mut self, signal: UiaChangeSignal) -> Self {
@@ -146,6 +198,19 @@ impl ToolExecutor {
         let mut uia_rev_rx = self.uia_signal.as_ref().map(|s| s.subscribe());
 
         let window = last_snap.map_or(0, |s| s.window.hwnd);
+        let front_before = front_app_window();
+        let switch = {
+            let on_shell = tool == "click"
+                && match (args["x"].as_i64(), args["y"].as_i64()) {
+                    (Some(x), Some(y)) => shell_surface_at(x as i32, y as i32),
+                    _ => false,
+                };
+            switch_wait(
+                tool, args, on_shell,
+                last_snap.is_some_and(|s| s.window.class_name == "Windows.UI.Core.CoreWindow"),
+                last_snap.is_some_and(|s| is_web_browser_process(&s.window.process_name)),
+            )
+        };
         let has_dom_watch_args = matches!(tool, "wait" | "watch_dom")
             && parse_dom_watch_spec(args, last_snap).is_some();
         let wait_until_change_arg = matches!(tool, "wait" | "watch_dom")
@@ -249,7 +314,7 @@ impl ToolExecutor {
                 let prev_title = last_snap.map(|s| s.window.title.clone()).unwrap_or_default();
                 let reused_tab = if !incognito {
                     if let Some(site_key) = reusable_tab_query_for_url(url, args) {
-                        self.try_activate_existing_tab(&site_key, Some(url)).await
+                        self.try_activate_existing_tab(&site_key, Some(url), false, cancel_hub.as_ref()).await
                     } else {
                         None
                     }
@@ -332,7 +397,7 @@ impl ToolExecutor {
 
                 // 1. First check ALL open browser windows for an already-open matching tab!
                 if let Some((win, tab)) = self
-                    .try_activate_existing_tab(raw_target, fallback_url)
+                    .try_activate_existing_tab(raw_target, fallback_url, true, cancel_hub.as_ref())
                     .await
                 {
                     summary = format!("Switched to {}", short_label(&tab.title, 22));
@@ -447,6 +512,15 @@ impl ToolExecutor {
                 } else {
                     None
                 };
+                // "Open Discord" often means the tab that is already open in the browser.
+                let web = web_version(&app_low).filter(|_| extra_args.is_none());
+                let installed = web.is_some()
+                    && self.apps.search(Some(app), 3).iter().any(|a| a.name.to_ascii_lowercase().contains(&app_low));
+                let open_tab = if web.is_some() && existing_win.is_none() {
+                    self.try_activate_existing_tab(&app_low, web, !installed, cancel_hub.as_ref()).await
+                } else {
+                    None
+                };
                 if let Some(existing) = existing_win {
                     let _ = manage_window_hwnd(existing.hwnd, WindowAction::Focus);
                     summary = format!("Focused {}", short_label(&existing.title, 22));
@@ -454,6 +528,12 @@ impl ToolExecutor {
                         "Focused already-open '{}' ({})",
                         existing.title, existing.process_name
                     );
+                } else if let Some((win, tab)) = open_tab {
+                    summary = format!("Switched to {}", short_label(&tab.title, 22));
+                    output = format!("'{app}' was already open in the tab \"{}\" of {}", tab.title, win.process_name);
+                } else if let Some(url) = web.filter(|_| !installed) {
+                    summary = format!("Opening {}", short_label(app, 22));
+                    output = format!("'{app}' is not installed. {}", AppCatalog::open_url(url)?);
                 } else {
                     summary = format!("Opening {}", short_label(app, 22));
                     output = self.apps.launch_app(app, extra_args)?;
@@ -1349,7 +1429,7 @@ impl ToolExecutor {
                             }
                         }
                         if !switched {
-                            let _ = self.try_activate_existing_tab(win_q, None).await;
+                            let _ = self.try_activate_existing_tab(win_q, None, false, cancel_hub.as_ref()).await;
                         }
                         tokio::time::sleep(Duration::from_millis(160)).await;
                         focused_snap = self.uia.snapshot_foreground(50).await.ok();
@@ -1445,6 +1525,15 @@ impl ToolExecutor {
                 clear_screen_annotations()?;
                 summary = "Cleared screen annotations".into();
                 output = "Cleared all on-screen highlights and drawings.".into();
+            }
+
+            "move_notch" => {
+                let to = args.get("to").or_else(|| args.get("position")).and_then(|v| v.as_str()).unwrap_or("");
+                if !buadive_cursor::notch::move_to(to) {
+                    return Err(anyhow!("move_notch needs 'to': {}", buadive_cursor::notch::SPOTS.map(|s| s.0).join("|")));
+                }
+                summary = "Moved my bar".into();
+                output = format!("BUA Dive's bar is now at {to}. It no longer covers its old place.");
             }
 
             "wait" | "watch_dom" => {
@@ -1640,6 +1729,18 @@ impl ToolExecutor {
 
             other => {
                 return Err(anyhow!("unknown tool '{}'", other));
+            }
+        }
+
+        // Reading the screen before the called window arrives would show the old one again.
+        if let Some(wait) = switch.filter(|_| !aborted_by_user && window != 0 && (observe_after || tool != "open_url")) {
+            let begin = Instant::now();
+            while begin.elapsed() < wait
+                && front_before.is_none_or(|w| w == window)
+                && front_app_window().is_none_or(|w| w == window)
+                && !cancel_hub.as_ref().is_some_and(|h| h.is_cancelled())
+            {
+                tokio::time::sleep(Duration::from_millis(25)).await;
             }
         }
 
@@ -1885,6 +1986,22 @@ impl ToolExecutor {
             None
         };
 
+        // Remember a switch that `new_snapshot` does not show yet, so the next action goes there.
+        if !aborted_by_user {
+            let front = front_app_window().filter(|&w| w != window);
+            let shown = front.is_some() && new_snapshot.as_ref().map(|s| s.window.hwnd) == front;
+            let moved = window != 0
+                && front.is_some_and(|w| Some(w) != front_before && !same_app_window(w, window))
+                && matches!(tool, "click" | "type_text" | "hotkey" | "press" | "press_key" | "keypress" | "key"
+                    | "select" | "toggle" | "expand" | "drag" | "clipboard_write" | "clipboard_copy_files");
+            let mut switching = self.switching.lock().unwrap_or_else(|e| e.into_inner());
+            if shown {
+                *switching = None;
+            } else if switch.is_some() || moved {
+                *switching = Some(Instant::now());
+            }
+        }
+
         Ok(ExecutedAction {
             tool: tool.to_string(),
             summary,
@@ -1909,6 +2026,8 @@ impl ToolExecutor {
         &self,
         query: &str,
         url_hint: Option<&str>,
+        by_keys: bool,
+        cancel: Option<&SteeringHub>,
     ) -> Option<(WindowInfo, BrowserTab)> {
         let (direct_candidates, memory_candidates) =
             self.build_tab_search_candidates(query, url_hint);
@@ -1922,6 +2041,7 @@ impl ToolExecutor {
 
         let mut all_tabs: Vec<(WindowInfo, BrowserTab)> = Vec::new();
         let mut fallback_title_win: Option<(usize, WindowInfo)> = None;
+        let mut unreadable: Vec<WindowInfo> = Vec::new();
         for win in wins {
             // Also check the browser's live window title directly so even if an occluded/minimized
             // WinUI browser returns 0 tabs from `list_browser_tabs`, an active matching tab STILL matches!
@@ -1933,11 +2053,11 @@ impl ToolExecutor {
             {
                 fallback_title_win = Some((wscore, win.clone()));
             }
-            if let Ok(tabs) = self.uia.list_browser_tabs(win.hwnd).await {
-                for tab in tabs {
-                    all_tabs.push((win.clone(), tab));
-                }
+            let tabs = self.uia.list_browser_tabs(win.hwnd).await.unwrap_or_default();
+            if tabs.is_empty() {
+                unreadable.push(win.clone());
             }
+            all_tabs.extend(tabs.into_iter().map(|tab| (win.clone(), tab)));
         }
 
         // Pass 1: Direct match against live tab titles (or the active tab's browser window title,
@@ -1980,6 +2100,25 @@ impl ToolExecutor {
             }
         }
 
+        let wanted: Vec<String> = direct_candidates.into_iter().chain(memory_candidates).collect();
+        if best.is_none() && by_keys {
+            let front = front_app_window();
+            for win in unreadable.into_iter().take(2) {
+                if let Some(title) = find_tab_by_keys(win.hwnd, &wanted, cancel).await {
+                    self.memory.record_visit(url_hint, &title, &title, &win.process_name);
+                    let tab = BrowserTab {
+                        title,
+                        is_selected: true,
+                        hwnd: win.hwnd,
+                        process_name: win.process_name.clone(),
+                    };
+                    return Some((win, tab));
+                }
+            }
+            if let Some(front) = front {
+                let _ = focus_window_by_hwnd(front);
+            }
+        }
         let (_, win, tab) = best?;
         let was_minimized = win.is_minimized;
         let _ = manage_window_hwnd(win.hwnd, WindowAction::Focus);
@@ -1987,11 +2126,15 @@ impl ToolExecutor {
             tokio::time::sleep(Duration::from_millis(80)).await;
         }
         if !tab.is_selected {
-            let _ = self
+            let activated = self
                 .uia
                 .activate_browser_tab(win.hwnd, vec![tab.title.clone()])
                 .await;
             tokio::time::sleep(Duration::from_millis(80)).await;
+            // The list can name a tab that the browser refuses to select this way.
+            if !matches!(activated, Ok(Some(_))) {
+                find_tab_by_keys(win.hwnd, &[tab.title.clone()], cancel).await?;
+            }
         }
         // Read the POST-switch window title so recent-tabs.json ALWAYS pairs `tab.title` with
         // its own live window title (e.g. "(39) lofi music" <-> "Main: (39) lofi music - YouTube")
@@ -2053,6 +2196,59 @@ impl ToolExecutor {
             }
         }
         (direct, memory)
+    }
+}
+
+/// Goes through the tabs with Ctrl+1 to Ctrl+9, for a browser that does not list them. Every
+/// step checks that the browser is still in front, so the keys never reach another app.
+async fn find_tab_by_keys(hwnd: isize, wanted: &[String], cancel: Option<&SteeringHub>) -> Option<String> {
+    focus_window_by_hwnd(hwnd).ok()?;
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let start = window_title(hwnd);
+    let show = |n: u8| async move {
+        if cancel.is_some_and(|h| h.is_cancelled()) || foreground_window_rect()?.0 != hwnd {
+            return None;
+        }
+        let before = window_title(hwnd);
+        send_hotkey(&format!("ctrl+{n}")).ok()?;
+        for _ in 0..10 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            if window_title(hwnd) != before {
+                break;
+            }
+        }
+        Some(window_title(hwnd))
+    };
+    walk_tabs(&start, show, |title| buadive_uia::score_browser_tab_match(title, wanted) > 0).await
+}
+
+/// Shows tabs 1 to 8 and then the last one until a title fits. Otherwise returns to the first tab
+/// that has the title seen at the start.
+async fn walk_tabs<F: std::future::Future<Output = Option<String>>>(
+    start: &str, show: impl Fn(u8) -> F, fits: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let mut home = None;
+    for n in 1..=9 {
+        let title = show(n).await?;
+        if fits(&title) {
+            return Some(title);
+        }
+        if home.is_none() && title == start {
+            home = Some(n);
+        }
+    }
+    show(home?).await;
+    None
+}
+
+/// Where a chat or music app also lives on the web, for a PC without the app itself.
+fn web_version(app_low: &str) -> Option<&'static str> {
+    match app_low {
+        "discord" => Some("https://discord.com/app"),
+        "spotify" => Some("https://open.spotify.com/"),
+        "slack" => Some("https://app.slack.com/client"),
+        "whatsapp" => Some("https://web.whatsapp.com/"),
+        _ => None,
     }
 }
 
@@ -3164,6 +3360,113 @@ fn eval_dom_watch_predicate(
 
 #[cfg(test)]
 mod tests {
+    /// Two windows: Notepad was read, then another app comes to the front.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "opens Notepad and WordPad and needs a desktop"]
+    async fn next_action_goes_to_the_app_we_switched_to() {
+        use super::*;
+        use serde_json::json;
+        let exec = ToolExecutor::new(UiaEngine::start().unwrap(), None, AppCatalog::default());
+        let cfg = AppConfig::default();
+        let mut children = Vec::new();
+        let mut open = Vec::new();
+        for (app, title) in [("notepad", "notepad"), ("write", "wordpad")] {
+            children.push(std::process::Command::new(app).spawn().unwrap());
+            for _ in 0..100 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let windows = exec.uia.list_windows().await.unwrap_or_default();
+                if let Some(w) = windows.iter().find(|w| w.is_foreground && w.title.to_lowercase().contains(title)) {
+                    open.push(w.hwnd);
+                    break;
+                }
+            }
+        }
+        let [first, second] = open[..] else { panic!("windows did not open: {open:?}") };
+        let read_first = async || {
+            focus_window_by_hwnd(first).unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            exec.uia.snapshot_foreground(90).await.unwrap()
+        };
+        let come_later = |ms: u64| tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            focus_window_by_hwnd(second).unwrap();
+        });
+        let alt_esc = json!({"keys": "ctrl+alt+esc"});
+
+        // The user opened the other window. Ours stays the target.
+        let old = read_first().await;
+        assert_eq!(old.window.hwnd, first);
+        focus_window_by_hwnd(second).unwrap();
+        assert!(exec.follow_switch(Some(&old)).await.is_none(), "followed a window that the user opened");
+
+        // Our action called it and it shows up while the action waits.
+        let old = read_first().await;
+        let late = come_later(300);
+        let done = exec.execute_observed("hotkey", &alt_esc, Some(&old), &cfg, true, None).await.unwrap();
+        assert_eq!(done.new_snapshot.unwrap().window.hwnd, second);
+        late.await.unwrap();
+
+        // It shows up long after the action. The next one still goes there.
+        let old = read_first().await;
+        let late = come_later(1800);
+        let done = exec.execute_observed("hotkey", &alt_esc, Some(&old), &cfg, true, None).await.unwrap();
+        assert_eq!(done.new_snapshot.unwrap().window.hwnd, first);
+        late.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let now = exec.follow_switch(Some(&old)).await.expect("stayed in the first app");
+        assert_eq!(now.window.hwnd, second);
+        exec.execute_observed("type_text", &json!({"text": "oi"}), Some(&now), &cfg, false, None).await.unwrap();
+        assert_eq!(front_app_window(), Some(second), "typing pulled the first app back");
+        // This is what used to happen with the old picture of the screen.
+        exec.execute_observed("type_text", &json!({"text": "oi"}), Some(&old), &cfg, false, None).await.unwrap();
+        assert_eq!(front_app_window(), Some(first));
+        for mut child in children {
+            let _ = child.kill();
+        }
+    }
+
+    #[test]
+    fn switching_actions_wait_for_the_other_window() {
+        use super::switch_wait;
+        let ms = |tool: &str, args: serde_json::Value, shell, start, browser| {
+            switch_wait(tool, &args, shell, start, browser).map(|d| d.as_millis())
+        };
+        let none = serde_json::json!({});
+        assert_eq!(ms("click", none.clone(), true, false, false), Some(1200), "taskbar icon");
+        assert_eq!(ms("click", none.clone(), false, false, false), None, "click inside the app");
+        assert_eq!(ms("open_url", none.clone(), false, false, false), Some(4000));
+        assert_eq!(ms("open_url", none.clone(), false, false, true), None, "the browser is already there");
+        let keys = |k: &str| serde_json::json!({"keys": k});
+        assert_eq!(ms("hotkey", keys("alt+tab"), false, false, false), Some(600));
+        assert_eq!(ms("hotkey", keys("win"), false, false, false), Some(600));
+        assert_eq!(ms("hotkey", keys("ctrl+v"), false, false, false), None);
+        assert_eq!(ms("hotkey", keys("enter"), false, false, false), None);
+        assert_eq!(ms("hotkey", keys("enter"), false, true, false), Some(600), "enter in the Start menu");
+    }
+
+    #[tokio::test]
+    async fn tabs_are_searched_in_order_and_the_first_one_comes_back() {
+        use std::sync::Mutex;
+        let tabs = ["YouTube", "Nova guia", "Nova guia", "#geral | Discord"];
+        let pressed = Mutex::new(Vec::new());
+        let at = Mutex::new(1usize);
+        let show = |n: u8| {
+            pressed.lock().unwrap().push(n);
+            let mut at = at.lock().unwrap();
+            // Like a browser: 9 is the last tab, and a number without a tab changes nothing.
+            *at = if n == 9 { tabs.len() - 1 } else if usize::from(n) <= tabs.len() { usize::from(n) - 1 } else { *at };
+            let title = tabs[*at].to_string();
+            async move { Some(title) }
+        };
+        let found = super::walk_tabs("Nova guia", show, |t| t.contains("Discord")).await;
+        assert_eq!(found.as_deref(), Some("#geral | Discord"));
+        assert_eq!(*pressed.lock().unwrap(), [1, 2, 3, 4]);
+        pressed.lock().unwrap().clear();
+        assert_eq!(super::walk_tabs("Nova guia", show, |t| t.contains("Gmail")).await, None);
+        assert_eq!(pressed.lock().unwrap().last(), Some(&2), "back to the tab in use before");
+    }
+
     #[test]
     fn action_captions_do_not_echo_typed_text_clipboard_or_url_secrets() {
         use super::action_caption;

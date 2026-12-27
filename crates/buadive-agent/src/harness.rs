@@ -778,6 +778,12 @@ impl AgentHarness {
                 if self.hub.is_cancelled() { continue; }
             }
             round += 1;
+            if pinned_hwnd.is_none() {
+                if let Some(fresh) = self.executor.follow_switch(last_snap.as_ref()).await {
+                    exec_gate.note_dom_refreshed();
+                    last_snap = Some(fresh);
+                }
+            }
             let continuous_mode = is_continuous_until_stop_goal(&input.text);
             if !continuous_mode && cfg.max_steps > 0 && round > cfg.max_steps {
                 break;
@@ -2542,6 +2548,23 @@ impl AgentHarness {
                         };
                         if exec_gate.already_executed(&step_key) {
                             continue;
+                        }
+                        if planned.tool != "done" && pinned_hwnd.is_none() {
+                            if let Some(fresh) = self.executor.follow_switch(last_snap.as_ref()).await {
+                                last_snap = Some(fresh);
+                            }
+                            // IDs chosen in one app must never pick an element in another.
+                            let left = pre_batch_snap.as_ref().zip(last_snap.as_ref()).filter(|(pre, now)| {
+                                planned.args["id"].as_str().is_some_and(|id| pre.find_node(Some(id), None).is_some())
+                                    && !buadive_cursor::same_app_window(pre.window.hwnd, now.window.hwnd)
+                            });
+                            if let Some((pre, now)) = left {
+                                batch_reports.push(format!(
+                                    "- {} skipped: its id belongs to \"{}\", but \"{}\" is now in front. Use the current elements.",
+                                    planned.tool, pre.window.title, now.window.title
+                                ));
+                                break;
+                            }
                         }
                         if planned.tool != "done" {
                             let cur_win = last_snap.as_ref().map(|s| WindowBinding {

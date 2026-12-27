@@ -209,6 +209,9 @@ pub fn canonical(text: &str) -> Option<String> {
     if let Some(fixed) = shortcut(&plain) {
         return Some(fixed.into());
     }
+    if let Some(command) = move_bar(&plain) {
+        return Some(command);
+    }
     if let Some(command) = search(&words) {
         return Some(command);
     }
@@ -532,6 +535,29 @@ fn shortcut(plain: &str) -> Option<&'static str> {
     })
 }
 
+/// "move a barra para a direita", "tira a barrinha da frente": BUA Dive's own bar.
+fn move_bar(plain: &str) -> Option<String> {
+    let rest = ["move", "mova", "mover", "coloca", "coloque", "bota", "bote", "poe", "tira", "tire", "leva", "leve", "arrasta", "arraste"]
+        .iter()
+        .find_map(|verb| plain.strip_prefix(verb)?.strip_prefix(' '))?;
+    let rest = ["a ", "sua ", "essa ", "esta "].iter().find_map(|w| rest.strip_prefix(w)).unwrap_or(rest);
+    let rest = ["barrinha", "abinha", "barra"].iter().find_map(|name| rest.strip_prefix(name))?.trim_start();
+    let rest = ["do bua dive ", "do app ", "do aplicativo ", "de cima "]
+        .iter()
+        .find_map(|w| rest.strip_prefix(w))
+        .unwrap_or(rest);
+    let spot = match rest {
+        "para a direita" | "pra direita" | "na direita" | "para o lado direito" | "pro lado direito" | "do lado direito" => "right",
+        "para a esquerda" | "pra esquerda" | "na esquerda" | "para o lado esquerdo" | "pro lado esquerdo" | "do lado esquerdo" => "left",
+        "para o canto direito" | "pro canto direito" | "no canto direito" => "top right",
+        "para o canto esquerdo" | "pro canto esquerdo" | "no canto esquerdo" => "top left",
+        "para baixo" | "pra baixo" | "embaixo" | "em baixo" | "la embaixo" | "da frente" | "do caminho" | "dai" | "de cima" | "das abas" => "bottom",
+        "para cima" | "pra cima" | "em cima" | "la em cima" | "para o meio" | "pro meio" | "no meio" | "para o centro" | "pro centro" => "top",
+        _ => return None,
+    };
+    Some(format!("move your bar to {spot}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -553,6 +579,9 @@ mod tests {
             ("Volta para a aba anterior", "previous tab"),
             ("Volta pro WhatsApp", "go back to whatsapp"),
             ("Aumenta o volume", "raise the volume"),
+            ("Move a barra para a direita", "move your bar to right"),
+            ("Tira essa abinha da frente", "move your bar to bottom"),
+            ("Coloca a barrinha no canto esquerdo", "move your bar to top left"),
             ("Pausa o vídeo.", "pause video"),
             ("Pesquisa receita de pão no YouTube", "search youtube for receita de pão"),
             ("Pesquise no Google como instalar mods", "search google for como instalar mods"),

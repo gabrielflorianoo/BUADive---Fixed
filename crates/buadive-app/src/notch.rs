@@ -15,14 +15,14 @@ use tiny_skia::{
     Stroke, Transform,
 };
 use windows::core::w;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, ScreenToClient, SelectObject,
     AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, RegisterHotKey, TrackMouseEvent, UnregisterHotKey, HOT_KEY_MODIFIERS,
+    GetAsyncKeyState, RegisterHotKey, ReleaseCapture, SetCapture, TrackMouseEvent, UnregisterHotKey, HOT_KEY_MODIFIERS,
     MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE, VK_SPACE,
 };
 use windows::Win32::UI::Shell::{
@@ -30,11 +30,11 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
-    GetSystemMetrics, IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, PostQuitMessage,
+    GetSystemMetrics, GetWindowRect, IsWindowVisible, SetWindowDisplayAffinity, KillTimer, LoadCursorW, LoadIconW, PostQuitMessage,
     RegisterClassW, SetCursor, SetTimer, SetWindowPos, ShowWindow, TranslateMessage,
     UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND,
     IDI_APPLICATION, MA_NOACTIVATE, MSG, SM_CXSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE,
+    SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_CAPTURECHANGED, WM_DESTROY, WM_DISPLAYCHANGE,
     WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST,
     WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
@@ -172,7 +172,19 @@ struct NotchWindowState {
     wave: [f32; 16],
     timer_running: bool,
     stop_flash_until: Option<Instant>,
+    drag: Option<Drag>,
 }
+
+/// The left button is down on the bar. It is a click until the pointer moves away.
+#[derive(Clone, Copy)]
+struct Drag {
+    pointer: POINT,
+    window: (i32, i32),
+    moved: bool,
+}
+
+/// Pointer travel that turns a click into a drag.
+const DRAG_START: i32 = 6;
 
 static NOTCH_STATE: OnceLock<Arc<parking_lot::Mutex<Option<NotchWindowState>>>> = OnceLock::new();
 
@@ -224,6 +236,7 @@ pub fn spawn_dynamic_notch(shared: Arc<NotchShared>) -> Result<()> {
         wave: [0.0; 16],
         timer_running: false,
         stop_flash_until: None,
+        drag: None,
     });
 
     std::thread::Builder::new()
@@ -291,7 +304,9 @@ fn run_notch_window(shared: Arc<NotchShared>) -> Result<()> {
             }
         }
 
-        let _ = SetWindowPos(hwnd, HWND_TOPMOST, init_x, 0, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+        buadive_cursor::notch::attach(hwnd.0 as isize);
+        let (x, y) = buadive_cursor::notch::origin(IDLE_W, IDLE_H);
+        let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         add_tray_icon(hwnd);
         hwnd
@@ -420,6 +435,9 @@ unsafe extern "system" fn notch_wnd_proc(
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
+            if drag_bar(hwnd) {
+                return LRESULT(0);
+            }
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             let changed = {
@@ -475,7 +493,45 @@ unsafe extern "system" fn notch_wnd_proc(
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            handle_notch_click(hwnd, x, y);
+            // Stop must act at once. Anything else may be the start of a drag.
+            let act_now = state_slot().lock().as_mut().is_none_or(|st| {
+                let button = st.expanded && matches!(hit_test_expanded(st, x, y), NotchHit::Stop | NotchHit::HideOutput);
+                let mut pointer = POINT::default();
+                let mut rect = RECT::default();
+                let known = unsafe { GetCursorPos(&mut pointer).is_ok() && GetWindowRect(hwnd, &mut rect).is_ok() };
+                if !button && known {
+                    st.drag = Some(Drag { pointer, window: (rect.left, rect.top), moved: false });
+                }
+                button || !known
+            });
+            if act_now {
+                handle_notch_click(hwnd, x, y);
+            } else {
+                unsafe { SetCapture(hwnd) };
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let drag = state_slot().lock().as_mut().and_then(|st| st.drag.take());
+            if let Some(drag) = drag {
+                let _ = unsafe { ReleaseCapture() };
+                if drag.moved {
+                    buadive_cursor::notch::drop_here();
+                    render_and_present(hwnd);
+                } else {
+                    let x = (lparam.0 & 0xFFFF) as i16 as i32;
+                    let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                    handle_notch_click(hwnd, x, y);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            let dropped = state_slot().lock().as_mut().and_then(|st| st.drag.take());
+            if dropped.is_some_and(|drag| drag.moved) {
+                buadive_cursor::notch::drop_here();
+                render_and_present(hwnd);
+            }
             LRESULT(0)
         }
         WM_RBUTTONUP => {
@@ -519,9 +575,30 @@ unsafe extern "system" fn notch_wnd_proc(
     }
 }
 
+/// Moves the bar with the pointer while it is held. Returns whether a drag is going on.
+fn drag_bar(hwnd: HWND) -> bool {
+    let mut now = POINT::default();
+    if unsafe { GetCursorPos(&mut now) }.is_err() {
+        return false;
+    }
+    let to = {
+        let mut guard = state_slot().lock();
+        let Some(drag) = guard.as_mut().and_then(|st| st.drag.as_mut()) else { return false };
+        let (dx, dy) = (now.x - drag.pointer.x, now.y - drag.pointer.y);
+        if !drag.moved && dx.abs().max(dy.abs()) < DRAG_START {
+            return true;
+        }
+        drag.moved = true;
+        (drag.window.0 + dx, drag.window.1 + dy)
+    };
+    buadive_cursor::notch::drag_to(to.0, to.1);
+    render_and_present(hwnd);
+    true
+}
+
 fn keep_notch_always_on_top(hwnd: HWND, force_redraw: bool) {
     let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(800);
-    let mut needs_redraw = force_redraw;
+    let mut needs_redraw = force_redraw || buadive_cursor::notch::misplaced();
     if let Some(st) = state_slot().lock().as_mut() {
         let dpi_scale = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) } as f32 / 96.0;
         let clamped = dpi_scale
@@ -1058,6 +1135,15 @@ fn flash_strength(since_start: f32, since_last: f32) -> f32 {
     t * t * (3. - 2. * t)
 }
 
+/// While a task runs, screenshots show what is under the bar, such as browser tabs, instead of
+/// the bar. Older Windows versions refuse this and keep the bar in the picture.
+fn hide_from_agent_pictures(hwnd: HWND, hide: bool) {
+    static HIDDEN: AtomicBool = AtomicBool::new(false);
+    if HIDDEN.swap(hide, Ordering::AcqRel) != hide {
+        let _ = unsafe { SetWindowDisplayAffinity(hwnd, if hide { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) };
+    }
+}
+
 fn render_and_present(hwnd: HWND) {
     let guard = state_slot().lock();
     let Some(st) = guard.as_ref() else { return };
@@ -1132,8 +1218,9 @@ fn render_and_present(hwnd: HWND) {
         st.font_reg,
         st.font_bold,
     ) {
-        let x = (unsafe { GetSystemMetrics(SM_CXSCREEN) } - frame.width() as i32) / 2;
-        present_layered(hwnd, x, 0, &frame);
+        hide_from_agent_pictures(hwnd, live.running);
+        let (x, y) = buadive_cursor::notch::origin(frame.width() as i32, frame.height() as i32);
+        present_layered(hwnd, x, y, &frame);
     }
 }
 
@@ -2175,15 +2262,25 @@ fn wrap_text_lines(
     out
 }
 
-fn notch_path(w: f32, h: f32, bottom_r: f32) -> Option<tiny_skia::Path> {
-    let r = bottom_r.min(w * 0.45).min(h * 0.85);
+/// The bar's outline: corners on the screen edge stay square, the others are round.
+fn notch_path(w: f32, h: f32, radius: f32) -> Option<tiny_skia::Path> {
+    use buadive_cursor::notch::Edge::*;
+    let edge = buadive_cursor::notch::edge();
+    let r = radius.min(w * 0.45).min(h * if edge.is_some() { 0.85 } else { 0.5 });
+    // Two round corners share a side at the left and right edges.
+    let r = if matches!(edge, Some(Left | Right)) { r.min(h * 0.5) } else { r };
+    let round = |a, b| if edge == Some(a) || edge == Some(b) { 0.0 } else { r };
+    let (tl, tr, br, bl) = (round(Top, Left), round(Top, Right), round(Bottom, Right), round(Bottom, Left));
     let mut pb = PathBuilder::new();
-    pb.move_to(0.0, 0.0);
-    pb.line_to(w, 0.0);
-    pb.line_to(w, h - r);
-    pb.quad_to(w, h, w - r, h);
-    pb.line_to(r, h);
-    pb.quad_to(0.0, h, 0.0, h - r);
+    pb.move_to(tl, 0.0);
+    pb.line_to(w - tr, 0.0);
+    pb.quad_to(w, 0.0, w, tr);
+    pb.line_to(w, h - br);
+    pb.quad_to(w, h, w - br, h);
+    pb.line_to(bl, h);
+    pb.quad_to(0.0, h, 0.0, h - bl);
+    pb.line_to(0.0, tl);
+    pb.quad_to(0.0, 0.0, tl, 0.0);
     pb.close();
     pb.finish()
 }

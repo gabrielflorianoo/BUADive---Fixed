@@ -4,6 +4,7 @@ pub mod clipboard;
 pub mod cv_watch;
 pub mod input;
 pub mod lens;
+pub mod notch;
 pub mod overlay;
 pub mod screenshot;
 pub mod typography;
@@ -21,11 +22,11 @@ pub use cv_watch::{
 pub use input::{
     catmull_rom_resample, compute_eased_relative_steps, compute_relative_drag_steps,
     emergency_release_all_inputs, ensure_foreground_pointer_allowed, focus_window_by_hwnd,
-    foreground_window_rect, generate_arc_points, generate_ellipse_points, generate_star_points,
+    foreground_window_rect, front_app_window, generate_arc_points, generate_ellipse_points, generate_star_points,
     held_inputs_count, hold_key, hover_point, is_synthetic_escape_active, manage_window_hwnd,
     mouse_click, mouse_drag, mouse_drag_cancellable, mouse_drag_drop, mouse_drag_ext,
-    mouse_draw_strokes, mouse_scroll, relative_move, send_hotkey, subdivide_polyline,
-    type_unicode_text, BatchCursorScope, DragOptions, EaseCurve, MouseButton, WindowAction,
+    mouse_draw_strokes, mouse_scroll, relative_move, same_app_window, send_hotkey, shell_surface_at, subdivide_polyline,
+    type_unicode_text, window_title, BatchCursorScope, DragOptions, EaseCurve, MouseButton, WindowAction,
 };
 pub use lens::{
     classify_lens_stroke, DiveLensStore, LensGesture, LensMode, LensSelection, MonitorBinding,

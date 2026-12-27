@@ -502,6 +502,11 @@ fn instant_scroll(cmd: &str) -> Option<(&'static str, Value)> {
 /// Instant <20ms local fast-path for standard browser/desktop navigation, editing, zoom,
 /// window, and volume/media hotkeys.
 fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
+    if let Some(to) = cmd.strip_prefix("move your bar to ") {
+        let to = to.strip_prefix("the ").unwrap_or(to).replace(' ', "-");
+        return buadive_cursor::notch::SPOTS.iter().any(|(spot, _)| *spot == to)
+            .then(|| ("move_notch", json!({"to": to})));
+    }
     match cmd {
         "go back" | "navigate back" => Some(("hotkey", json!({"keys": "alt+left"}))),
         "go forward" | "navigate forward" => Some(("hotkey", json!({"keys": "alt+right"}))),
@@ -1097,6 +1102,8 @@ mod tests {
         assert_eq!(run("Rola a página para baixo").unwrap().tool, "scroll");
         assert_eq!(run("Fecha essa aba").unwrap().args["keys"], "ctrl+w");
         assert_eq!(run("Aumenta o volume").unwrap().args["times"], 5);
+        let bar = run("Move a barra para a direita").unwrap();
+        assert_eq!((bar.tool, bar.args["to"].as_str()), ("move_notch", Some("right")));
         assert_eq!(run("Abre a pasta de downloads").unwrap().args["path"], "Downloads");
         let search = run("Abre o YouTube e procura receita de bolo.").unwrap();
         assert_eq!(search.args["url"], "https://www.youtube.com/results?search_query=receita+de+bolo");

@@ -257,6 +257,30 @@ pub(crate) fn route(active: &SteerEvent, ev: &SteerEvent) -> Option<Change> {
             return Some(Change::Interrupt(ev.clone()));
         }
     }
+    if let Some(rest) = text.strip_prefix("também ") {
+        if ["abr", "pesquis", "procur"].iter().any(|verb| rest.starts_with(verb)) {
+            return Some(Change::Interrupt(ev.clone()));
+        }
+    }
+    if ["agora ", "volta pr", "volte pr", "volta para ", "volte para ", "voltar para "]
+        .iter()
+        .any(|s| text.starts_with(s))
+    {
+        return Some(Change::Replace(ev.clone()));
+    }
+    // "E depois manda pro meu amigo" goes on with the request. Pausing the drawing for it
+    // would bring the first app back as soon as the message is sent.
+    if [
+        "e ", "aí ", "daí ", "depois ", "então ", "em seguida ", "também ", "mas ", "com ", "sem ", "até ",
+        "faz ele ", "faz ela ", "faça ele ", "faça ela ", "muda ", "mude ", "troca ", "troque ", "usa ", "não, ",
+        "quis dizer ", "eu quis dizer ", "na verdade ",
+    ]
+    .iter()
+    .any(|s| text.starts_with(s))
+        || matches!(text, "sim" | "não" | "isso" | "pode" | "continua" | "continue" | "pode continuar")
+    {
+        return None;
+    }
     if active.session.is_some() && active.session == ev.session && unfinished_request(&active.text) {
         return None;
     }
@@ -329,6 +353,19 @@ mod tests {
             route(&first, &SteerEvent::text_final("Open Calculator", 2)),
             Some(Change::Interrupt(_))
         ));
+    }
+
+    #[test]
+    fn portuguese_next_clause_stays_with_the_current_task() {
+        let first = voice(1, "abre o Paint e desenha uma casa");
+        for next in ["E depois envia pro meu amigo no Discord", "depois abre o Brave", "aí manda pra ele",
+            "troca a cor pra azul", "pode continuar"] {
+            assert!(route(&first, &voice(2, next)).is_none(), "{next}");
+        }
+        assert!(matches!(route(&first, &voice(2, "Agora abre o Brave")), Some(Change::Replace(_))));
+        for other in ["também abre o Discord", "Abre o Discord", "É hora de abrir o Brave"] {
+            assert!(matches!(route(&first, &voice(2, other)), Some(Change::Interrupt(_))), "{other}");
+        }
     }
 
     #[test]

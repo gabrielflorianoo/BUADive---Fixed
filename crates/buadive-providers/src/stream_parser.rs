@@ -497,6 +497,7 @@ pub fn is_allowed_tool(tool: &str) -> bool {
             | "annotate_screen"
             | "highlight"
             | "clear_annotations"
+            | "move_notch"
             | "wait"
             | "watch_dom"
             | "inspect"

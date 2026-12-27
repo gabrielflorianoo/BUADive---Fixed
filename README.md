@@ -24,6 +24,8 @@ Say **“Open YouTube and find a Rust tutorial.”** By the time you reach “an
 
 Press **Alt+Shift+Space** to talk, or type in the companion app. **Esc** or the square on the notch stops the run.
 
+Drag the notch to the top, bottom, left or right side of the screen. It stays there, clear of the taskbar. You can also choose the side in Settings or say “move a barra para a direita”. When the agent clicks something under the notch, the notch steps aside for a few seconds.
+
 ## Bring your own subscription
 
 Already signed in to a supported CLI? Choose it under **Settings → Providers** and use the model access you already have. BUA Dive connects to **ChatGPT via Codex, Claude Code, Antigravity, Cursor, OpenCode, Grok, Kiro and Pi**. You can switch providers without buying a separate BUA Dive plan.

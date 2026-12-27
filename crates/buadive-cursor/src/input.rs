@@ -22,7 +22,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, GetAncestor, GetClassNameW, GetCursorPos,
-    GetForegroundWindow, GetSystemMetrics, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+    GetForegroundWindow, GetSystemMetrics, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
     PostMessageW, SetCursorPos, SetForegroundWindow, SetWindowPos, ShowWindow, WindowFromPoint,
     ASFW_ANY, GA_ROOT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, SM_CXVIRTUALSCREEN,
     SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE,
@@ -289,6 +289,7 @@ impl PointerTarget {
     }
 
     fn at_with_shell(expected: isize, x: i32, y: i32, allow_shell: bool) -> Result<Self> {
+        crate::notch::step_aside(x, y);
         unsafe {
             let hwnd = WindowFromPoint(POINT { x, y });
             if hwnd.0.is_null() {
@@ -309,7 +310,7 @@ impl PointerTarget {
                         String::new()
                     };
                     return Err(anyhow!(
-                        "Point ({x},{y}) is outside the observed window{bounds_hint} or obscured. Use coordinates strictly inside the window bounds or refresh the UI."
+                        "Point ({x},{y}) is outside the observed window{bounds_hint} or obscured. To work in another app, bring it to the front first with switch_tab or window_control focus. Otherwise use coordinates strictly inside the window bounds or refresh the UI."
                     ));
                 }
             }
@@ -1617,6 +1618,46 @@ pub fn foreground_window_rect() -> Option<(isize, i32, i32, i32, i32)> {
             None
         }
     }
+}
+
+fn window_class(hwnd: HWND) -> String {
+    let mut buf = [0u16; 128];
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) }.max(0) as usize;
+    String::from_utf16_lossy(&buf[..len])
+}
+
+/// The app window in front, or `None` while the taskbar, the desktop, the Alt+Tab switcher
+/// or one of BUA Dive's own windows is there.
+pub fn front_app_window() -> Option<isize> {
+    let front = foreground_window_rect()?.0;
+    let hwnd = HWND(front as *mut core::ffi::c_void);
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    let switcher = matches!(
+        window_class(hwnd).as_str(),
+        "MultitaskingViewFrame" | "XamlExplorerHostIslandWindow" | "ForegroundStaging" | "TaskSwitcherWnd"
+    );
+    (pid != std::process::id() && !switcher && !is_windows_shell_surface(hwnd)).then_some(front)
+}
+
+/// Whether two windows belong to the same app. Store apps share one host process, so for
+/// them only the same window counts.
+pub fn same_app_window(a: isize, b: isize) -> bool {
+    let (ha, hb) = (HWND(a as *mut core::ffi::c_void), HWND(b as *mut core::ffi::c_void));
+    a == b || (same_process_hwnd(ha, hb) && window_class(ha) != "ApplicationFrameWindow")
+}
+
+/// Title of a window, empty when it has none.
+pub fn window_title(hwnd: isize) -> String {
+    let mut buf = [0u16; 512];
+    let len = unsafe { GetWindowTextW(HWND(hwnd as *mut core::ffi::c_void), &mut buf) }.max(0) as usize;
+    String::from_utf16_lossy(&buf[..len])
+}
+
+/// Whether the taskbar, tray or desktop is at this point.
+pub fn shell_surface_at(x: i32, y: i32) -> bool {
+    crate::notch::step_aside(x, y);
+    unsafe { is_windows_shell_surface(GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT)) }
 }
 
 pub fn focus_window_by_hwnd(hwnd_raw: isize) -> Result<()> {

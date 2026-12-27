@@ -39,6 +39,10 @@ O programa guarda opções de voz junto com dados de acesso em `%APPDATA%\BUADiv
 - `lexicon.rs` pesa a busca CTC com verbos de comando no começo da frase, nomes de apps instalados, textos visíveis e a frequência de 50 mil palavras. Os pesos foram medidos. Somar o texto do Vosk à busca foi testado e não trouxe ganho.
 - A fila do microfone passou de 128 para 2.048 blocos, porque uma fila cheia descarta áudio sem aviso em CPU lenta.
 - A configuração seleciona o pacote completo em `%LOCALAPPDATA%\BUADive-Computer\voice-pt-1` quando aplicável. O instalador baixa artefatos fixados, verifica tamanho e SHA-256 e extrai as DLLs e o modelo. A voz inglesa legada permanece disponível em caminhos próprios.
+- O agente voltava ao primeiro app porque cada ação focava a janela da última leitura de tela. Quando a própria ação trazia outro app (barra de tarefas, Alt+Tab, navegador lento), essa leitura ficava velha. `executor.rs` agora espera a janela chamada, guarda a troca pendente em `switching` por até 15 s, e `follow_switch` relê a tela antes da próxima ação. Troca feita só pelo usuário não conta, para nunca digitar no app errado. IDs lidos em um app são recusados em outro.
+- "E depois…", "aí…", "então…" continuam a tarefa atual em `agenda.rs`. Antes só os conectivos em inglês valiam, e a frase em português pausava a primeira tarefa e depois a retomava.
+- `buadive-cursor/src/notch.rs` guarda o lugar da barra (arquivo `bar-position.json` ao lado da configuração). Ela pode ser arrastada e prende no lado mais próximo, dentro da área sem a barra de tarefas. `step_aside` a tira da frente antes de um clique, `move_notch` é a ferramenta da IA, e ela some das capturas de tela enquanto uma tarefa roda.
+- Abas: se o navegador não lista as abas por UIA, `find_tab_by_keys` percorre Ctrl+1 a Ctrl+9 lendo o título. "Abre o Discord" procura primeiro a janela, depois a aba, depois o app instalado, e por fim o site. Não testado com um navegador real.
 - Faster Whisper via Python foi descartado neste computador porque o NumPy disponível exigia X86_V2, ausente no Core 2 Quad. Evitar dependência de Python na solução de produção.
 
 ## Dois caminhos de integração
