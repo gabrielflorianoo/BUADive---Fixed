@@ -203,6 +203,33 @@ impl AgentHarness {
         }
     }
 
+    /// The user paused, so a command is probably about to arrive. Do now whatever the
+    /// phrase so far says will be needed: nothing for a local command, the model check
+    /// for a local first step, and the screen for everything else.
+    pub async fn prepare_for_phrase(&self, cfg: &AppConfig, heard: &str) {
+        let guess = SteerEvent::voice_final(heard, heard.split_whitespace().count());
+        match crate::local::early_launch(&guess, Some(&self.executor.apps)) {
+            Some(launch) if !needs_model_check(&guess, &launch) => {}
+            Some(_) => self.prepare_for_activation(cfg).await,
+            None => {
+                let providers = self.providers.for_account(cfg.account_id(&cfg.provider));
+                let screen = self.preparer.snapshot(
+                    &self.executor.uia,
+                    Duration::from_millis(crate::prepare::SNAPSHOT_FRESH_MS),
+                );
+                let session = async {
+                    // The provider's program may have exited since the last command.
+                    if !cfg.model.is_empty() && !providers.is_cli_warm(&cfg.provider).await {
+                        let _ = providers
+                            .warm_up_session(cfg.provider.clone(), &cfg.model, cfg.reasoning_effort, SYSTEM_PROMPT)
+                            .await;
+                    }
+                };
+                tokio::join!(screen, session);
+            }
+        }
+    }
+
     /// Probes internet reachability/RTT and updates (or clears) the live network status badge
     /// & actionable prompt in both Dynamic Notch and Companion App.
     pub async fn refresh_network_status(
@@ -360,14 +387,18 @@ impl AgentHarness {
                     } => snap,
                 }
             }
-            None => match self.preparer.fresh_snapshot(Duration::from_millis(350)) {
-                Some(cached) => Some(cached),
-                None => tokio::select! {
+            None => {
+                let max_age = Duration::from_millis(if input.source == SteerSource::VoiceFinal {
+                    crate::prepare::SPEECH_SNAPSHOT_FRESH_MS
+                } else {
+                    crate::prepare::SNAPSHOT_FRESH_MS
+                });
+                tokio::select! {
                     biased;
                     _ = self.hub.cancelled() => None,
-                    snap = self.executor.uia.snapshot_foreground(90) => snap.ok(),
-                },
-            },
+                    snap = self.preparer.snapshot(&self.executor.uia, max_age) => snap,
+                }
+            }
         };
 
         // Structured TaskRecord preserving constraints, target bindings, pending draft slots,
@@ -853,7 +884,7 @@ impl AgentHarness {
             while let Ok(ev) = steer_rx.try_recv() {
                 if ev.source == SteerSource::DomChange {
                     dom_steers.push(ev);
-                } else {
+                } else if ev.signal != buadive_core::SteerSignal::SpeechPause {
                     if let Some(change) = agenda::route(&input, &ev) {
                         transition = Some(change);
                         continue 'planning;
@@ -1003,7 +1034,8 @@ impl AgentHarness {
                             }
                         })
                     });
-                if !model_ready && (direct.is_some() || crate::bot::requested(&input.text)) {
+                let standalone = !has_more && direct.as_ref().is_some_and(|d| !needs_model_check(&input, d));
+                if !model_ready && !standalone && (direct.is_some() || crate::bot::requested(&input.text)) {
                     // Scoped ReadinessCache with single-flight coalescing (DIVE2.md §1):
                     // Reuses verified session readiness in 0ms; when unknown, holds desktop actions
                     // until the live probe succeeds and diagnoses network vs provider accurately!
@@ -1163,7 +1195,7 @@ impl AgentHarness {
                         action_cancel_generation: cancel_epoch,
                         current_cancel_generation: self.hub.cancel_epoch(),
                         action_dom_generation: exec_gate.dom_generation(),
-                        provider_ready: model_ready,
+                        provider_ready: model_ready || standalone,
                         tool,
                         args: &args,
                         bound_window: None,
@@ -3280,6 +3312,22 @@ fn apply_cumulative_voice_update(
         next.word_count = wc;
         *input = next;
     }
+}
+
+/// A finished one-step command never uses the model, so it can't stop halfway when the
+/// model is unavailable. Everything else waits until the model is known to answer.
+fn needs_model_check(input: &SteerEvent, launch: &crate::local::LocalLaunch) -> bool {
+    !input.is_final || launch.has_trailing_clause || crate::bot::requested(&input.text)
+}
+
+#[test]
+fn only_finished_one_step_commands_skip_the_model_check() {
+    let check = |ev: SteerEvent| needs_model_check(&ev, &crate::local::early_launch(&ev, None).unwrap());
+    assert!(!check(SteerEvent::voice_final("Abra a calculadora", 3)));
+    assert!(!check(SteerEvent::voice_final("Open Calculator", 2)));
+    assert!(check(SteerEvent::voice_final("Open Calculator and type 5", 5)));
+    assert!(check(SteerEvent::voice_final("Abre o YouTube e clica no primeiro vídeo", 8)));
+    assert!(check(SteerEvent::voice_partial("Open YouTube and", "Open YouTube and", 3)));
 }
 
 fn is_explicit_correction(text: &str) -> bool {

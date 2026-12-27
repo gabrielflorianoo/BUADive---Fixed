@@ -323,6 +323,14 @@ fn run_gui(rt: tokio::runtime::Runtime) -> Result<()> {
                     }
                     continue;
                 }
+                Ok(ev) if ev.signal == SteerSignal::SpeechPause => {
+                    if !runner.status().running {
+                        let runner = runner.clone();
+                        let config = settings.read().clone();
+                        tokio::spawn(async move { runner.prepare_for_phrase(&config, &ev.text).await });
+                    }
+                    continue;
+                }
                 Ok(ev) if ev.is_user_intent() => ev,
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 _ => continue,

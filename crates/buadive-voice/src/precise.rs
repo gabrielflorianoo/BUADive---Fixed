@@ -211,6 +211,8 @@ pub struct PreciseWorker {
     results: mpsc::Receiver<(u64, Result<String>)>,
     state: Arc<AtomicU8>,
     running: Option<(u64, usize, Arc<RunOptions>)>,
+    /// Answer for the current recording, kept until `finish` takes it.
+    answer: Option<Result<String>>,
     next: u64,
 }
 
@@ -260,7 +262,7 @@ impl PreciseWorker {
                 }
             })
             .ok()?;
-        Some(Self { jobs, results, state, running: None, next: 1 })
+        Some(Self { jobs, results, state, running: None, answer: None, next: 1 })
     }
 
     pub fn available(&self) -> bool {
@@ -287,14 +289,30 @@ impl PreciseWorker {
 
     /// The user kept talking: free the CPU right away.
     pub fn cancel(&mut self) {
+        self.answer = None;
         if let Some((_, _, options)) = self.running.take() {
             let _ = options.terminate();
         }
     }
 
+    /// The answer for the current recording if it is already done.
+    pub fn peek(&mut self) -> Option<&str> {
+        let id = self.running.as_ref()?.0;
+        while let Ok((done, result)) = self.results.try_recv() {
+            if done == id {
+                self.answer = Some(result);
+            }
+        }
+        self.answer.as_ref()?.as_deref().ok()
+    }
+
     /// Waits for the current recording. `None` means Vosk's text should be used.
     pub fn finish(&mut self, keep_waiting: impl Fn() -> bool) -> Option<String> {
-        let (id, samples, _) = self.running.as_ref().map(|r| (r.0, r.1, ()))?;
+        let (id, samples) = self.running.as_ref().map(|r| (r.0, r.1))?;
+        if let Some(result) = self.answer.take() {
+            self.running = None;
+            return result.map_err(|e| tracing::warn!("Precise pass failed: {e:#}")).ok();
+        }
         let limit = Duration::from_millis(4000 + samples as u64 / 16 * 2);
         let started = Instant::now();
         while started.elapsed() < limit && self.available() && keep_waiting() {

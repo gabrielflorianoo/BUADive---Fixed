@@ -11,7 +11,9 @@ use parking_lot::Mutex;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const SNAPSHOT_FRESH_MS: u64 = 350;
+pub(crate) const SNAPSHOT_FRESH_MS: u64 = 350;
+/// A screen read started while the user was finishing the phrase.
+pub(crate) const SPEECH_SNAPSHOT_FRESH_MS: u64 = 700;
 
 #[derive(Debug, Clone)]
 pub struct PreparedContext {
@@ -25,6 +27,9 @@ pub struct PreparedContext {
 #[derive(Clone, Default)]
 pub struct SessionPreparer {
     cached_snapshot: Arc<Mutex<Option<(Instant, UiSnapshot)>>>,
+    /// Held while reading the screen, so a second reader waits for that result
+    /// instead of walking the same window again.
+    capture: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl SessionPreparer {
@@ -39,6 +44,20 @@ impl SessionPreparer {
             .as_ref()
             .filter(|(t, _)| t.elapsed() <= max_age)
             .map(|(_, s)| s.clone())
+    }
+
+    /// Returns a recent snapshot, joins one already in progress, or captures a new one.
+    pub async fn snapshot(&self, uia: &UiaEngine, max_age: Duration) -> Option<UiSnapshot> {
+        if let Some(snap) = self.fresh_snapshot(max_age) {
+            return Some(snap);
+        }
+        let _reading = self.capture.lock().await;
+        if let Some(snap) = self.fresh_snapshot(max_age) {
+            return Some(snap);
+        }
+        let snap = uia.snapshot_foreground(90).await.ok()?;
+        self.store_snapshot(snap.clone());
+        Some(snap)
     }
 
     pub fn store_snapshot(&self, snap: UiSnapshot) {
@@ -65,24 +84,11 @@ impl SessionPreparer {
     {
         let started = Instant::now();
         let ttl = Duration::from_secs(cfg.readiness_ttl_secs.max(15));
-        let fresh_snap = if skip_snapshot {
-            None
-        } else {
-            self.fresh_snapshot(Duration::from_millis(SNAPSHOT_FRESH_MS))
-        };
-
         let snap_fut = async {
             if skip_snapshot {
                 return None;
             }
-            if let Some(cached) = fresh_snap {
-                return Some(cached);
-            }
-            let snap = uia.snapshot_foreground(90).await.ok();
-            if let Some(ref s) = snap {
-                self.store_snapshot(s.clone());
-            }
-            snap
+            self.snapshot(uia, Duration::from_millis(SNAPSHOT_FRESH_MS)).await
         };
 
         let ready_fut = providers.ensure_ready(

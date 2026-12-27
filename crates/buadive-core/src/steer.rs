@@ -26,6 +26,8 @@ pub enum SteerSignal {
     Stop,
     Hold,
     PrepareSession,
+    /// The user stopped for a moment. The text so far may not be final.
+    SpeechPause,
     DirectLocal,
     AppendDependency,
     ParallelPrep,
@@ -179,6 +181,10 @@ impl SteerEvent {
             speech_onset_ms: None,
             timestamp: Utc::now(),
         }
+    }
+
+    pub fn speech_pause(heard: impl Into<String>) -> Self {
+        Self { signal: SteerSignal::SpeechPause, ..Self::prepare_session(heard) }
     }
 
     pub fn prepare_session(raw: impl Into<String>) -> Self {

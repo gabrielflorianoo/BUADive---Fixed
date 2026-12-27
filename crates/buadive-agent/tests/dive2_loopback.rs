@@ -194,6 +194,32 @@ async fn streams_jsonl_actions_once_reuses_readiness_cache_and_records_metrics()
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn one_step_portuguese_commands_run_at_once_without_a_model() {
+    let traces = TraceStore::new();
+    let harness = AgentHarness::new(
+        ProviderEngine::new(),
+        ToolExecutor::new(shared_uia(), None, AppCatalog::new_indexed()),
+        traces.clone(),
+        SteeringHub::new(),
+    );
+    let mut cfg = AppConfig::default();
+    cfg.provider = ProviderKind::OpenAiByok;
+    cfg.model = "offline-test".into();
+    cfg.byok.openai_base_url = "http://127.0.0.1:1/v1".into();
+    cfg.byok.openai_api_key = "test-key".into();
+    cfg.animate_cursor = false;
+    cfg.network_health_monitoring = false;
+
+    for command in ["Rola a página para baixo.", "Sobe um pouco", "Aperta esc"] {
+        let out = harness.run_task(command, cfg.clone(), None).await.unwrap();
+        assert!(out.success, "{command}: {}", out.summary);
+        let run = traces.get_run(&out.run_id).unwrap();
+        assert_eq!((run.metrics.model_calls, run.metrics.local_actions), (0, 1), "{command}");
+        eprintln!("[PT BENCH] {command:?} in {} ms", out.total_ms);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn unreachable_endpoint_blocks_local_launch_with_clear_network_diagnosis() {
     let hub = SteeringHub::new();
     let traces = TraceStore::new();
@@ -213,7 +239,8 @@ async fn unreachable_endpoint_blocks_local_launch_with_clear_network_diagnosis()
     cfg.network_health_monitoring = false;
 
     let out = harness
-        .run_task("Open Calculator", cfg, None)
+        // A second step needs the model, so not even the first one may run.
+        .run_task("Open Calculator and add my expenses", cfg, None)
         .await
         .unwrap();
     assert!(!out.success, "unreachable provider must not report success");

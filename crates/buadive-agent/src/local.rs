@@ -80,7 +80,7 @@ fn command(goal: &str) -> String {
             break;
         }
     }
-    rest.to_string()
+    buadive_core::portuguese::canonical(rest).unwrap_or_else(|| rest.to_string())
 }
 
 #[allow(dead_code)]
@@ -533,6 +533,9 @@ fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
         "volume down" | "turn down the volume" | "turn volume down" | "quieter" => {
             Some(("hotkey", json!({"keys": "volume_down"})))
         }
+        // One key press moves the volume by 2%, too little to notice when spoken.
+        "raise the volume" => Some(("hotkey", json!({"keys": "volume_up", "times": 5}))),
+        "lower the volume" => Some(("hotkey", json!({"keys": "volume_down", "times": 5}))),
         "next song" | "next track" | "skip song" | "skip track" => {
             Some(("hotkey", json!({"keys": "media_next"})))
         }
@@ -755,7 +758,7 @@ pub fn early_launch(input: &buadive_core::SteerEvent, apps: Option<&AppCatalog>)
     let low = raw.to_ascii_lowercase();
 
     // 1. Trailing conjunction (works even on a paused partial like "Open Calculator and")
-    for suffix in [" and", " then", ","] {
+    for suffix in [" and", " then", " e", " depois", ","] {
         if let Some(head) = low.strip_suffix(suffix) {
             let head_raw = &raw[..head.len()];
             if let Some((tool, args)) = launch_with_catalog_state(head_raw.trim_end_matches(','), false, apps) {
@@ -768,7 +771,7 @@ pub fn early_launch(input: &buadive_core::SteerEvent, apps: Option<&AppCatalog>)
         }
     }
     // 2. Multi-clause sentence: "open google docs and type what's up" / "go back to whatsapp and message saim"
-    for sep in [" and ", " then ", ", "] {
+    for sep in [" and ", " then ", " e depois ", " e ", " depois ", ", "] {
         if let Some(pos) = low.find(sep) {
             let head_raw = &raw[..pos];
             let tail = &raw[pos + sep.len()..];
@@ -1038,6 +1041,30 @@ mod tests {
         assert!(early_launch(&partial("Open YouTube Music"), None).is_none());
         assert!(early_launch(&partial("Open my account"), None).is_none());
         assert!(early_launch(&partial("Don't open YouTube"), None).is_none());
+    }
+
+    #[test]
+    fn portuguese_commands_run_locally() {
+        use buadive_core::SteerEvent;
+        let run = |text: &str| early_launch(&SteerEvent::voice_final(text, 6), None);
+        let calc = run("Abra a calculadora.").unwrap();
+        assert_eq!((calc.tool, calc.args["app"].as_str(), calc.has_trailing_clause), ("open_app", Some("calculator"), false));
+        assert_eq!(run("Abre o YouTube").unwrap().args["url"], "https://www.youtube.com/");
+        assert_eq!(run("Rola a página para baixo").unwrap().tool, "scroll");
+        assert_eq!(run("Fecha essa aba").unwrap().args["keys"], "ctrl+w");
+        assert_eq!(run("Aumenta o volume").unwrap().args["times"], 5);
+        assert_eq!(run("Abre a pasta de downloads").unwrap().args["path"], "Downloads");
+        let search = run("Abre o YouTube e procura receita de bolo.").unwrap();
+        assert_eq!(search.args["url"], "https://www.youtube.com/results?search_query=receita+de+bolo");
+        assert!(!search.has_trailing_clause);
+        // The first step opens at once and the model continues from there.
+        let more = run("Abre o Discord e manda uma mensagem para o João").unwrap();
+        assert_eq!((more.args["app"].as_str(), more.has_trailing_clause), (Some("discord"), true));
+        for text in ["Não abra o YouTube", "Manda uma mensagem para a Ana", "Escreve um texto sobre o Discord"] {
+            assert!(run(text).is_none(), "{text}");
+        }
+        // Mid-sentence, "volta" may still become "volta para o WhatsApp".
+        assert!(early_launch(&SteerEvent::voice_partial("Volta", "Volta", 1), None).is_none());
     }
 
     #[test]

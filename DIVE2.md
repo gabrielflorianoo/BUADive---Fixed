@@ -67,7 +67,7 @@ On activation, start capture, identify the foreground window, collect a small UI
 
 Bind readiness to the provider, account identity, endpoint, model, effort and live connection generation. Use a short expiry and coalesce concurrent checks. An installed CLI or a model name in a list alone cannot establish readiness. Reuse a valid acknowledgement from the same session or the first valid plan. Invalidate on logout, account change, rejected model, quota failure, disconnect or settings change.
 
-**If readiness is unknown, hold desktop actions.** If validation fails, discard queued work and show a specific recovery action in Settings. Require a fresh instruction before resuming after a failed check. Stop, microphone controls and Settings always remain available. Do not silently switch accounts, models or providers.
+**If readiness is unknown, hold desktop actions.** The one exception is a finished one-step local command, which never uses the model and so cannot stop halfway. If validation fails, discard queued work and show a specific recovery action in Settings. Require a fresh instruction before resuming after a failed check. Stop, microphone controls and Settings always remain available. Do not silently switch accounts, models or providers.
 
 ### 2. Decide how much work is necessary
 

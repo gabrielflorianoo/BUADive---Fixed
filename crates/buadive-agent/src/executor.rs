@@ -895,7 +895,14 @@ impl ToolExecutor {
                     let _ = hover_point(window, hx, hy);
                     send_hotkey(keys)?;
                 } else {
-                    send_hotkey(keys)?;
+                    // Only volume keys repeat. Repeating Enter or a shortcut could do harm.
+                    let times = args.get("times").and_then(|v| v.as_u64()).unwrap_or(1).clamp(1, 10);
+                    for i in 0..if keys.starts_with("volume_") { times } else { 1 } {
+                        if i > 0 {
+                            tokio::time::sleep(Duration::from_millis(12)).await;
+                        }
+                        send_hotkey(keys)?;
+                    }
                 }
                 if last_snap.is_some_and(is_3d_viewport_app) {
                     let kl = keys.trim().to_ascii_lowercase();

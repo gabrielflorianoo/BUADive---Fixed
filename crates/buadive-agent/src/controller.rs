@@ -114,7 +114,8 @@ pub fn decide(
         .trim_end_matches(['.', '!', '?', ','])
         .to_ascii_lowercase()
         .replace('’', "'");
-    let cmd = strip_conversational_prefix(&clean);
+    let portuguese = buadive_core::portuguese::canonical(&clean);
+    let cmd = portuguese.as_deref().unwrap_or_else(|| strip_conversational_prefix(&clean));
 
     // 1. Direct status introspection ("What's left?", "What is pending?")
     if matches!(
@@ -192,6 +193,12 @@ pub fn decide(
         // 4b. Direct click ("click <target>" / "press <target>" / "tap <target>")
         if let Some(target) = extract_direct_click_target(cmd) {
             let ranked = rank_candidates(s, CandidateIntent::Click, &target);
+            if ranked.first().is_some_and(|b| buadive_core::portuguese::is_risky_button(&b.label)) {
+                return ControllerDecision::ConsultPlanner {
+                    reason: format!("'{}' may send, buy or erase something.", ranked[0].label),
+                    candidates: ranked,
+                };
+            }
             return interpret_click_ranking(&target, ranked);
         }
 
@@ -616,7 +623,7 @@ fn is_consequential_utterance(cmd: &str) -> bool {
 fn extract_direct_type_payload(raw: &str) -> Option<String> {
     let trimmed = raw.trim().trim_end_matches(['.', '!']);
     let low = trimmed.to_ascii_lowercase();
-    for prefix in ["type ", "write "] {
+    for prefix in ["type ", "write ", "digite ", "digita "] {
         if low.starts_with(prefix) {
             let tail = trimmed[prefix.len()..].trim();
             // Reject multi-clause typing commands ("type hello and send") so the planner/task record handles both
@@ -624,6 +631,7 @@ fn extract_direct_type_payload(raw: &str) -> Option<String> {
             if tail.is_empty()
                 || tail_low.contains(" and ")
                 || tail_low.contains(" then ")
+                || (low.starts_with("digit") && [" e ", " no ", " na ", " em "].iter().any(|w| tail_low.contains(w)))
                 || tail_low.contains(" in ")
                 || tail_low.contains(" into ")
             {

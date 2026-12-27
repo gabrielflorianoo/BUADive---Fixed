@@ -593,7 +593,20 @@ fn run_continuous_listening(
             ring.mark_consumed(frame_seq);
             phrase.extend_from_slice(&frame);
             voiced_frames += usize::from(voiced);
+            if quiet_frames == EARLY_PASS_FRAMES
+                && voiced_frames >= MIN_VOICED_FRAMES
+                && matches!(stt, TranscribeEngine::Vosk(_))
+                && !last_partial.is_empty()
+            {
+                // Read the screen while the phrase is still being finished.
+                hub.send(SteerEvent::speech_pause(last_partial.clone()));
+            }
+            let mut command_done = false;
             if let Some(worker) = precise.as_deref_mut().filter(|w| w.available()) {
+                if quiet_frames >= COMMAND_PAUSE_FRAMES {
+                    // "Abra a calculadora" needs no more words. Longer requests get the full pause.
+                    command_done = worker.peek().is_some_and(buadive_core::portuguese::is_complete_command);
+                }
                 if voiced {
                     // Still talking: the early attempt is missing words.
                     worker.cancel();
@@ -699,7 +712,7 @@ fn run_continuous_listening(
             // loaded CPU, several voiced frames can share the same transcript.
             let vad_done = ended || quiet_frames >= silence_limit;
             let max_len = speech_frames >= 900;
-            if vad_done || max_len {
+            if vad_done || max_len || command_done {
                 let better = match precise.as_deref_mut().filter(|w| w.available()) {
                     // A click or cough is too short to be a word.
                     Some(_) if voiced_frames < MIN_VOICED_FRAMES => Some(String::new()),
@@ -797,6 +810,8 @@ fn run_continuous_listening(
 
 /// 192 ms of quiet: long enough to skip the gaps between syllables.
 const EARLY_PASS_FRAMES: usize = 6;
+/// 384 ms of quiet ends a phrase that already is a whole command.
+const COMMAND_PAUSE_FRAMES: usize = 12;
 /// 128 ms of voice, shorter than any spoken command.
 const MIN_VOICED_FRAMES: usize = 4;
 
