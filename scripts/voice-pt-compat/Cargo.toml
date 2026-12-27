@@ -1,0 +1,12 @@
+[package]
+name = "buadive-pt"
+version = "1.0.0"
+edition = "2024"
+[workspace]
+[lib]
+crate-type = ["cdylib"]
+path = "compat.rs"
+[dependencies]
+anyhow = "1.0"
+libloading = "0.8"
+serde_json = "1"

@@ -1,0 +1,82 @@
+# Memória de continuidade — BUA Dive
+
+## Objetivo
+
+BUA Dive é um agente de uso do computador para Windows x64, escrito em Rust. Combina comandos de voz ou texto, automação por UI Automation e entrada nativa, visão de tela e provedores de modelos. O objetivo imediato é transcrever português brasileiro com precisão e agilidade, inteiramente offline após instalar os arquivos de voz. A execução de tarefas com modelos pode exigir conexão com o provedor escolhido.
+
+## Como retomar o trabalho
+
+Leia este arquivo junto com o código atual e confira o estado do workspace com `git status --short`. Há arquivos novos que podem estar fora do diff padrão. Ao repassar o projeto, inclua esses arquivos. O documento descreve o estado observado nesta máquina. Uma nova IA só terá esse contexto se receber o arquivo ou acessar a pasta.
+
+O programa guarda opções de voz junto com dados de acesso em `%APPDATA%\BUADive-Computer\config.json`. Para diagnosticar a fala, consulte apenas as opções de voz relevantes. Evite compartilhar esse arquivo, o histórico de conversas, gravações ou logs completos com serviços externos.
+
+## Estrutura
+
+| Caminho | Responsabilidade |
+| --- | --- |
+| `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` | Workspace, dependências fixadas e versão de Rust |
+| `crates/buadive-core/src/config.rs` | Configuração, seleção e migração do pacote de voz |
+| `crates/buadive-voice/src/` | Captura, reamostragem, VAD, transcrição e encaminhamento |
+| `crates/buadive-voice/src/vosk.rs`, `engine.rs` | Vosk incremental via DLL e seleção do backend |
+| `crates/buadive-voice/src/ffi.rs` | Integração legada transcribe.cpp/GGUF |
+| `crates/buadive-app/src/install.rs`, `companion.rs`, `main.rs` | Instalação do pacote, interface e comandos de diagnóstico |
+| `crates/buadive-uia/`, `buadive-cursor/`, `buadive-agent/`, `buadive-providers/` | Automação UIA, cursor e visão, execução de tarefas e provedores |
+| `assets/vosk-pt.conf`, `scripts/voice-pt-compat/` | Ajustes do modelo e adaptador para o executável antigo |
+| `README.md`, `scripts/package.ps1` | Uso, compilação e empacotamento |
+
+## Alterações e motivos
+
+- O padrão de voz em português passou do Moonshine inglês para Vosk small pt 0.3, CPU e `libvosk.dll` incremental a 16 kHz. Silero VAD delimita a fala. A captura guarda o começo da fala em memória e pré-calcula os coeficientes de reamostragem para poupar CPU durante a escuta.
+- Em `vosk.rs`, o modelo permanece carregado, o programa pede uma prévia a cada 2.048 amostras (128 ms de áudio, sem garantia de que o texto mudou) e o resultado final pode escolher uma alternativa próxima com verbo de abertura e o mesmo aplicativo. Essa regra não deve inventar destinos. Na integração nativa, hipóteses Vosk aparecem na interface e o comando final passa pelas verificações de voz e eco antes do envio. Palavras de parada podem interromper antes disso.
+- A configuração seleciona o pacote completo em `%LOCALAPPDATA%\BUADive-Computer\voice-pt-1` quando aplicável. O instalador baixa artefatos fixados, verifica tamanho e SHA-256 e extrai as DLLs e o modelo. A voz inglesa legada permanece disponível em caminhos próprios.
+- Faster Whisper via Python foi descartado neste computador porque o NumPy disponível exigia X86_V2, ausente no Core 2 Quad. Evitar dependência de Python na solução de produção.
+
+## Dois caminhos de integração
+
+O adaptador em `scripts/voice-pt-compat/compat.rs` expõe a ABI transcribe.cpp esperada pelo executável original 2.0.1. A DLL `buadive_pt.dll` usa o mesmo Vosk, mas limita a prévia para evitar que o encaminhamento legado de três palavras execute cedo demais. A instalação antiga foi configurada com essa DLL e `%LOCALAPPDATA%\BUADive-Computer\voice-pt-1\vosk-model-small-pt-0.3\am\final.mdl`, silêncio de 544 ms e correção contextual desativada. O arquivo `previous-voice.json` do pacote de trabalho é o backup das opções anteriores ao adaptador.
+
+A integração nativa carrega `libvosk.dll` diretamente pelo nome da DLL e recebe a pasta do modelo. Não depende do adaptador. O backend legado continua disponível via `ffi.rs`. A build nativa e a instalação completa estão em andamento. Não presumir que o executável nativo já foi instalado ou validado em uso real.
+
+## Verificação e limites
+
+- `target/final_check.log` registra seis WAV sintéticos com sotaque pt-BR produzidos localmente, executados no aplicativo original com adaptador. Foram 3/6 frases exatas. O carregamento ficou entre 1.851 e 2.413 ms e o processamento/finalização dos WAVs entre 519 e 1.513 ms. Esses tempos não medem a latência desde a fala real. Não houve teste com o microfone do usuário.
+- `target/nativecheck.log` registra 13 testes de core e 22 de voice aprovados, incluindo o teste local normalmente ignorado, executado com `BUA_TEST_PT_PCM`. O teste usa PCM mono signed 16-bit little-endian a 16 kHz e verifica a palavra “calculadora”, além de testar reset com silêncio.
+- Os logs e ferramentas em `target/` são ignorados pelo Git e podem não existir em outra cópia. São evidência local, não artefatos versionados.
+
+Na raiz do projeto, execute primeiro os comandos de ambiente da seção de compilação. Depois, no mesmo terminal, use estes testes.
+
+```cmd
+cargo test --locked -p buadive-core -p buadive-voice
+set "BUA_TEST_PT_PCM=%CD%\target\calculadora.pcm"
+cargo test --locked -p buadive-voice local_portuguese_stream_resets_without_replaying_words -- --ignored
+target\release\buadive.exe test-stt --wav target\sample0.wav
+```
+
+O teste ignorado exige o pacote português instalado e, se a variável estiver definida, PCM válido com “calculadora”. O teste `test-stt` exige WAV compatível e o executável já compilado. Se os arquivos de teste não estiverem mais em `target/`, substitua os caminhos por amostras locais equivalentes. Para testar silêncio e reset sem PCM, deixe a variável ausente.
+
+## Compilação no Windows
+
+O fluxo normal do projeto usa Rust MSVC e Windows SDK, conforme `README.md`. O ambiente desta sessão usa Rust GNU portátil 1.99.1 em `target/rust`, MinGW em `target/mingw64` e cache Cargo em `target/cargo-home`. Neste computador, usar `cmd.exe` para os comandos de compilação, pois PowerShell falhou na CPU. As opções de release abaixo reduzem o custo de compilação nesta máquina. Executar somente com essas ferramentas já presentes.
+
+```cmd
+set "TEMP=%CD%\target"
+set "TMP=%CD%\target"
+set "TMPDIR=%CD%\target"
+set "PATH=%CD%\target\rust\bin;%CD%\target\mingw64\bin;%PATH%"
+set "CARGO_HOME=%CD%\target\cargo-home"
+set "CARGO_PROFILE_RELEASE_LTO=false"
+set "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=64"
+set "CARGO_PROFILE_RELEASE_OPT_LEVEL=1"
+cargo build --offline --locked --release -p buadive-app -j 3
+```
+
+Os diretórios temporários acima evitam o erro de permissão do GCC observado ao vincular os binários. Preserve as ferramentas e o cache antes de limpar `target/`. O executável esperado é `target/release/buadive.exe`. Verificar o resultado do comando antes de copiar ou substituir qualquer instalação. O empacotamento normal está em `scripts/package.ps1` e pressupõe PowerShell funcional.
+
+<!-- RESULTADO_BUILD -->
+
+## Próximos passos
+
+1. Registrar o resultado real da build nativa e da instalação na seção acima, incluindo o caminho do executável e erros se houver.
+2. Validar o executável nativo com WAVs locais e conferir transcrição final, ausência de despacho duplicado e parada. Comparar com os resultados do adaptador.
+3. Com autorização e participação do usuário, medir fala real no microfone, erros e latência entre fim de fala e despacho. Ajustar VAD somente com evidência.
+4. Revisar o diff e executar testes adicionais do aplicativo quando a build terminar. Preservar configuração anterior e voz inglesa para recuperação.
