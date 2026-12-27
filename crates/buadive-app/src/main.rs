@@ -657,7 +657,7 @@ fn run_test_stt(wav_path: Option<String>, model_override: Option<String>) -> Res
             println!("Precise pass not installed: {}", model.display());
             return Ok(());
         }
-        let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).min(4);
+        let threads = buadive_voice::precise::threads();
         let t1 = std::time::Instant::now();
         let mut precise = buadive_voice::PreciseEngine::load(&model, threads)?;
         let load_ms = t1.elapsed().as_millis();

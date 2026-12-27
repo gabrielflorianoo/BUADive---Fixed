@@ -201,6 +201,11 @@ struct Job {
     options: Arc<RunOptions>,
 }
 
+/// Leaves one core for the rest of the computer, which matters on old quad-cores.
+pub fn threads() -> usize {
+    std::thread::available_parallelism().map_or(2, |n| n.get()).saturating_sub(1).clamp(1, 3)
+}
+
 const LOADING: u8 = 0;
 const READY: u8 = 1;
 const FAILED: u8 = 2;
@@ -230,7 +235,7 @@ impl PreciseWorker {
             .name("buadive-voice-precise".into())
             .spawn(move || {
                 let started = Instant::now();
-                let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).min(4);
+                let threads = threads();
                 let mut engine = match PreciseEngine::load(&model, threads) {
                     Ok(engine) => engine,
                     Err(e) => {
