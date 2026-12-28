@@ -106,6 +106,14 @@ pub fn protocol_for_provider(kind: &ProviderKind) -> &'static str {
     }
 }
 
+/// Codex does not always list "none", although Luna takes it.
+fn with_no_thinking(model: &str, mut efforts: Vec<String>) -> Vec<String> {
+    if buadive_core::config::may_skip_thinking(&ProviderKind::Codex, model) && !efforts.is_empty() {
+        efforts.insert(0, "none".into());
+    }
+    efforts
+}
+
 pub fn fallback_models(kind: &ProviderKind) -> Vec<ModelInfo> {
     let effort_4 = || vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()];
     let effort_3 = || vec!["low".into(), "medium".into(), "high".into()];
@@ -132,8 +140,8 @@ pub fn fallback_models(kind: &ProviderKind) -> Vec<ModelInfo> {
             ModelInfo { id: "gpt-6.1-sol".into(), name: "GPT-6.1-Sol".into(), description: "".into(), supported_efforts: effort_4() },
             ModelInfo { id: "gpt-6-astra".into(), name: "GPT-6-Astra".into(), description: "".into(), supported_efforts: effort_4() },
             ModelInfo { id: "gpt-6-sol".into(), name: "GPT-6-Sol".into(), description: "".into(), supported_efforts: effort_4() },
-            ModelInfo { id: "gpt-6-luna".into(), name: "GPT-6-Luna".into(), description: "".into(), supported_efforts: effort_4() },
-            ModelInfo { id: "gpt-5.6-luna".into(), name: "GPT-5.6-Luna".into(), description: "".into(), supported_efforts: effort_4() },
+            ModelInfo { id: "gpt-6-luna".into(), name: "GPT-6-Luna".into(), description: "".into(), supported_efforts: with_no_thinking("gpt-6-luna", effort_4()) },
+            ModelInfo { id: "gpt-5.6-luna".into(), name: "GPT-5.6-Luna".into(), description: "".into(), supported_efforts: with_no_thinking("gpt-5.6-luna", effort_4()) },
         ],
         ProviderKind::Claude => vec![
             ModelInfo { id: "claude-opus-5-6".into(), name: "Claude Opus 5.6".into(), description: "Flagship reasoning".into(), supported_efforts: effort_4() },
@@ -578,7 +586,7 @@ async fn probe_codex_models(exe: &Path, id: Option<uuid::Uuid>) -> Result<Option
                         id: id.to_string(),
                         name: name.to_string(),
                         description: item.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                        supported_efforts,
+                        supported_efforts: with_no_thinking(id, supported_efforts),
                     });
                 }
             }

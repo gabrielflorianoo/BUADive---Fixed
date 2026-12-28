@@ -681,7 +681,7 @@ fn normalize_codex_model(model: &str) -> String {
 
 fn codex_reasoning_summary(effort: ReasoningEffort) -> &'static str {
     match effort {
-        ReasoningEffort::Low => "none",
+        ReasoningEffort::Off | ReasoningEffort::Low => "none",
         ReasoningEffort::Medium | ReasoningEffort::High | ReasoningEffort::XHigh => "concise",
     }
 }

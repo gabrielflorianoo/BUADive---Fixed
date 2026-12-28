@@ -1,7 +1,7 @@
 use crate::discovery::{account_env, command_for_provider, resolve_executable, spawn_cli_command};
 use crate::types::{TurnDelta, TurnRequest, TurnResponse};
 use anyhow::{anyhow, Context, Result};
-use buadive_core::{ByokConfig, ProviderKind};
+use buadive_core::{ByokConfig, ProviderKind, ReasoningEffort};
 use base64::Engine;
 use serde_json::{json, Value};
 use std::process::Stdio;
@@ -176,7 +176,7 @@ pub async fn run_cli_turn_with_opts(
                 "--print".into(),
                 "--no-tools".into(),
                 "--thinking".into(),
-                req.effort.as_str().into(),
+                if req.effort == ReasoningEffort::Off { "off" } else { req.effort.as_str() }.into(),
             ]);
             if !req.model.is_empty() && req.model != "default" {
                 args.push("--model".into());
@@ -443,6 +443,7 @@ pub async fn test_byok_connection(
     kind: &ProviderKind,
     byok: &ByokConfig,
     model: &str,
+    effort: ReasoningEffort,
 ) -> Result<String> {
     let started = Instant::now();
     let http = reqwest::Client::builder()
@@ -450,7 +451,7 @@ pub async fn test_byok_connection(
         .build()?;
 
     match kind {
-        ProviderKind::OpenCodeGo => crate::opencode_go::test(&http, crate::opencode_go::BASE, crate::opencode_go::key(byok)?, model).await,
+        ProviderKind::OpenCodeGo => crate::opencode_go::test(&http, crate::opencode_go::BASE, crate::opencode_go::key(byok)?, model, effort).await,
         ProviderKind::OpenAiByok => {
             let key = byok.openai_api_key.trim();
             if key.is_empty() {
@@ -462,7 +463,7 @@ pub async fn test_byok_connection(
                 byok.openai_base_url.trim_end_matches('/')
             };
             if buadive_core::config::is_opencode_url(base) {
-                return crate::opencode_go::test(&http, base, key, model).await;
+                return crate::opencode_go::test(&http, base, key, model, effort).await;
             }
             let resp = http
                 .get(format!("{}/models", base))

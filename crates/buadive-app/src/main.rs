@@ -470,6 +470,7 @@ async fn run_cli_task(
     if let Some(e) = effort.and_then(|s| ReasoningEffort::from_str_loose(&s)) {
         cfg.reasoning_effort = e;
     }
+    cfg.normalize_model_variant();
     if no_cursor {
         cfg.animate_cursor = false;
     }
@@ -815,6 +816,7 @@ async fn run_test_suite(
     if let Some(e) = effort.and_then(|s| ReasoningEffort::from_str_loose(&s)) {
         cfg.reasoning_effort = e;
     }
+    cfg.normalize_model_variant();
     let hub = SteeringHub::new();
     let traces = TraceStore::new();
     let uia = UiaEngine::start()?;

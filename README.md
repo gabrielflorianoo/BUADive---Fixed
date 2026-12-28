@@ -46,7 +46,7 @@ Open **Settings → Providers → + Add provider**. Choose Codex, Claude or Anti
 
 For an API connection, choose **OpenAI compatible**, **Anthropic** or **Gemini**. Set the model ID, endpoint and key in **Model**, then choose **Test API**. API keys are saved in the local configuration file. Keep that file private.
 
-**OpenCode Go** uses a Go subscription without the OpenCode CLI, which does not run on processors without SSE4.2. Choose **OpenCode Go** in **Model**, paste the key from the [OpenCode console](https://opencode.ai/console) and choose **Test API**, which sends a real message with the selected model. Six models are listed, and any other model ID of the subscription can be typed in. Beam Contributor and Iceman Contributor Free read text only and may train on what is sent.
+**OpenCode Go** uses a Go subscription without the OpenCode CLI, which does not run on processors without SSE4.2. Choose **OpenCode Go** in **Model**, paste the key from the [OpenCode console](https://opencode.ai/console) and choose **Test API**, which sends a real message with the selected model. Six models are listed, and any other model ID of the subscription can be typed in. **Reasoning Effort** offers **No thinking** for the models that allow it, which answer sooner and may get harder requests wrong. **Test API** says whether the model thought. Beam Contributor and Iceman Contributor Free read text only and may train on what is sent.
 
 **Sign out** asks for confirmation. Signing out of **Default** affects other apps using that same CLI login. **Remove** forgets a named connection in BUA Dive and leaves its local CLI files in place. Sign out first if you want to disconnect the login.
 

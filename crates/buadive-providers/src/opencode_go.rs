@@ -26,37 +26,56 @@ pub fn sees_pictures(model: &str) -> bool {
     !(m.starts_with("beam-") || m.starts_with("iceman-") || m == "deepseek-v4-pro" || m == "glm-5.3" || m == "glm-5.3-fast")
 }
 
-/// The effort levels of a model, from low to extra high, in Go's own words. Models that are not
-/// listed decide for themselves, because an unknown level would make Go refuse the message.
-fn levels(model: &str) -> Option<[&'static str; 4]> {
+type Levels = &'static [(ReasoningEffort, &'static str)];
+
+/// The effort levels of a model, lowest first, in Go's own words. Models that are not listed
+/// decide for themselves, because an unknown level would make Go refuse the message.
+fn levels(model: &str) -> Levels {
+    use ReasoningEffort::*;
     let m = model.trim().to_ascii_lowercase();
     let is = |names: &[&str]| names.iter().any(|n| m.starts_with(n));
-    if is(&["hy4"]) {
-        Some(["none", "high", "high", "high"])
-    } else if is(&["deepseek-v4.1", "glm-5.", "kimi-k3.1", "kimi-k3.2"]) {
-        Some(["low", "high", "high", "max"])
-    } else if is(&["muse-ember", "beam-", "gpt-5.6", "gpt-6"]) {
-        Some(["low", "medium", "high", "xhigh"])
+    if is(&["hy4", "mimo-v2.6"]) {
+        &[(Off, "none"), (High, "high")]
+    } else if is(&["deepseek-v4.1"]) {
+        &[(Off, "none"), (Low, "low"), (High, "high"), (XHigh, "max")]
+    } else if is(&["glm-5.", "kimi-k3.1", "kimi-k3.2"]) {
+        &[(Low, "low"), (High, "high"), (XHigh, "max")]
+    } else if is(&["muse-ember"]) {
+        // It always thinks. This is the least it does.
+        &[(Off, "minimal"), (Low, "low"), (Medium, "medium"), (High, "high"), (XHigh, "xhigh")]
+    } else if is(&["gpt-5.6-luna", "gpt-6-luna"]) {
+        &[(Off, "none"), (Low, "low"), (Medium, "medium"), (High, "high"), (XHigh, "xhigh")]
+    } else if is(&["beam-"]) {
+        &[(Low, "low"), (Medium, "medium"), (High, "high"), (XHigh, "xhigh")]
     } else {
-        None
+        &[]
     }
 }
 
-pub(crate) fn effort(model: &str, effort: ReasoningEffort) -> Option<&'static str> {
-    let at = match effort {
-        ReasoningEffort::Low => 0,
-        ReasoningEffort::Medium => 1,
-        ReasoningEffort::High => 2,
-        ReasoningEffort::XHigh => 3,
-    };
-    levels(model).map(|l| l[at])
+/// The level that a model really gets: the one asked for, or else the next lower one it has.
+pub fn settle(model: &str, wanted: ReasoningEffort) -> ReasoningEffort {
+    let l = levels(model);
+    let rank = |e: ReasoningEffort| ["none", "low", "medium", "high", "xhigh"].iter().position(|n| *n == e.as_str());
+    l.iter().rev().find(|(e, _)| rank(*e) <= rank(wanted)).or(l.first()).map_or(wanted, |(e, _)| *e)
 }
 
-/// What Settings offers for a model: only levels that differ from each other.
+pub(crate) fn effort(model: &str, wanted: ReasoningEffort) -> Option<&'static str> {
+    let settled = settle(model, wanted);
+    levels(model).iter().find(|(e, _)| *e == settled).map(|(_, name)| *name)
+}
+
+/// What Settings offers for a model.
 pub fn efforts(model: &str) -> Vec<String> {
-    let Some([low, medium, high, xhigh]) = levels(model) else { return Vec::new() };
-    [("low", true), ("medium", medium != low && medium != high), ("high", true), ("xhigh", xhigh != high)]
-        .into_iter().filter(|(_, differs)| *differs).map(|(name, _)| name.to_string()).collect()
+    levels(model).iter().map(|(e, _)| e.as_str().to_string()).collect()
+}
+
+/// How Settings calls a level. Some models only think or don't, and Muse never stops entirely.
+pub fn effort_label(model: &str, effort: ReasoningEffort) -> &'static str {
+    match (effort, levels(model)) {
+        (ReasoningEffort::Off, [(_, "minimal"), ..]) => "Minimal",
+        (ReasoningEffort::High, [_, _]) => "Thinking",
+        _ => effort.label(),
+    }
 }
 
 /// Turns a refusal into an error that keeps the reason given by the server, which
@@ -78,17 +97,29 @@ pub(crate) fn reason(body: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(220).collect()
 }
 
+/// Whether an answer cost thinking, as far as the server tells.
+fn thought(answer: &Value) -> bool {
+    let tokens = ["/usage/completion_tokens_details/reasoning_tokens", "/usage/reasoning_tokens"].iter().find_map(|p| answer.pointer(p)?.as_u64());
+    let text = ["reasoning_content", "reasoning"].iter().any(|k| answer.pointer("/choices/0/message").and_then(|m| m[*k].as_str()).is_some_and(|t| !t.trim().is_empty()));
+    text || tokens.unwrap_or(0) > 0
+}
+
 /// Sends a real message. The list of models answers even when messages are refused.
-pub(crate) async fn test(http: &reqwest::Client, base: &str, key: &str, model: &str) -> Result<String> {
+pub(crate) async fn test(http: &reqwest::Client, base: &str, key: &str, model: &str, wanted: ReasoningEffort) -> Result<String> {
     let started = Instant::now();
     let model = model.trim();
     anyhow::ensure!(!model.is_empty(), "Choose a model first");
     let session = buadive_core::Uuid::new_v4().to_string();
-    let request = http.post(format!("{base}/chat/completions")).bearer_auth(key).timeout(Duration::from_secs(30)).json(&json!({
-        "model": model, "max_tokens": 64, "messages": [{ "role": "user", "content": "Reply with OK." }]
-    }));
-    accepted(identify(request, &session).send().await?).await?;
-    Ok(format!("Connected · {}ms ({model} answered)", started.elapsed().as_millis()))
+    let mut body = json!({
+        "model": model, "max_tokens": 200, "messages": [{ "role": "user", "content": "Which is larger, 9.11 or 9.8? Reply with the number only." }]
+    });
+    if let Some(level) = effort(model, wanted) {
+        body["reasoning_effort"] = json!(level);
+    }
+    let request = http.post(format!("{base}/chat/completions")).bearer_auth(key).timeout(Duration::from_secs(30)).json(&body);
+    let answer: Value = accepted(identify(request, &session).send().await?).await?.json().await?;
+    let how = if thought(&answer) { "thought first" } else { "answered without thinking" };
+    Ok(format!("Connected · {}ms ({model} {how})", started.elapsed().as_millis()))
 }
 
 #[cfg(test)]
@@ -97,19 +128,33 @@ mod tests {
 
     #[test]
     fn each_model_gets_only_what_it_accepts() {
-        assert_eq!(effort("deepseek-v4.1-flash", ReasoningEffort::Low), Some("low"));
-        assert_eq!(effort("deepseek-v4.1-flash", ReasoningEffort::XHigh), Some("max"));
-        assert_eq!(effort("hy4-flash", ReasoningEffort::Low), Some("none"));
-        assert_eq!(effort("muse-ember-1.1", ReasoningEffort::Medium), Some("medium"));
-        for silent in ["mimo-v2.6-flash", "iceman-contributor-free", "something-new"] {
-            assert_eq!(effort(silent, ReasoningEffort::Low), None, "{silent}");
-            assert!(efforts(silent).is_empty());
+        use ReasoningEffort::*;
+        for (model, wanted, sent) in [
+            ("mimo-v2.6-flash", Off, Some("none")), ("mimo-v2.6-flash", XHigh, Some("high")), ("mimo-v2.6-flash", Low, Some("none")),
+            ("hy4-flash", Off, Some("none")), ("hy4-flash", High, Some("high")),
+            ("deepseek-v4.1-flash", Off, Some("none")), ("deepseek-v4.1-flash", Low, Some("low")), ("deepseek-v4.1-flash", XHigh, Some("max")),
+            ("gpt-6-luna", Off, Some("none")), ("muse-ember-1.1", Off, Some("minimal")), ("muse-ember-1.1", Medium, Some("medium")),
+            // These always think.
+            ("beam-contributor", Off, Some("low")), ("glm-5.3-flash", Off, Some("low")),
+            ("iceman-contributor-free", Off, None), ("something-new", Low, None),
+        ] {
+            assert_eq!(effort(model, wanted), sent, "{model} {wanted:?}");
+            // Settings shows the level that is sent.
+            assert!(efforts(model).is_empty() || efforts(model).contains(&settle(model, wanted).as_str().to_string()), "{model} {wanted:?}");
         }
-        assert_eq!(efforts("deepseek-v4.1-flash"), ["low", "high", "xhigh"]);
-        assert_eq!(efforts("hy4-flash"), ["low", "high"]);
-        assert_eq!(efforts("muse-ember-1.1"), ["low", "medium", "high", "xhigh"]);
+        assert_eq!(efforts("mimo-v2.6-flash"), ["none", "high"]);
+        assert_eq!(efforts("deepseek-v4.1-flash"), ["none", "low", "high", "xhigh"]);
+        assert_eq!((effort_label("mimo-v2.6-flash", Off), effort_label("mimo-v2.6-flash", High)), ("No thinking", "Thinking"));
+        assert_eq!((effort_label("muse-ember-1.1", Off), effort_label("muse-ember-1.1", High)), ("Minimal", "High"));
         assert!(sees_pictures("mimo-v2.6-flash") && sees_pictures("hy4-flash"));
         assert!(!sees_pictures("beam-contributor") && !sees_pictures("iceman-contributor-free"));
+    }
+
+    #[test]
+    fn the_test_notices_thinking() {
+        assert!(thought(&json!({"usage": {"completion_tokens_details": {"reasoning_tokens": 50}}})));
+        assert!(thought(&json!({"choices": [{"message": {"content": "9.8", "reasoning_content": "Compare."}}]})));
+        assert!(!thought(&json!({"choices": [{"message": {"content": "9.8", "reasoning_content": ""}}], "usage": {"completion_tokens_details": {"reasoning_tokens": 0}}})));
     }
 
     #[test]

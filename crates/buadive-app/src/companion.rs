@@ -677,10 +677,11 @@ impl CompanionState {
         let kind = self.cfg_snapshot.provider.clone();
         let byok = self.cfg_snapshot.api().clone();
         let model = self.cfg_snapshot.model.clone();
+        let effort = self.cfg_snapshot.reasoning_effort;
         self.byok_testing = true;
         self.byok_test_status = None;
         deps.runtime.spawn(async move {
-            let res = test_byok_connection(&kind, &byok, &model).await;
+            let res = test_byok_connection(&kind, &byok, &model, effort).await;
             handle.update(move |s, _| {
                 s.byok_testing = false;
                 match res {
@@ -820,6 +821,9 @@ impl CompanionState {
 
     fn commit_config(&mut self, save_to_disk: bool) {
         self.cfg_snapshot.model = self.model_edit.text.trim().to_string();
+        if self.cfg_snapshot.provider == ProviderKind::OpenCodeGo {
+            self.cfg_snapshot.reasoning_effort = buadive_providers::opencode_go::settle(&self.cfg_snapshot.model, self.cfg_snapshot.reasoning_effort);
+        }
         self.cfg_snapshot.normalize_model_variant();
         self.model_edit = TextEdit::new(&self.cfg_snapshot.model);
         self.cfg_snapshot.save_model();
@@ -1943,10 +1947,19 @@ fn build_models_pane(s: &CompanionState, k: &Kit) -> El {
                     })
             })
     };
-    let effort_labels: Vec<&'static str> = supported_efforts.iter().map(|e| e.label()).collect();
+    let effort_labels: Vec<&'static str> = supported_efforts.iter().map(|e| if s.cfg_snapshot.provider == ProviderKind::OpenCodeGo {
+        buadive_providers::opencode_go::effort_label(&s.cfg_snapshot.model, *e)
+    } else {
+        e.label()
+    }).collect();
+    let current_effort = if s.cfg_snapshot.provider == ProviderKind::OpenCodeGo {
+        buadive_providers::opencode_go::settle(&s.cfg_snapshot.model, s.cfg_snapshot.reasoning_effort)
+    } else {
+        s.cfg_snapshot.reasoning_effort
+    };
     let effort_idx = supported_efforts
         .iter()
-        .position(|e| *e == s.cfg_snapshot.reasoning_effort)
+        .position(|e| *e == current_effort)
         .unwrap_or(0);
 
     let header = row()
@@ -3435,10 +3448,20 @@ pub fn render_headless_snap(out_path: &str, tab: ActiveTab, screen: &str) -> any
             state.cfg_snapshot.model = "gpt-5.4-mini".into();
             state.model_edit = TextEdit::new("gpt-5.4-mini");
         }
+        "luna" => {
+            state.tab = ActiveTab::Models;
+            state.settings_page = 0;
+            state.cfg_snapshot.provider = ProviderKind::Codex;
+            state.cfg_snapshot.model = "gpt-6-luna".into();
+            state.cfg_snapshot.reasoning_effort = ReasoningEffort::Off;
+            state.model_edit = TextEdit::new("gpt-6-luna");
+            for p in &mut state.providers { p.models = fallback_models(&p.kind); }
+        }
         "opencode-go" | "opencode-go-text" => {
             state.tab = ActiveTab::Models;
             state.settings_page = 0;
-            let model = if screen == "opencode-go" { "muse-ember-1.1" } else { "beam-contributor" };
+            state.cfg_snapshot.reasoning_effort = ReasoningEffort::Off;
+            let model = if screen == "opencode-go" { "mimo-v2.6-flash" } else { "beam-contributor" };
             state.cfg_snapshot.provider = ProviderKind::OpenCodeGo;
             state.cfg_snapshot.model = model.into();
             state.model_edit = TextEdit::new(model);

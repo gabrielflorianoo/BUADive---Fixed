@@ -118,6 +118,8 @@ O teste ignorado exige o pacote português instalado e, se a variável estiver d
 - Teste: `closing_tabs.rs` repete a sessão com um modelo que sempre responde Ctrl+W e um navegador de mentira. Rodar com `--ignored --test-threads=1 --skip stand_in`. No código anterior, as seis abas do teste fechavam. Não testado no Brave real nem com a voz do usuário.
 - `ProviderKind::OpenCodeGo` usa a assinatura Go por HTTP, sem o CLI, que exige SSE4.2. O servidor recusa com 400 `MissingSessionID` toda conversa sem o cabeçalho `x-opencode-session`, embora liste os modelos sem ele. Por isso "Test API" agora manda uma mensagem de verdade. Regras de cada modelo em `opencode_go.rs`: esforço aceito e quem não lê imagem (Beam e Iceman).
 - Uma chave do Go salva em OpenAI com o endereço `opencode.ai` é copiada para o provedor novo ao abrir o app. Essa configuração antiga também passou a funcionar.
+- "No thinking" é `ReasoningEffort::Off` (`"none"` no arquivo de configuração). Vale para MiMo V2.6, Hy4, DeepSeek V4.1 Flash e GPT Luna no Go, e para Luna no Codex. Muse só desce até "Minimal". Beam, Iceman, os outros modelos do Codex e o Claude Code atual sempre pensam. `opencode_go::levels` tem a lista. Se o Go recusar "none", o pedido é repetido sem o nível.
+- O esforço "Low" em MiMo e Hy4 virou "No thinking", porque eles só ligam ou desligam. "Test API" diz se o modelo pensou.
 - Mensagens de recusa mostram o motivo dado pelo servidor. Não testado com uma chave real: este ambiente não alcança opencode.ai.
 
 ## Compilação no Windows

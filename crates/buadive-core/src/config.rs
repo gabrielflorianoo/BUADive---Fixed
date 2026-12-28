@@ -131,6 +131,9 @@ impl ProviderKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReasoningEffort {
+    /// Answer at once. Only some models allow it, see [`AppConfig::normalize_model_variant`].
+    #[serde(rename = "none")]
+    Off,
     Low,
     Medium,
     High,
@@ -140,6 +143,7 @@ pub enum ReasoningEffort {
 impl ReasoningEffort {
     pub fn as_str(&self) -> &'static str {
         match self {
+            ReasoningEffort::Off => "none",
             ReasoningEffort::Low => "low",
             ReasoningEffort::Medium => "medium",
             ReasoningEffort::High => "high",
@@ -149,6 +153,7 @@ impl ReasoningEffort {
 
     pub fn label(&self) -> &'static str {
         match self {
+            ReasoningEffort::Off => "No thinking",
             ReasoningEffort::Low => "Low",
             ReasoningEffort::Medium => "Medium",
             ReasoningEffort::High => "High",
@@ -158,6 +163,7 @@ impl ReasoningEffort {
 
     pub fn from_str_loose(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
+            "none" | "off" => Some(ReasoningEffort::Off),
             "low" | "minimal" => Some(ReasoningEffort::Low),
             "medium" | "med" => Some(ReasoningEffort::Medium),
             "high" => Some(ReasoningEffort::High),
@@ -446,6 +452,15 @@ impl ByokConfig {
     }
 }
 
+/// Models that can answer without thinking first. OpenCode Go sorts out its own models.
+pub fn may_skip_thinking(provider: &ProviderKind, model: &str) -> bool {
+    match provider {
+        ProviderKind::OpenCodeGo => true,
+        ProviderKind::Codex => matches!(model.trim().to_ascii_lowercase().as_str(), "gpt-6-luna" | "gpt-5.6-luna"),
+        _ => false,
+    }
+}
+
 /// OpenCode's own gateway, which needs a session ID with every request.
 pub fn is_opencode_url(url: &str) -> bool {
     let rest = url.trim().strip_prefix("https://").unwrap_or_default();
@@ -621,6 +636,10 @@ impl AppConfig {
     /// Migrates legacy combined Antigravity IDs like `"gemini-helium-low"` into clean base model
     /// `"gemini-helium"` + `reasoning_effort = Low` so effort is never duplicated in the UI.
     pub fn normalize_model_variant(&mut self) {
+        // A provider refuses every request with a level that its model lacks.
+        if self.reasoning_effort == ReasoningEffort::Off && !may_skip_thinking(&self.provider, &self.model) {
+            self.reasoning_effort = ReasoningEffort::Low;
+        }
         // Guard against cross-provider model mismatches (e.g. Antigravity + gpt-6.3-astra)
         let low = self.model.to_ascii_lowercase();
         match self.provider {
@@ -691,7 +710,9 @@ impl AppConfig {
     /// Row 1 under BUA Dive in sidebar: model name + reasoning effort (e.g. "Gemini Helium · Low").
     pub fn model_effort_label(&self) -> String {
         let model_name = self.model_display_name();
-        if self.model.contains("orchestrator") || self.provider.is_byok() {
+        if self.provider == ProviderKind::OpenCodeGo && self.reasoning_effort == ReasoningEffort::Off && !self.model.starts_with("muse") {
+            format!("{model_name} · {}", self.reasoning_effort.label())
+        } else if self.model.contains("orchestrator") || self.provider.is_byok() {
             model_name
         } else {
             format!("{} · {}", model_name, self.reasoning_effort.label())
@@ -743,6 +764,20 @@ mod tests {
         assert!(api.opencode_go_api_key.is_empty(), "an OpenAI key must never go to another company");
         // Settings saved by older versions still load.
         assert!(serde_json::from_str::<ByokConfig>("{\"openai_api_key\":\"k\"}").unwrap().opencode_go_api_key.is_empty());
+    }
+
+    #[test]
+    fn no_thinking_stays_only_where_the_model_allows_it() {
+        let mut cfg = AppConfig { provider: ProviderKind::Codex, model: "gpt-6-luna".into(), reasoning_effort: ReasoningEffort::Off, ..Default::default() };
+        cfg.normalize_model_variant();
+        assert_eq!(cfg.reasoning_effort, ReasoningEffort::Off);
+        let saved = serde_json::to_string(&cfg).unwrap();
+        assert!(saved.contains("\"reasoning_effort\":\"none\""));
+        assert_eq!(serde_json::from_str::<AppConfig>(&saved).unwrap().reasoning_effort, ReasoningEffort::Off);
+        // GPT-6.1 Sol answers "none" with an error.
+        cfg.model = "gpt-6.1-sol".into();
+        cfg.normalize_model_variant();
+        assert_eq!(cfg.reasoning_effort, ReasoningEffort::Low);
     }
 
     #[test]

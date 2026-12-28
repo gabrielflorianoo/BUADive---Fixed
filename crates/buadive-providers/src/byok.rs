@@ -248,11 +248,20 @@ impl WarmByokClient {
             body["temperature"] = json!(0.1);
         }
 
-        let mut request = self.http.post(format!("{}/chat/completions", base)).bearer_auth(key).json(&body);
-        if let Some(session) = go_session {
-            request = crate::opencode_go::identify(request, session);
+        let post = |body: &Value| {
+            let request = self.http.post(format!("{}/chat/completions", base)).bearer_auth(key).json(body);
+            match go_session {
+                Some(session) => crate::opencode_go::identify(request, session),
+                None => request,
+            }
+        };
+        let mut resp = post(&body).send().await?;
+        // Models change what they accept. Thinking after all is better than no answer.
+        if go_session.is_some() && resp.status() == reqwest::StatusCode::BAD_REQUEST && body["reasoning_effort"] == "none" {
+            body.as_object_mut().map(|b| b.remove("reasoning_effort"));
+            resp = post(&body).send().await?;
         }
-        let resp = crate::opencode_go::accepted(request.send().await?).await?;
+        let resp = crate::opencode_go::accepted(resp).await?;
 
         read_sse_or_json(resp, SseVendor::OpenAi, delta_tx).await
     }
@@ -574,7 +583,7 @@ fn gemini_thinking_budget(model: &str, effort: ReasoningEffort) -> Option<u32> {
     }
     let is_flash = m.contains("flash") || m.contains("lite");
     Some(match effort {
-        ReasoningEffort::Low => if is_flash { 0 } else { 256 },
+        ReasoningEffort::Off | ReasoningEffort::Low => if is_flash { 0 } else { 256 },
         ReasoningEffort::Medium => 1024,
         ReasoningEffort::High => 4096,
         ReasoningEffort::XHigh => 8192,
@@ -628,7 +637,8 @@ mod tests {
                 }
                 captured.push(String::from_utf8_lossy(&req_bytes).to_string());
                 let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    if body.contains("\"type\":\"error\"") { "400 Bad Request" } else { "200 OK" },
                     body.len()
                 );
                 sock.write_all(resp.as_bytes()).await.unwrap();
@@ -722,9 +732,24 @@ mod tests {
             assert!(head.contains("x-opencode-session: abc-1") && head.contains("user-agent: buadive/") && head.contains("bearer oc-test"));
             assert!(!r.contains("temperature"));
         }
-        assert!(reqs[0].contains("BASE64DATA") && !reqs[0].contains("reasoning_effort"));
+        assert!(reqs[0].contains("BASE64DATA") && reqs[0].contains("\"reasoning_effort\":\"none\""));
         assert!(!reqs[1].contains("BASE64DATA") && reqs[1].contains("NO PICTURE") && reqs[1].contains("\"reasoning_effort\":\"low\""));
         assert!(!reqs[2].to_ascii_lowercase().contains("x-opencode-session"), "nobody else gets it");
+    }
+
+    #[tokio::test]
+    async fn a_model_that_must_think_still_answers() {
+        let refusal = ("application/json", r#"{"type":"error","error":{"message":"thinking-only model"}}"#.to_string());
+        let sse = ("text/event-stream", "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n".to_string());
+        let (base, srv) = spawn_mock_http(vec![refusal.clone(), sse, refusal]).await;
+        let client = WarmByokClient::new();
+        let ask = |effort| TurnRequest { system_prompt: "S".into(), prompt: "p".into(), images: vec![], model: "hy4-flash".into(), effort, new_session: true };
+        assert_eq!(client.send_chat(&base, "k", Some("s"), &ask(ReasoningEffort::Off), &[], None).await.unwrap().0, "ok");
+        // Any other refusal is reported, not repeated.
+        let err = client.send_chat(&base, "k", Some("s"), &ask(ReasoningEffort::High), &[], None).await.unwrap_err();
+        assert!(err.to_string().contains("thinking-only model"), "{err}");
+        let reqs = srv.await.unwrap();
+        assert!(reqs[0].contains("\"reasoning_effort\":\"none\"") && !reqs[1].contains("reasoning_effort"));
     }
 
     #[tokio::test]
