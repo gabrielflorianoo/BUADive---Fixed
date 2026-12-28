@@ -90,8 +90,16 @@ async fn probe() {
             let _ = uia.invoke(&id("Color 1")).await; nap(60).await;
         }
         let _ = buadive_cursor::manage_window_hwnd(w.hwnd, buadive_cursor::WindowAction::Focus); nap(100).await;
-        match variant { 1 | 3 => { let _ = send_hotkey("escape"); nap(120).await; } 4 => { let _ = send_hotkey("escape"); nap(80).await; let _ = send_hotkey("escape"); nap(400).await; }
-            5 => nap(1000).await, 6 => { let _ = uia.invoke(&id("Pencil")).await; nap(200).await; } _ => {} }
+        let now = uia.snapshot_window(w.hwnd, 120).await.unwrap();
+        let canvas = now.nodes.iter().find(|n| n.name.ends_with("on Canvas")).cloned();
+        match variant {
+            2 => { let c = canvas.unwrap(); eprintln!("[PAINT] focus says {:?}", uia.focus(&c.id).await.map(|r| r.used_pattern)); nap(150).await; }
+            3 => { let _ = uia.invoke(&id("Select")).await; nap(150).await; let _ = mouse_click(w.hwnd, 306, 383, false, false); nap(200).await; }
+            4 => { let _ = send_hotkey("alt"); nap(100).await; let _ = send_hotkey("alt"); nap(150).await; }
+            5 => { let _ = uia.invoke(&id("Select")).await; nap(150).await; let c = canvas.unwrap(); let _ = uia.focus(&c.id).await; nap(150).await; }
+            6 => { let _ = mouse_click(w.hwnd, 905, 650, false, false); nap(200).await; }
+            _ => {}
+        }
         let _ = send_hotkey("ctrl+a"); nap(500).await;
         let after = uia.snapshot_window(w.hwnd, 120).await.unwrap();
         let tool = after.nodes.iter().find(|n| n.name.starts_with("Using")).map(|n| (n.name.clone(), n.has_focus));
