@@ -176,8 +176,7 @@ pub(crate) struct Ears<'a> {
     pub told: Vec<String>,
     /// The agent is closing something and does nothing else for this sentence.
     closing: bool,
-    /// More things to close, each its own request. They wait for their turn instead of pausing
-    /// the one before, which would come back later and close whatever is in front by then.
+    /// More things to close and "também abre…", each its own request. They wait for their turn.
     pub more: VecDeque<SteerEvent>,
 }
 
@@ -192,8 +191,8 @@ impl<'a> Ears<'a> {
         } else if ev.is_user_intent() && ev.is_final && ev.utterance.is_some() && ev.utterance != self.utterance && speech::is_story(&ev.text) {
             self.told.push(ev.text.clone());
             ev.source = buadive_core::SteerSource::SystemRecovery;
-        } else if self.closing && ev.is_user_intent() && ev.is_final && (ev.utterance.is_none() || ev.utterance != self.utterance)
-            && speech::closing(&ev.text).is_some_and(|c| c.only)
+        } else if ev.is_user_intent() && ev.is_final && (ev.utterance.is_none() || ev.utterance != self.utterance)
+            && (self.closing && speech::closing(&ev.text).is_some_and(|c| c.only) || crate::agenda::is_one_more(&ev.text))
         {
             self.more.push_back(ev.clone());
             ev.source = buadive_core::SteerSource::SystemRecovery;

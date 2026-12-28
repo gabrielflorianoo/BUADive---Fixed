@@ -1,4 +1,4 @@
-use crate::agenda::{self, Change, Paused};
+use crate::agenda::{self, Change};
 use crate::ahead::{Ahead, Prepared, Situation};
 use crate::controller::{self, ControllerDecision, EvidenceNeed};
 use crate::executor::ToolExecutor;
@@ -124,8 +124,6 @@ pub struct AgentRunOutcome {
     pub success: bool,
     pub summary: String,
     pub steps_taken: usize,
-    pending_tasks: Vec<Paused>,
-    cancel_epoch: u64,
     /// Said by the user without asking for anything. The next request may be about it.
     told: String,
     pub task_record: Option<TaskRecord>,
@@ -538,7 +536,6 @@ impl AgentHarness {
         let mut first_dispatch_recorded = false;
         let mut first_effect_recorded = false;
         let mut exec_total_ms = 0u64;
-        let mut verify_total_ms = 0u64;
         let mut model_calls_count = 0usize;
         let mut local_actions_count = 0usize;
         let mut streamed_actions_count = 0usize;
@@ -580,7 +577,6 @@ impl AgentHarness {
                 .with_duration(snap.captured_ms),
             );
         }
-        let mut verification_frame = false;
         let mut parse_failures = 0;
         let mut provider_blocked = false;
         let mut reminded_renderer = false;
@@ -604,9 +600,8 @@ impl AgentHarness {
         let mut opened_while_speaking = input.signal == SteerSignal::Part;
         let mut spoken_actions: Vec<(&'static str, serde_json::Value)> = Vec::new();
         let mut local_steps: std::collections::VecDeque<String> = Default::default();
-        let mut needs_visual_verify = false;
-        let mut verify_passes = 0usize;
-        const MAX_VISUAL_VERIFY_PASSES: usize = 2;
+        // The request whose drawing is on the canvas already. It is made once.
+        let mut drawn: Option<String> = None;
         let mut final_success = false;
         let mut final_summary = String::new();
         let mut steps_taken = 0usize;
@@ -700,11 +695,7 @@ impl AgentHarness {
             );
             handoff_packet = Some(packet);
         }
-        // Keep a separate checkpoint for each unfinished task. Never queue stale model
-        // steps or screen coordinates: resumption always starts from a fresh observation.
         let cancel_epoch = self.hub.cancel_epoch();
-        let mut pending = resume.filter(|p| p.run_id == run_id && p.cancel_epoch == cancel_epoch)
-            .map(|p| p.pending_tasks.clone()).unwrap_or_default();
         let mut transition: Option<Change> = None;
         let mut round = 0usize;
         let mut offline_attempts = 0u8;
@@ -746,7 +737,6 @@ impl AgentHarness {
                 if let Some(ref flag) = self.dom_watch_flag {
                     flag.store(cfg.dom_event_steering, std::sync::atomic::Ordering::SeqCst);
                 }
-                let mut restore = None;
                 match change {
                     Change::Stop => {
                         let cancel_t0 = Instant::now();
@@ -758,11 +748,8 @@ impl AgentHarness {
                         final_summary = "Cancelled by user.".into();
                         break;
                     }
-                    Change::DropPrevious | Change::DropOriginal => {
-                        if !pending.is_empty() {
-                            let index = if matches!(change, Change::DropOriginal) { 0 } else { pending.len() - 1 };
-                            log("Discarded paused task", &pending.remove(index).input.text);
-                        }
+                    Change::DropWaiting => {
+                        steer_rx.more.clear();
                         recovery_note = "Continue the current task only. Check progress before acting.".into();
                         continue;
                     }
@@ -771,43 +758,25 @@ impl AgentHarness {
                             prior_history.push(SessionTurn { goal: input.text.clone(), summary: final_summary.clone() });
                             total_history_turns += 1;
                             self.executor.memory.append_session_turn(&input.text, &final_summary);
-                            log("Interruption completed", &final_summary);
+                            log("Done, next request", &final_summary);
                             self.live_status.write().publish_reply(&final_summary);
                             speak(&cfg, &final_summary, last_snap.as_ref());
                         } else {
                             log("Discarded current task", &input.text);
                         }
-                        let Some(old) = pending.pop() else {
+                        let Some(next) = steer_rx.more.pop_front() else {
                             final_summary = "Discarded the current task.".into();
                             break;
                         };
-                        restore = Some(old);
-                    }
-                    // Coming back to it later would close whatever is in front by then.
-                    Change::Interrupt(next) if closing(&input.text).is_some_and(|c| c.only) => {
-                        log("Left behind, closing never comes back later", &input.text);
-                        steer_rx.more.clear();
                         input = next;
                     }
-                    Change::Interrupt(next) => {
-                        log("Paused task", &input.text);
-                        pending.push(Paused {
-                            closed,
-                            input: input.clone(),
-                            prefix: std::mem::take(&mut committed_prefix),
-                            actions: std::mem::take(&mut recent_actions),
-                            last_result: std::mem::take(&mut last_action_report),
-                            window: last_snap.as_ref().map(|s| s.window.clone()),
-                            verify: needs_visual_verify, passes: verify_passes, round,
-                        });
-                        // Keep at most 2 paused tasks so stale 4-minute-old goals never resurface
-                        if pending.len() > 2 {
-                            pending.remove(0);
-                        }
-                        input = next;
-                    }
+                    // A request that was left never comes back by itself. It would undo what the
+                    // user asked for since.
                     Change::Replace(next) => {
-                        log("Replaced task", &input.text);
+                        log("Left for a new request, it never comes back", &input.text);
+                        steer_rx.more.clear();
+                        prior_history.push(SessionTurn { goal: input.text.clone(), summary: LEFT.into() });
+                        total_history_turns += 1;
                         input = next;
                     }
                 }
@@ -815,7 +784,6 @@ impl AgentHarness {
                 (next_part, asked_for, trail) = (None, None, Trail::default());
                 ahead.cancel();
                 pending_images.clear();
-                verification_frame = false;
                 parse_failures = 0;
                 reminded_renderer = false;
                 progress = Progress::default();
@@ -827,47 +795,15 @@ impl AgentHarness {
                 precompact_launched = false;
                 final_success = false;
                 final_summary.clear();
-                closed = restore.as_ref().map_or(0, |old| old.closed);
+                closed = 0;
+                drawn = None;
                 asked_to_close = false;
-                if let Some(old) = restore {
-                    input = old.input;
-                    committed_prefix = old.prefix;
-                    recent_actions = old.actions;
-                    last_action_report = old.last_result;
-                    needs_visual_verify = old.verify;
-                    verify_passes = old.passes;
-                    round = old.round.saturating_sub(1);
-                    log("Resuming task", &input.text);
-                    let mut window_note = String::new();
-                    if let Some(win) = old.window {
-                        // Never auto-refocus BUA Dive's own companion window when resuming a task!
-                        if !buadive_uia::is_self_window(&win) {
-                            window_note = format!("Previously active window: {} ({}).", win.title, win.process_name);
-                            // Check identity before restoring focus. A handle may have been recycled.
-                            if pinned_hwnd.is_none() && win.hwnd != 0 && !win.process_name.is_empty()
-                                && self.executor.uia.list_windows().await.is_ok_and(|wins|
-                                    wins.iter().any(|w| w.hwnd == win.hwnd && w.process_name == win.process_name
-                                        && w.title == win.title)) && !self.hub.is_cancelled() {
-                                let _ = self.executor.focus_hwnd(win.hwnd);
-                            }
-                        }
-                    }
-                    recovery_note = format!(
-                        "[RESUMED TASK] {window_note} Check the current window and restore the right app/tab before acting. Continue unfinished work only. Never repeat completed actions or use old element IDs. Recent progress:\n{}",
-                        recent_actions.join("\n"));
-                    if last_action_report.is_empty() && !recent_actions.is_empty() {
-                        last_action_report = recent_actions.join("\n");
-                    }
-                } else {
-                    log("New active task", &input.text);
-                    round = 0;
-                    needs_visual_verify = false;
-                    verify_passes = 0;
-                    committed_prefix.clear();
-                    recent_actions.clear();
-                    last_action_report.clear();
-                    recovery_note.clear();
-                }
+                log("New active task", &input.text);
+                round = 0;
+                committed_prefix.clear();
+                recent_actions.clear();
+                last_action_report.clear();
+                recovery_note.clear();
                 self.traces.update_goal(&run_id, &input.text);
                 {
                     let mut st = self.live_status.write();
@@ -876,7 +812,7 @@ impl AgentHarness {
                     st.action_flash = None;
                     st.thinking_text.clear();
                     st.tool_text.clear();
-                    st.status_text = format!("{} · {} paused", input.text, pending.len());
+                    st.status_text = input.text.clone();
                 }
                 last_snap = match pinned_hwnd {
                     Some(hwnd) => tokio::select! {
@@ -1077,7 +1013,7 @@ impl AgentHarness {
                     verification_state = VerificationState::Verified;
                     final_summary = std::mem::take(&mut last_action_report);
                     already_said = true;
-                    if !pending.is_empty() {
+                    if !steer_rx.more.is_empty() {
                         transition = Some(Change::Finished);
                         continue;
                     }
@@ -1650,8 +1586,7 @@ impl AgentHarness {
                                 Some(title) => closed_note(&input.text, title),
                                 None => std::mem::take(&mut last_action_report),
                             };
-                            agenda::line_up(&mut pending, &mut steer_rx.more);
-                            if !pending.is_empty() {
+                            if !steer_rx.more.is_empty() {
                                 transition = Some(Change::Finished);
                                 continue;
                             }
@@ -1738,7 +1673,7 @@ impl AgentHarness {
                                 final_success = won;
                                 final_summary = if won {format!("Checkmate verified after {label}.")}
                                     else {"Game ended without a verified checkmate by our side.".into()};
-                                if won && !pending.is_empty() {
+                                if won && !steer_rx.more.is_empty() {
                                     transition = Some(Change::Finished);
                                     continue;
                                 }
@@ -1768,50 +1703,15 @@ impl AgentHarness {
                 break;
             }
             // Skydive-style hybrid vision-DOM:
-            // - After a visual creation/drawing batch (`needs_visual_verify`), auto-capture a crisp
-            //   360p verification frame so the model inspects its own artwork for seams/gaps/defects
-            //   (coding-agent Build -> Verify -> Polish loop).
-            // - Otherwise, auto-attach a blazing-fast 240p GDI StretchBlt frame (~15ms, ~12KB!)
+            // - Auto-attach a blazing-fast 240p GDI StretchBlt frame (~15ms, ~12KB!)
             //   directly into this turn when the app is sparse-UIA (<= 8 interactive nodes, e.g.
             //   Blender/Paint/games), a browser/native visual canvas (Excalidraw, Figma, Miro,
             //   Tldraw, Canva), or a Turn-1 spatial drawing/annotation request.
             let mut auto_shot_note = String::new();
             let mut paper = None;
-            if pending_images.is_empty()
-                && needs_visual_verify
-                && verify_passes < MAX_VISUAL_VERIFY_PASSES
-            {
-                self.live_status.write().activity = Activity::Verifying;
-                verify_passes += 1;
-                needs_visual_verify = false;
-                if let Some(ref c) = self.executor.cursor {
-                    c.hide();
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-                if let Some((img, note, detail)) =
-                    capture_visual_verify_frame(verify_passes, MAX_VISUAL_VERIFY_PASSES)
-                {
-                    verification_frame = true;
-                    auto_shot_note = format!("{}\n", note);
-                    pending_images.push(img);
-                    self.set_status_text(format!(
-                        "Step {} · Visual verify ({}/{})",
-                        step, verify_passes, MAX_VISUAL_VERIFY_PASSES
-                    ));
-                    self.traces.push_event(
-                        &run_id,
-                        TraceEvent::new(
-                            step,
-                            TraceEventKind::StatusUpdate,
-                            format!("Visual Verify (360p · {}/{})", verify_passes, MAX_VISUAL_VERIFY_PASSES),
-                            detail,
-                        ),
-                    );
-                }
-            }
             // The same request again needs no model, and the second AI may have a plan by now.
             let part = thinking.map(|i| live.text(i).to_string()).or_else(|| next_part.take());
-            let wanted = part.or_else(|| (round == 1 && input.is_final && pending.is_empty()).then(|| input.text.clone()));
+            let wanted = part.or_else(|| (round == 1 && input.is_final).then(|| input.text.clone()));
             if asked_for.is_none() {
                 asked_for = wanted.clone();
             }
@@ -1987,9 +1887,6 @@ impl AgentHarness {
             if needs_session {
                 turn_prompt.push_str(&format!("[YOUR NAMES]: BUA Dive, and the user also calls you {}.\n", buadive_core::speech::NICKNAME));
             }
-            if !pending.is_empty() {
-                turn_prompt.push_str("[TASK STACK] Work only on the active goal. Earlier tasks are paused. Return done for this goal only and the runtime will resume them.\n");
-            }
             if (round == 1 || needs_session) && switched_model.is_none() {
                 // Promote any completed background pre-compaction even if rollover was triggered
                 // by a task transition or cross-turn continuation!
@@ -2071,17 +1968,13 @@ impl AgentHarness {
             {
                 let mut st = self.live_status.write();
                 // A canvas preview gives the planner context. Only a post-action check is verification.
-                st.activity = if std::mem::take(&mut verification_frame) {
-                    Activity::Verifying
-                } else if cli_boot_turn_label.is_some() {
+                st.activity = if cli_boot_turn_label.is_some() {
                     Activity::StartingCli
                 } else {
                     Activity::Thinking
                 };
                 st.action_flash = None;
-                st.thinking_text = if st.activity == Activity::Verifying {
-                    "Checking the result against your request…".into()
-                } else if let Some(lbl) = cli_boot_turn_label {
+                st.thinking_text = if let Some(lbl) = cli_boot_turn_label {
                     format!("First-time CLI startup · {lbl}")
                 } else {
                     format!("Planning the next step with {model_label}…")
@@ -2096,11 +1989,6 @@ impl AgentHarness {
             let paint_plan = matches!(cfg.provider, buadive_core::ProviderKind::Codex)
                 && last_snap.as_ref().is_some_and(|s| s.window.process_name.eq_ignore_ascii_case("mspaint.exe"))
                 && drawing_request(&input.text);
-            let reviewing_paint = paint_plan && verify_passes > 0 && !pending_images.is_empty();
-            if reviewing_paint {
-                turn_prompt = format!("Review only. Goal: {}\nExecuted: {}\n{}\nReturn one JSON object. Do not repeat the drawing.",
-                    input.text, last_action_report, auto_shot_note.lines().next().unwrap_or(""));
-            }
             // The user's level, less for a plain order and one step more after something went wrong.
             let turn_effort = crate::pace::effort(&cfg, &input.text, std::mem::take(&mut trouble));
             self.executor.set_request(&input.text);
@@ -2115,7 +2003,6 @@ impl AgentHarness {
                 });
             let req = TurnRequest {
                 system_prompt: if native_form { crate::prompt::CONTROLS }
-                    else if reviewing_paint { crate::prompt::PAINT_REVIEW }
                     else if paint_plan { crate::prompt::PAINT_PLAN } else { SYSTEM_PROMPT }.to_string(),
                 prompt: turn_prompt,
                 images: std::mem::take(&mut pending_images),
@@ -2200,7 +2087,6 @@ impl AgentHarness {
             // Race model turn against live user-steer interrupt, cancel, and validated streamed actions!
             let turn_started_final = input.is_final;
             let turn_started_words = input.word_count;
-            let turn_is_verify = self.live_status.read().activity == Activity::Verifying;
             let turn_future = async {
                 match prepared {
                     Some(raw_text) => Ok(TurnResponse { raw_text, thoughts: String::new(), elapsed_ms: 0 }),
@@ -2504,9 +2390,6 @@ impl AgentHarness {
             let resp = match turn_res {
                 Some(Ok(mut r)) => {
                     r.elapsed_ms = provider_started.elapsed().as_millis() as u64;
-                    if turn_is_verify {
-                        verify_total_ms += r.elapsed_ms;
-                    }
                     // Clear stale network warning once a real provider turn succeeds cleanly
                     {
                         let mut st = self.live_status.write();
@@ -2644,7 +2527,7 @@ impl AgentHarness {
 
             // A CLI may mistake the absence of an in-process canvas for a missing
             // renderer. Recover once, without repeating any already executed action.
-            if paint_plan && verify_passes == 0 && !reminded_renderer
+            if paint_plan && drawn.is_none() && !reminded_renderer
                 && matches!(&decision, AgentDecision::Done { summary, .. } if missing_draw_tool(summary)) {
                 reminded_renderer = true;
                 recovery_note = "Return JSON coordinates for the external Rust renderer. The renderer accepts draw_strokes directly. No local tool invocation is needed.".into();
@@ -2707,7 +2590,6 @@ impl AgentHarness {
                         if let Some(ask) = asked_for.take().filter(|_| !is_clarification_or_incomplete(&summary)) {
                             self.recipes.learn(&ask, std::mem::take(&mut trail), &summary);
                         }
-                        needs_visual_verify = false;
                         last_action_report = summary;
                         continue;
                     }
@@ -2797,44 +2679,6 @@ impl AgentHarness {
                         recovery_note = "Continuous mode is still active until the user says stop. Check the latest messages/screen and continue replying or call wait({\"ms\":15000,\"until_change\":true}) if still waiting.".into();
                         continue;
                     }
-                    if needs_visual_verify
-                        && verify_passes < MAX_VISUAL_VERIFY_PASSES
-                        && !self.hub.is_cancelled()
-                        && !is_clarification_or_incomplete(&summary)
-                    {
-                        self.live_status.write().activity = Activity::Verifying;
-                        verify_passes += 1;
-                        needs_visual_verify = false;
-                        if let Some(ref c) = self.executor.cursor {
-                            c.hide();
-                        }
-                        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-                        if let Some((img, note, detail)) =
-                            capture_visual_verify_frame(verify_passes, MAX_VISUAL_VERIFY_PASSES)
-                        {
-                            pending_images.clear();
-                            pending_images.push(img);
-                            verification_frame = true;
-                            recovery_note = note;
-                            self.set_status_text(format!(
-                                "Step {} · Visual verify ({}/{})",
-                                step, verify_passes, MAX_VISUAL_VERIFY_PASSES
-                            ));
-                            self.traces.push_event(
-                                &run_id,
-                                TraceEvent::new(
-                                    step,
-                                    TraceEventKind::StatusUpdate,
-                                    format!(
-                                        "Visual Verify (360p · {}/{})",
-                                        verify_passes, MAX_VISUAL_VERIFY_PASSES
-                                    ),
-                                    detail,
-                                ),
-                            );
-                            continue;
-                        }
-                    }
                     // "Fechei a aba" without having closed anything.
                     if recent_actions.is_empty() && last_action_report.is_empty() && !is_clarification_or_incomplete(&summary)
                         && !std::mem::replace(&mut asked_to_close, true)
@@ -2845,8 +2689,7 @@ impl AgentHarness {
                     }
                     final_success = !is_clarification_or_incomplete(&summary);
                     final_summary = summary;
-                    if final_success { agenda::line_up(&mut pending, &mut steer_rx.more); }
-                    if final_success && !pending.is_empty() {
+                    if final_success && !steer_rx.more.is_empty() {
                         transition = Some(Change::Finished);
                         continue;
                     }
@@ -2868,28 +2711,6 @@ impl AgentHarness {
                 }
 
                 AgentDecision::Steps { thought, steps } => {
-                    if reviewing_paint {
-                        let small_stroke_fix = steps.len() == 1
-                            && steps[0].tool == "draw_strokes"
-                            && crate::executor::parse_draw_strokes_args(&steps[0].args)
-                                .is_ok_and(|lines| {
-                                    lines.len() <= 5
-                                        && lines.iter().map(Vec::len).sum::<usize>() <= 48
-                                });
-                        let fill_color_fix = !steps.is_empty()
-                            && steps.len() <= 24
-                            && steps
-                                .iter()
-                                .all(|s| matches!(s.tool.as_str(), "click" | "done"));
-                        if (!small_stroke_fix && !fill_color_fix)
-                            || verify_passes >= MAX_VISUAL_VERIFY_PASSES
-                        {
-                            final_summary = "Drawing made. Verification requested another redraw, so I stopped to preserve the canvas.".into();
-                            self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::Error,
-                                "Prevented repeated drawing", &final_summary));
-                            break;
-                        }
-                    }
                     if let Some(th) = thought {
                         self.live_status.write().thinking_text = th.clone();
                         self.traces.push_event(
@@ -2915,6 +2736,8 @@ impl AgentHarness {
                     let batch_len = batch_steps.len();
                     let mut part_done: Option<String> = None;
                     let mut part_held = false;
+                    let mut already_drawn = false;
+                    let mut draws_now = false;
                     let mut batch_failed = stream_failed;
                     let mut closed_title = String::new();
                     // The computer needs a while for these steps. Meanwhile the second AI plans what follows.
@@ -2938,13 +2761,6 @@ impl AgentHarness {
                     let in_static_canvas = pre_batch_snap
                         .as_ref()
                         .is_some_and(|s| is_canvas_app_snap(s));
-                    let in_chess_game = pre_batch_snap
-                        .as_ref()
-                        .is_some_and(is_chess_snap);
-                    let batch_has_draw_strokes = batch_steps.iter().any(|s| s.tool == "draw_strokes");
-                    let batch_needs_verify = !in_chess_game
-                        && is_visual_creation_batch(&batch_steps, in_static_canvas, &input.text)
-                        && verify_passes < MAX_VISUAL_VERIFY_PASSES;
                     let step_needs_observe: Vec<bool> = (0..batch_len)
                         .map(|i| {
                             if i + 1 == batch_len {
@@ -3002,7 +2818,13 @@ impl AgentHarness {
                     // Do NOT wrap the whole batch in BatchCursorScope: each atomic click (<2ms),
                     // scroll (<0.1ms), and Blender hotkey (~25ms) saves & restores the user's
                     // physical cursor immediately so the user keeps full independent cursor control!
+                    // In Paint, "Select" opens a menu that swallows the Ctrl+A after it, and nothing is erased.
+                    let in_paint = pre_batch_snap.as_ref().is_some_and(|s| s.window.process_name.eq_ignore_ascii_case("mspaint.exe"));
+                    let selects_all: Vec<bool> = (0..batch_len).map(|i| in_paint && batch_steps[i].tool == "click"
+                        && matches!(batch_steps[i].args["name"].as_str(), Some("Select" | "Selecionar"))
+                        && batch_steps.get(i + 1).is_some_and(|n| n.args["keys"].as_str().is_some_and(|k| k.eq_ignore_ascii_case("ctrl+a")))).collect();
                     'steps: for (idx, mut planned) in batch_steps.into_iter().enumerate() {
+                        if selects_all[idx] { continue; }
                         // Never replay an action that already executed incrementally during streaming!
                         let step_seq = (idx + 1) as u64;
                         let step_key = ActionKey {
@@ -3038,6 +2860,9 @@ impl AgentHarness {
                                         exec_gate.note_dom_refreshed();
                                     }
                                     unseen = false;
+                                    if let Some(name) = planned.args["name"].as_str().zip(last_snap.as_ref()).and_then(|(n, s)| crate::pace::pick_name(s, n)) {
+                                        planned.args["name"] = serde_json::json!(name);
+                                    }
                                     break;
                                 }
                                 Watched::Missing(what, fresh) => {
@@ -3139,6 +2964,20 @@ impl AgentHarness {
                             }
                         }
                         let asks_to_close = closing(&said);
+                        if drawn.as_deref() == Some(input.text.as_str()) && last_snap.as_ref().is_some_and(is_canvas_app_snap)
+                            && crate::pace::redraws(&planned)
+                        {
+                            // The user asked once. Whatever it looks like, a second try is theirs to ask for.
+                            self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision,
+                                "Not drawn again, it was asked for once", &said).with_tool(&planned.tool, planned.args.clone()));
+                            if buadive_core::speech::parts(&input.text).iter().filter(|p| p.asks).count() > 1 {
+                                batch_reports.push(format!("- {} not run: the drawing is made already and stays as it is. Do only what is left of the request, or reply with done.", planned.tool));
+                            } else {
+                                already_drawn = true;
+                                if thinking.is_some() { part_done = Some("Desenho feito.".into()); }
+                            }
+                            break;
+                        }
                         // Two buttons are called "Close": the tab's and the browser's. The key has no such doubt.
                         if planned.tool == "click" && crate::guard::clicks_close(&planned.args) && asks_to_close.is_some_and(|c| c.what == Closed::Page)
                             && last_snap.as_ref().is_some_and(|s| buadive_uia::is_browser_process(&s.window.process_name))
@@ -3319,71 +3158,14 @@ impl AgentHarness {
                                 recovery_note = "[GAME NOT OVER]: The Chess game is STILL ACTIVE (no Rematch / Checkmate / Game Over popup in DOM yet)! Inspect the live board and play your next move IMMEDIATELY!".into();
                                 break;
                             }
-                            if needs_visual_verify
-                                && verify_passes < MAX_VISUAL_VERIFY_PASSES
-                                && !self.hub.is_cancelled()
-                            {
-                                self.live_status.write().activity = Activity::Verifying;
-                                verify_passes += 1;
-                                needs_visual_verify = false;
-                                if let Some(ref c) = self.executor.cursor {
-                                    c.hide();
-                                }
-                                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-                                if let Some((img, note, detail)) = capture_visual_verify_frame(
-                                    verify_passes,
-                                    MAX_VISUAL_VERIFY_PASSES,
-                                ) {
-                                    pending_images.clear();
-                                    pending_images.push(img);
-                                    verification_frame = true;
-                                    recovery_note = note;
-                                    self.set_status_text(format!(
-                                        "Step {} · Visual verify ({}/{})",
-                                        step, verify_passes, MAX_VISUAL_VERIFY_PASSES
-                                    ));
-                                    self.traces.push_event(
-                                        &run_id,
-                                        TraceEvent::new(
-                                            step,
-                                            TraceEventKind::StatusUpdate,
-                                            format!(
-                                                "Visual Verify (360p · {}/{})",
-                                                verify_passes, MAX_VISUAL_VERIFY_PASSES
-                                            ),
-                                            detail,
-                                        ),
-                                    );
-                                    break;
-                                }
-                            }
                             final_summary = planned
                                 .args
                                 .get("summary")
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("Completed.")
                                 .to_string();
-                            // If a canvas visual review admits an uncolored/unfinished part while we still
-                            // have polish budget left, reject premature `done` and finish it cleanly!
-                            let admits_unfinished = {
-                                let low = final_summary.to_ascii_lowercase();
-                                ["remains uncolored", "still uncolored", "uncolored", "not yet colored", "still unfilled", "half finished", "still missing"]
-                                    .iter()
-                                    .any(|p| low.contains(p))
-                            };
-                            if admits_unfinished
-                                && last_snap.as_ref().is_some_and(is_canvas_app_snap)
-                                && verify_passes < MAX_VISUAL_VERIFY_PASSES
-                                && !self.hub.is_cancelled()
-                            {
-                                recovery_note = format!(
-                                    "You reported an unfinished part ('{}'). Finish coloring/fixing that remaining part in ONE clean batch now before calling done!",
-                                    final_summary
-                                );
-                                break;
-                            }
                             final_success = !is_clarification_or_incomplete(&final_summary);
-                            if final_success && !pending.is_empty() && !is_placeholder_done(&final_summary) {
+                            if final_success && !steer_rx.more.is_empty() && !is_placeholder_done(&final_summary) {
                                 transition = Some(Change::Finished);
                                 continue 'planning;
                             }
@@ -3679,6 +3461,7 @@ impl AgentHarness {
                                 let changed = exec.new_snapshot.as_ref().zip(last_snap.as_ref())
                                     .is_some_and(|(new, old)| new.diff_from(old).is_some());
                                 progress.observe(&planned, changed);
+                                draws_now |= planned.tool == "draw_strokes";
                                 batch_reports.push(format!("- {}: {}", exec.tool, exec.output));
                                 recent_actions.push(format!("{}: {}", exec.summary, exec.output.chars().take(120).collect::<String>()));
                                 total_actions_count += 1;
@@ -3697,35 +3480,6 @@ impl AgentHarness {
                                 }
                                 if let Some(img) = exec.attached_image {
                                     pending_images.push(img);
-                                    if needs_visual_verify
-                                        && matches!(planned.tool.as_str(), "screenshot" | "snippet")
-                                    {
-                                        needs_visual_verify = false;
-                                        verification_frame = true;
-                                        self.live_status.write().activity = Activity::Verifying;
-                                        verify_passes += 1;
-                                        if recovery_note.is_empty() {
-                                            recovery_note = format!(
-                                                "[VISUAL VERIFY CHECKPOINT (PASS {}/{})]: Closely inspect the screenshot you just captured for unfilled gaps, seams, asymmetry, or missing details. Fix ALL visible defects in ONE polish batch now, or reply with {{\"done\":\"<verified summary>\"}} only if it visually looks clean and complete!",
-                                                verify_passes, MAX_VISUAL_VERIFY_PASSES
-                                            );
-                                        }
-                                    }
-                                } else if batch_needs_verify
-                                    && (!batch_has_draw_strokes
-                                        || matches!(planned.tool.as_str(), "draw_strokes" | "drag"))
-                                    && !matches!(
-                                        planned.tool.as_str(),
-                                        "screenshot"
-                                            | "snippet"
-                                            | "inspect"
-                                            | "wait"
-                                            | "memory_save"
-                                            | "memory_read"
-                                            | "memory_search"
-                                    )
-                                {
-                                    needs_visual_verify = true;
                                 }
                                 let observed = match (pinned_hwnd, exec.new_snapshot) {
                                     (Some(hwnd), Some(ref snap)) if snap.window.hwnd != hwnd => {
@@ -3781,12 +3535,6 @@ impl AgentHarness {
                                     TraceEvent::new(step, TraceEventKind::Error, "Tool Error", &emsg),
                                 );
                                 batch_reports.push(format!("- {} ERROR: {err:#}", planned.tool));
-                                if verify_passes > 0 && last_snap.as_ref().is_some_and(is_canvas_app_snap) {
-                                    // Don't burn a visual verification pass on a coordinate/tool error —
-                                    // retry the polish fix cleanly!
-                                    needs_visual_verify = true;
-                                    verify_passes = verify_passes.saturating_sub(1);
-                                }
                                 break;
                             }
                         }
@@ -3804,6 +3552,19 @@ impl AgentHarness {
                     if aborted {
                         break;
                     }
+                    if draws_now { drawn = Some(input.text.clone()); }
+                    if already_drawn && thinking.is_none() {
+                        final_success = true;
+                        verification_state = VerificationState::Executed;
+                        final_summary = if input.text.is_ascii() && input.text.to_ascii_lowercase().contains("draw") { "Drawn." } else { "Desenho feito." }.into();
+                        if !steer_rx.more.is_empty() {
+                            transition = Some(Change::Finished);
+                            continue;
+                        }
+                        self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::RunCompleted,
+                            "Done", &final_summary).with_duration(started.elapsed().as_millis() as u64));
+                        break;
+                    }
                     // As many as asked for are closed, so there is nothing left to decide.
                     if thinking.is_none() && !batch_failed && input.is_final && interrupted_by_steer.is_none()
                         && closing(&input.text).is_some_and(|c| c.only && c.what != Closed::Named && c.at_most.is_some_and(|n| closed >= n))
@@ -3811,8 +3572,7 @@ impl AgentHarness {
                         final_success = true;
                         verification_state = VerificationState::Verified;
                         final_summary = if closed_title.is_empty() { last_action_report.clone() } else { closed_note(&input.text, &closed_title) };
-                        agenda::line_up(&mut pending, &mut steer_rx.more);
-                        if !pending.is_empty() {
+                        if !steer_rx.more.is_empty() {
                             transition = Some(Change::Finished);
                             continue;
                         }
@@ -3837,7 +3597,6 @@ impl AgentHarness {
                             if let Some(ask) = asked_for.take() {
                                 self.recipes.learn(&ask, std::mem::take(&mut trail), &result);
                             }
-                            needs_visual_verify = false;
                             thinking = None;
                         }
                     } else if batch_failed {
@@ -3866,9 +3625,6 @@ impl AgentHarness {
         let gstats = exec_gate.stats();
         self.traces.update_metrics(&run_id, |m| {
             m.execution_ms = Some(exec_total_ms);
-            if verify_total_ms > 0 {
-                m.verification_ms = Some(verify_total_ms);
-            }
             m.model_calls += model_calls_count;
             m.local_actions += local_actions_count;
             m.streamed_actions += streamed_actions_count;
@@ -3943,7 +3699,8 @@ impl AgentHarness {
         {
             history.push(SessionTurn {
                 goal: input.text.clone(),
-                summary: final_summary.clone(),
+                // Otherwise the next answer may take it up again.
+                summary: if self.hub.is_cancelled() { STOPPED.into() } else { final_summary.clone() },
             });
             total_history_turns += 1;
             if history.len() > 14 {
@@ -3966,9 +3723,7 @@ impl AgentHarness {
             success: final_success,
             summary: final_summary,
             steps_taken,
-            cancel_epoch,
             told: std::iter::once(told).chain(std::mem::take(&mut steer_rx.told)).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" "),
-            pending_tasks: if self.hub.is_cancelled() { Vec::new() } else { pending },
             task_record: if self.hub.is_cancelled() { None } else { Some(task_record) },
             total_ms,
         })
@@ -4080,6 +3835,10 @@ impl AgentHarness {
 }
 
 /// The page or window in front, without the name of the program.
+/// How requests that ended early are remembered.
+const LEFT: &str = "Not finished. The user moved on to something else, so never take it up again unless asked.";
+const STOPPED: &str = "Stopped by the user. Never take it up again unless asked.";
+
 /// What came of waiting for something on the screen.
 enum Watched {
     /// With the newer screen, if one was needed to find it.
@@ -4316,110 +4075,6 @@ fn is_continuous_until_stop_goal(goal: &str) -> bool {
     ]
     .iter()
     .any(|p| g.contains(p))
-}
-
-fn is_visual_creation_step(tool: &str, in_canvas_app: bool) -> bool {
-    tool == "draw_strokes" || (in_canvas_app && tool == "drag")
-}
-
-fn is_visual_creation_batch(
-    steps: &[PlannedStep],
-    in_canvas_app: bool,
-    goal: &str,
-) -> bool {
-    if steps.iter().any(|s| s.tool == "draw_strokes") {
-        return true;
-    }
-    if !in_canvas_app {
-        return false;
-    }
-    let g = goal.to_ascii_lowercase();
-    // Side-by-side pasting / comparing screenshots isn't freehand drawing — don't interrupt mid-paste!
-    if (g.contains("paste") || g.contains("screenshot") || g.contains("side by side"))
-        && !steps.iter().any(|s| s.tool == "draw_strokes")
-    {
-        return false;
-    }
-    if steps.iter().any(|s| is_visual_creation_step(&s.tool, in_canvas_app)) {
-        return true;
-    }
-    let creation_goal = [
-        "draw", "paint", "sketch", "color", "colour", "fill", "design", "illustrat",
-        "diagram", "model", "sculpt", "build", "make a ", "create a ", "add a ",
-        "3d ", "house", "scene", "mesh", "donut", "torus", "cube", "shape",
-    ]
-    .iter()
-    .any(|k| g.contains(k));
-    if !creation_goal {
-        return false;
-    }
-    let mutating_canvas_steps = steps
-        .iter()
-        .filter(|s| {
-            matches!(
-                s.tool.as_str(),
-                "click" | "drag" | "draw_strokes" | "hotkey" | "type_text"
-            )
-        })
-        .count();
-    mutating_canvas_steps >= 2
-}
-
-fn capture_visual_verify_frame(
-    pass: usize,
-    max_passes: usize,
-) -> Option<(ChatImage, String, String)> {
-    let shot = buadive_cursor::capture_screenshot(
-        buadive_cursor::ScreenResolution::P360,
-        buadive_cursor::ScreenshotScope::Window,
-        &[],
-    )
-    .ok()?;
-    let kb = (shot.size_bytes + 512) / 1024;
-    let max_x = shot.orig_left + shot.orig_width as i32;
-    let max_y = shot.orig_top + shot.orig_height as i32;
-    let note = format!(
-        "[VISUAL VERIFY CHECKPOINT (PASS {}/{}) — 360p FRAME ({}x{}, {}KB)]: Screen origin=({},{}), original size={}x{}, VALID WINDOW BOUNDS x={}..{}, y={}..{}. Convert image pixel (ix,iy) to screen coords: x = {} + ix*{}/{}, y = {} + iy*{}/{} (MUST stay strictly within x={}..{}, y={}..{}!).\nClosely inspect the ACTUAL pixels in this fresh 360p screenshot! Check for:\n1) Wrong colors, unfilled white regions/window panes, white slivers/seams, or leaked bucket fills\n2) Missing details, crooked lines, occluded shapes behind opaque fills, or wrong labels\n3) Any unfinished part of the user's request (including 3D camera rotation/angle/framing in Blender)\nIf you spot ANY visible defect, fix ALL defects in ONE clean polish batch now using exact coordinates strictly inside x={}..{}, y={}..{}. ONLY reply with {{\"done\":\"<verified summary>\"}} once every requested detail and color visually matches!",
-        pass,
-        max_passes,
-        shot.img_width,
-        shot.img_height,
-        kb,
-        shot.orig_left,
-        shot.orig_top,
-        shot.orig_width,
-        shot.orig_height,
-        shot.orig_left,
-        max_x,
-        shot.orig_top,
-        max_y,
-        shot.orig_left,
-        shot.orig_width,
-        shot.img_width.max(1),
-        shot.orig_top,
-        shot.orig_height,
-        shot.img_height.max(1),
-        shot.orig_left,
-        max_x,
-        shot.orig_top,
-        max_y,
-        shot.orig_left,
-        max_x,
-        shot.orig_top,
-        max_y,
-    );
-    let detail = format!(
-        "Captured 360p verify frame ({}x{}, {}KB) — pass {}/{}",
-        shot.img_width, shot.img_height, kb, pass, max_passes
-    );
-    Some((
-        ChatImage {
-            mime_type: shot.mime_type,
-            base64_data: shot.base64_data,
-        },
-        note,
-        detail,
-    ))
 }
 
 /// Computes exact screen coordinates of all 20 standard Windows 11 MS Paint palette swatches
@@ -5190,50 +4845,6 @@ mod tests {
         assert!(hint.contains("Brown(1907,419)"), "hint={hint}");
         assert!(hint.contains("Cream(2052,419)"), "hint={hint}");
         assert!(hint.contains("SkyBlue(2150,419)"), "hint={hint}");
-    }
-
-    #[test]
-    fn requires_visual_verify_for_drawing_and_canvas_creation_batches_only() {
-        let step = |tool: &str| PlannedStep {
-            tool: tool.into(),
-            args: serde_json::json!({}),
-        };
-
-        // Any draw_strokes batch (even with trailing done!) MUST trigger visual verification
-        assert!(is_visual_creation_batch(
-            &[step("click"), step("draw_strokes"), step("click"), step("done")],
-            true,
-            "Make a 3D house colored",
-        ));
-        assert!(is_visual_creation_batch(
-            &[step("draw_strokes"), step("done")],
-            false,
-            "Sketch a star",
-        ));
-
-        // Canvas drag or multi-step Blender hotkey creation triggers visual verify
-        assert!(is_visual_creation_batch(
-            &[step("drag"), step("done")],
-            true,
-            "Draw a box",
-        ));
-        assert!(is_visual_creation_batch(
-            &[step("hotkey"), step("hotkey"), step("hotkey"), step("done")],
-            true,
-            "Build a 3D house mesh in Blender",
-        ));
-
-        // Non-creation 1-step canvas actions and non-canvas apps stay 0ms overhead!
-        assert!(!is_visual_creation_batch(
-            &[step("hotkey"), step("done")],
-            true,
-            "Undo in Paint",
-        ));
-        assert!(!is_visual_creation_batch(
-            &[step("click"), step("type_text"), step("done")],
-            false,
-            "Search LinkedIn",
-        ));
     }
 
     #[test]

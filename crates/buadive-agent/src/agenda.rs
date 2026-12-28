@@ -1,40 +1,14 @@
-//! Only user events can change the stack. Each paused goal owns its progress and verification state.
+//! What a new sentence means for the request being worked on. A request that the user left never
+//! comes back by itself: it once reopened Paint and drew again after every other request.
 use buadive_core::SteerEvent;
-use buadive_uia::WindowInfo;
-
-#[derive(Clone, Debug)]
-pub(crate) struct Paused {
-    pub input: SteerEvent,
-    pub prefix: String,
-    pub actions: Vec<String>,
-    pub last_result: String,
-    pub window: Option<WindowInfo>,
-    pub verify: bool,
-    pub passes: usize,
-    pub round: usize,
-    /// Tabs already closed for it, which count when it goes on.
-    pub closed: usize,
-}
-
-impl Paused {
-    /// A request that has not begun.
-    pub fn waiting(input: SteerEvent) -> Self {
-        Self { input, prefix: String::new(), actions: Vec::new(), last_result: String::new(), window: None, verify: false, passes: 0, round: 0, closed: 0 }
-    }
-}
-
-/// Lines up more things to close, so that they are done next and in order.
-pub(crate) fn line_up(pending: &mut Vec<Paused>, more: &mut std::collections::VecDeque<SteerEvent>) {
-    pending.extend(more.drain(..).rev().map(Paused::waiting));
-}
 
 #[derive(Debug)]
 pub(crate) enum Change {
-    Interrupt(SteerEvent),
+    /// The new request takes the place of the one before and of everything waiting.
     Replace(SteerEvent),
     Discard,
-    DropPrevious,
-    DropOriginal,
+    /// Nothing that waits for its turn is done any more.
+    DropWaiting,
     Stop,
     Finished,
 }
@@ -116,12 +90,9 @@ pub(crate) fn route(active: &SteerEvent, ev: &SteerEvent) -> Option<Change> {
     ] {
         if let Some(target) = text.strip_prefix(verb).and_then(|s| s.strip_prefix(' ')) {
             let target = target.strip_prefix("the ").unwrap_or(target);
-            if matches!(target, "original task" | "first task") {
-                return Some(Change::DropOriginal);
-            }
             if matches!(
                 target,
-                "previous"
+                "original task" | "first task" | "previous"
                     | "previous one"
                     | "previous task"
                     | "earlier task"
@@ -129,7 +100,7 @@ pub(crate) fn route(active: &SteerEvent, ev: &SteerEvent) -> Option<Change> {
                     | "last task"
                     | "old task"
             ) {
-                return Some(Change::DropPrevious);
+                return Some(Change::DropWaiting);
             }
         }
     }
@@ -263,30 +234,13 @@ pub(crate) fn route(active: &SteerEvent, ev: &SteerEvent) -> Option<Change> {
     {
         return Some(Change::Replace(ev.clone()));
     }
-    if let Some(rest) = text
-        .strip_prefix("also ")
-        .or_else(|| text.strip_prefix("and "))
-    {
-        if ["open ", "launch ", "switch to ", "look up ", "search for "]
-            .iter()
-            .any(|prefix| rest.starts_with(prefix))
-        {
-            return Some(Change::Interrupt(ev.clone()));
-        }
-    }
-    if let Some(rest) = text.strip_prefix("também ") {
-        if ["abr", "pesquis", "procur"].iter().any(|verb| rest.starts_with(verb)) {
-            return Some(Change::Interrupt(ev.clone()));
-        }
-    }
     if ["agora ", "volta pr", "volte pr", "volta para ", "volte para ", "voltar para "]
         .iter()
         .any(|s| text.starts_with(s))
     {
         return Some(Change::Replace(ev.clone()));
     }
-    // "E depois manda pro meu amigo" goes on with the request. Pausing the drawing for it
-    // would bring the first app back as soon as the message is sent.
+    // "E depois manda pro meu amigo" goes on with the request.
     if [
         "e ", "aí ", "daí ", "depois ", "então ", "em seguida ", "também ", "mas ", "com ", "sem ", "até ",
         "faz ele ", "faz ela ", "faça ele ", "faça ela ", "muda ", "mude ", "troca ", "troque ", "usa ", "não ", "não, ", "nas ", "pode ",
@@ -335,7 +289,17 @@ pub(crate) fn route(active: &SteerEvent, ev: &SteerEvent) -> Option<Change> {
     {
         return None;
     }
-    Some(Change::Interrupt(ev.clone()))
+    Some(Change::Replace(ev.clone()))
+}
+
+/// "Também abre o Discord": one more thing, for after the request being worked on.
+pub(crate) fn is_one_more(text: &str) -> bool {
+    let text = clean(text);
+    if let Some(rest) = text.strip_prefix("also ").or_else(|| text.strip_prefix("and ")) {
+        return ["open ", "launch ", "switch to ", "look up ", "search for "].iter().any(|verb| rest.starts_with(verb));
+    }
+    text.strip_prefix("e também ").or_else(|| text.strip_prefix("também "))
+        .is_some_and(|rest| ["abr", "pesquis", "procur"].iter().any(|verb| rest.starts_with(verb)))
 }
 
 #[cfg(test)]
@@ -353,40 +317,30 @@ mod tests {
         let part = SteerEvent::voice_partial("open my file", "open my file", 3)
             .in_session(8)
             .in_utterance(2);
-        assert!(matches!(route(&first, &part), Some(Change::Interrupt(_))));
+        assert!(matches!(route(&first, &part), Some(Change::Replace(_))));
         assert!(route(&part, &voice(2, "open my file explorer")).is_none());
         assert!(route(&first, &voice(2, "and add a chimney")).is_none());
-        assert!(matches!(
-            route(&first, &voice(2, "also open Blender")),
-            Some(Change::Interrupt(_))
-        ));
+        assert!(is_one_more("also open Blender") && is_one_more("Também abre o Discord.") && !is_one_more("abre o Discord"));
         assert!(matches!(
             route(&first, &voice(2, "scratch the first task")),
-            Some(Change::DropOriginal)
+            Some(Change::DropWaiting)
         ));
         assert!(route(&first, &voice(2, "make it red")).is_none());
         assert!(route(&first, &voice(2, "Click use proper shapes")).is_none());
         assert!(route(&first, &SteerEvent::dom_change("scratch that")).is_none());
         assert!(matches!(
             route(&first, &SteerEvent::text_final("Open Calculator", 2)),
-            Some(Change::Interrupt(_))
+            Some(Change::Replace(_))
         ));
     }
 
     #[test]
     fn stopping_in_portuguese_drops_everything() {
         let first = voice(1, "feche o site");
-        for text in ["Para", "Pare de fechar as abas", "Não feche mais nenhuma aba", "Chega", "Para com isso"] {
+        for text in ["Para", "Pare de fechar as abas", "Não feche mais nenhuma aba", "Chega", "Para com isso", "Não, ignoro, eu já falei para você parar.", "Não abra mais o Paint"] {
             assert!(matches!(route(&first, &voice(2, text)), Some(Change::Stop)), "{text}");
         }
         assert!(!matches!(route(&first, &voice(2, "Para o João, por favor")), Some(Change::Stop)));
-    }
-
-    #[test]
-    fn more_things_to_close_wait_in_order() {
-        let mut pending = Vec::new();
-        line_up(&mut pending, &mut [voice(2, "feche o site"), voice(3, "fecha isso")].into());
-        assert_eq!([pending.pop().unwrap().input.text, pending.pop().unwrap().input.text], ["feche o site", "fecha isso"]);
     }
 
     #[test]
@@ -397,8 +351,8 @@ mod tests {
             assert!(route(&first, &voice(2, next)).is_none(), "{next}");
         }
         assert!(matches!(route(&first, &voice(2, "Agora abre o Brave")), Some(Change::Replace(_))));
-        for other in ["também abre o Discord", "Abre o Discord", "É hora de abrir o Brave"] {
-            assert!(matches!(route(&first, &voice(2, other)), Some(Change::Interrupt(_))), "{other}");
+        for other in ["Abre o Discord", "É hora de abrir o Brave", "Por que você abriu o Paint de novo?"] {
+            assert!(matches!(route(&first, &voice(2, other)), Some(Change::Replace(_))), "{other}");
         }
     }
 
@@ -454,7 +408,7 @@ mod tests {
         }
         assert!(matches!(
             route(&first, &voice(2, "don't do the previous task")),
-            Some(Change::DropPrevious)
+            Some(Change::DropWaiting)
         ));
         assert!(matches!(
             route(&first, &voice(2, "stop everything")),

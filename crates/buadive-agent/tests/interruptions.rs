@@ -41,7 +41,7 @@ enum Scenario {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "Starts a temporary Windows sandbox and a scripted loopback provider"]
-async fn resume_discard_and_stop_during_interruptions() {
+async fn a_request_that_was_left_never_comes_back() {
     let root = std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap());
     assert!(
         root.file_name()
@@ -103,9 +103,8 @@ async fn exercise_interrupt(hwnd: isize, scenario: Scenario) {
 
     let server = async {
         let requests = match scenario {
-            Scenario::Nested => 5,
-            Scenario::Discard => 3,
-            Scenario::Stop | Scenario::Malformed => 2,
+            Scenario::Nested => 3,
+            Scenario::Discard | Scenario::Stop | Scenario::Malformed => 2,
             Scenario::Quota => 1,
         };
         for n in 0..requests {
@@ -147,24 +146,9 @@ async fn exercise_interrupt(hwnd: isize, scenario: Scenario) {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     continue;
                 }
-                2 if scenario == Scenario::Nested => {
+                _ => {
                     assert!(prompt.contains("USER GOAL: Check the third item"));
                     json!({"steps":[{"tool":"done","args":{"summary":"Third item checked"}}]})
-                }
-                3 => {
-                    assert!(
-                        prompt.contains("[RESUMED TASK]")
-                            && prompt.contains("GOAL: Check the second item")
-                    );
-                    json!({"done":"Second item checked"})
-                }
-                _ => {
-                    assert!(
-                        prompt.contains("[RESUMED TASK]")
-                            && prompt.contains("GOAL: Check the first item")
-                    );
-                    assert!(prompt.contains("installed apps"), "lost list_apps progress");
-                    json!({"done":"First item checked"})
                 }
             };
             let content = decision
@@ -218,33 +202,12 @@ async fn exercise_interrupt(hwnd: isize, scenario: Scenario) {
         }
         return;
     }
-    if scenario == Scenario::Stop {
-        assert!(!result.success);
-        assert!(result.summary.contains("Cancelled"));
-        assert!(!run.events.iter().any(|e| e.title == "Resuming task"));
-        return;
+    assert!(!run.events.iter().any(|e| e.title == "Resuming task"));
+    match scenario {
+        Scenario::Nested => assert!(result.success && result.summary == "Third item checked"),
+        Scenario::Discard => assert!(run.events.iter().any(|e| e.title == "Discarded current task")),
+        _ => assert!(!result.success && result.summary.contains("Cancelled")),
     }
-    assert!(result.success);
-    assert_eq!(result.summary, "First item checked");
-    if scenario == Scenario::Discard {
-        assert!(
-            run.events
-                .iter()
-                .any(|e| e.title == "Discarded current task")
-        );
-        assert!(
-            !run.events
-                .iter()
-                .any(|e| e.title == "Interruption completed")
-        );
-    }
-    assert_eq!(
-        run.events
-            .iter()
-            .filter(|e| e.title == "Resuming task")
-            .count(),
-        if scenario == Scenario::Nested { 2 } else { 1 }
-    );
     assert_eq!(
         run.events
             .iter()

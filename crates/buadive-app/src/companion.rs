@@ -2524,7 +2524,7 @@ fn build_models_pane(s: &CompanionState, k: &Kit) -> El {
             ))
             .child(toggle_row(
                 "Match thinking to the task",
-                "Simple requests are answered at once, and a step that went wrong gets more thought. Everything else uses your Reasoning Effort. Works with Codex and API providers.",
+                "Simple requests are answered at once and failed steps get more thought. Codex and API providers only.",
                 s.cfg_snapshot.match_thinking,
                 "sw-match-thinking",
                 |s: &mut CompanionState| {
