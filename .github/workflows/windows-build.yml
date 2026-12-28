@@ -25,3 +25,12 @@ jobs:
       - name: Real Paint
         shell: bash
         run: cargo test --locked -p buadive-agent --test real_paint -- --ignored --test-threads=1 --nocapture
+      - name: The rest
+        if: always()
+        shell: bash
+        run: |
+          for t in done_is_checked drawing_once fewer_questions closing_tabs; do
+            cargo test --locked -p buadive-agent --test $t -- --ignored --test-threads=1 --nocapture --skip stand_in || touch failed
+          done
+          cargo test --locked -p buadive-core -p buadive-agent -p buadive-providers --lib || touch failed
+          test ! -e failed

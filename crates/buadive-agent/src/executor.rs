@@ -1124,8 +1124,23 @@ impl ToolExecutor {
                         tokio::time::sleep(Duration::from_millis(60)).await;
                         self.pick_paint_color(snap, window, "Color 1").await;
                         if window != 0 { let _ = focus_window_by_hwnd(window); }
-                        // The ribbon has the keyboard now. Escape gives it back to the canvas.
-                        send_hotkey("escape")?;
+                    }
+                }
+                // After a button of Paint's ribbon was used, the ribbon keeps the keyboard. Ctrl+A and
+                // Delete then did nothing, and the agent still said that it had erased everything.
+                if let Some(snap) = last_snap.filter(|s| s.window.process_name.eq_ignore_ascii_case("mspaint.exe") && s.nodes.iter().any(|n| n.name.starts_with("Color 1"))) {
+                    if !matches!(keys.to_ascii_lowercase().as_str(), "escape" | "esc" | "enter" | "tab") && !keys.to_ascii_lowercase().starts_with("alt") {
+                        let canvas = snap.nodes.iter().find(|n| n.name.starts_with("Using ") && n.name.ends_with(" on Canvas"));
+                        let focused = match canvas {
+                            Some(node) => self.uia.focus(&node.id).await.is_ok_and(|r| r.used_pattern),
+                            None => false,
+                        };
+                        if !focused {
+                            // Alt twice leaves the ribbon as well.
+                            send_hotkey("alt")?;
+                            tokio::time::sleep(Duration::from_millis(80)).await;
+                            send_hotkey("alt")?;
+                        }
                         tokio::time::sleep(Duration::from_millis(80)).await;
                     }
                 }
