@@ -59,7 +59,10 @@ pub(crate) fn effort(cfg: &AppConfig, request: &str, trouble: bool) -> Reasoning
         return chosen;
     }
     if trouble {
-        return match chosen { Off => Low, Low => Medium, Medium => High, more => more };
+        let more = [Off, Low, Medium, High].into_iter().skip_while(|e| *e != chosen).skip(1).collect::<Vec<_>>();
+        // Some models only turn it on or off, so the next level that makes a difference counts.
+        let settled = |e| if cfg.provider == ProviderKind::OpenCodeGo { buadive_providers::opencode_go::settle(&cfg.model, e) } else { e };
+        return more.into_iter().find(|e| settled(*e) != settled(chosen)).unwrap_or(chosen);
     }
     if is_simple(request) {
         return if may_skip_thinking(&cfg.provider, &cfg.model) { Off } else { Low };
@@ -188,6 +191,10 @@ mod tests {
         assert_eq!(effort(&cfg, "Curte esse vídeo", false), ReasoningEffort::High);
         (cfg.provider, cfg.match_thinking) = (ProviderKind::OpenCodeGo, false);
         assert_eq!(effort(&cfg, "Curte esse vídeo", true), ReasoningEffort::High);
+        // MiMo only turns it on or off: "Low" is off there, and trouble turns it on.
+        (cfg.match_thinking, cfg.reasoning_effort, cfg.model) = (true, ReasoningEffort::Low, "mimo-v2.6-flash".into());
+        assert_eq!(effort(&cfg, "Qual é o melhor?", true), ReasoningEffort::High);
+        cfg.model = "some-new-model".into();
         // Who chose no thinking keeps it until something goes wrong.
         (cfg.match_thinking, cfg.reasoning_effort) = (true, ReasoningEffort::Off);
         assert_eq!(effort(&cfg, "Qual é o melhor?", false), ReasoningEffort::Off);
