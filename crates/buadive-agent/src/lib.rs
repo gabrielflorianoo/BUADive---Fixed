@@ -9,6 +9,7 @@ mod guard;
 mod live;
 mod made;
 mod pace;
+mod proof;
 mod recipes;
 pub mod arena;
 pub mod controller;

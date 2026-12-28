@@ -299,6 +299,32 @@ pub fn is_stop_doing(text: &str) -> bool {
         && parts(text).iter().skip(1).all(|p| !p.asks)
 }
 
+/// "Ele não fechou", "ainda está marrom", "não ficou branco", "tá preto": what was asked for before
+/// did not happen. The sentence means nothing without that request.
+pub fn denies(text: &str) -> bool {
+    // Untrimmed, because "tá" is also a filler.
+    let words = Words::new(&fix_names(text));
+    let plain = words.plain();
+    let plain = plain.trim_start_matches("jarvis ").trim_start_matches("mas ").trim_start_matches("ele ").trim_start_matches("ela ").trim_start_matches("voce ").trim_start_matches("isso ")
+        .trim_start_matches("agora ").trim_start_matches("o paint ");
+    const DID_NOT: &[&str] = &[
+        "fechou", "abriu", "apagou", "pintou", "desenhou", "mudou", "trocou", "selecionou", "clicou", "escreveu", "digitou", "enviou", "mandou", "ficou", "fez", "foi", "saiu",
+        "funcionou", "deu", "salvou", "adiantou", "aconteceu", "limpou", "esta", "ta", "minimizou", "copiou", "colou",
+    ];
+    let next = |lead: &str| plain.strip_prefix(lead).and_then(|r| r.split_whitespace().next());
+    words.plain.len() <= 12 && !text.trim_end().ends_with('?') && (next("nao ").is_some_and(|w| DID_NOT.contains(&w))
+        || ["ainda ta", "ainda esta", "ainda tali", "ainda nao", "continua ", "ta ", "esta "].iter().any(|s| plain.starts_with(s)) && words.plain.len() <= 6
+        || plain.contains(" ainda ta") || plain.contains(" ainda esta") || plain.contains("didn't") || plain.starts_with("it is still "))
+        && !["ta bom", "esta bom", "ta certo", "esta certo", "ta otimo", "ta ok", "ta legal", "ta perfeito", "ta bem", "esta otimo", "esta perfeito", "ta joia"].iter().any(|s| plain.starts_with(s))
+        && !is_stop_all(text) && parts(text).iter().all(|p| !p.asks || denies_first(&p.text))
+}
+
+/// "Continua" also is an order, so it counts only with what goes on: "continua preto".
+fn denies_first(part: &str) -> bool {
+    let words = Words::new(part).trimmed();
+    words.plain.first().is_some_and(|w| w == "continua") && words.plain.get(1).is_some_and(|w| !w.ends_with("ndo") && !matches!(w.as_str(), "o" | "a" | "com" | "de"))
+}
+
 /// How much a request asks to close.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Closing {
@@ -538,6 +564,16 @@ mod tests {
         }
         for text in ["feche o Brave", "feche o bloco de notas", "feche a página do BUA Dive no GitHub", "fecha tudo", "abra o BUA Dive"] {
             assert!(!is_quit(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_denial_points_at_the_request_before_it() {
+        for text in ["Ele não fechou.", "Não ficou branco.", "Ainda está marrom.", "Tá preto", "Agora tá preto.", "Você não selecionou.", "A pessoa ainda está ali", "continua preto", "não funcionou"] {
+            assert!(denies(text), "{text}");
+        }
+        for text in ["Feche o Paint", "Não salvar", "não quero salvar", "Pare", "Não desenhe mais", "continua o vídeo", "continue desfazendo", "Tá bom", "Você não apagou, apaga tudo.", "Por que não fechou?", "Beleza, obrigado."] {
+            assert!(!denies(text), "{text}");
         }
     }
 

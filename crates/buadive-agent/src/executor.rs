@@ -43,6 +43,8 @@ pub struct ToolExecutor {
     made: std::sync::Arc<std::sync::Mutex<crate::made::Ledger>>,
     /// The browser named or used last, so that the next page opens there.
     browser: std::sync::Arc<std::sync::Mutex<Option<LastBrowser>>>,
+    /// "Color 2" of Paint was chosen on purpose, so the next color is meant for it.
+    second_color: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Short verbs for the notch and overlay. Never expose clipboard or typed content here.
@@ -153,6 +155,7 @@ impl ToolExecutor {
             drawings: Default::default(),
             made: Default::default(),
             browser: Default::default(),
+            second_color: Default::default(),
         }
     }
 
@@ -198,6 +201,16 @@ impl ToolExecutor {
                 buadive_cursor::front_app_window() == Some(browser.hwnd)
             }
         }
+    }
+
+    /// Selects "Color 1" or "Color 2" in Paint, which is where the next color goes.
+    async fn pick_paint_color(&self, snap: &UiSnapshot, window: isize, which: &str) {
+        let Some(node) = snap.nodes.iter().find(|n| n.name.starts_with(which)) else { return };
+        if !self.uia.invoke(&node.id).await.is_ok_and(|r| r.used_pattern) {
+            let (x, y) = node.center();
+            let _ = mouse_click(window, x, y, false, false);
+        }
+        tokio::time::sleep(Duration::from_millis(60)).await;
     }
 
     fn made(&self) -> std::sync::MutexGuard<'_, crate::made::Ledger> {
@@ -263,7 +276,7 @@ impl ToolExecutor {
         self.execute_observed(tool, args, last_snap, cfg, true, None).await
     }
 
-    pub(crate) async fn execute_observed(
+    pub async fn execute_observed(
         &self, tool: &str, args: &Value, last_snap: Option<&UiSnapshot>, cfg: &AppConfig,
         observe_after: bool, cancel_hub: Option<SteeringHub>,
     ) -> Result<ExecutedAction> {
@@ -838,6 +851,22 @@ impl ToolExecutor {
                 };
 
                 let matched_node: Option<&UiNode> = last_snap.and_then(|s| s.find_node(id, name));
+                // Colors of Paint have no name on the screen, so "White" becomes its place.
+                let paint = last_snap.filter(|s| s.window.process_name.eq_ignore_ascii_case("mspaint.exe"));
+                let explicit_xy = explicit_xy.or_else(|| {
+                    let color = crate::drawing::swatch_name(name.filter(|_| matched_node.is_none())?)?;
+                    paint_swatches(paint?)?.into_iter().find(|(n, _)| *n == color).map(|(_, at)| at)
+                });
+                if let Some(snap) = paint {
+                    if let Some(node) = matched_node {
+                        self.second_color.store(node.name.starts_with("Color 2"), std::sync::atomic::Ordering::SeqCst);
+                    } else if explicit_xy.is_some_and(|at| paint_swatches(snap).is_some_and(|all| all.iter().any(|(_, s)| (s.0 - at.0).abs() <= 9 && (s.1 - at.1).abs() <= 9))) {
+                        // A color goes to the one selected last. Pencil and bucket use the first.
+                        if !self.second_color.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                            self.pick_paint_color(snap, window, "Color 1").await;
+                        }
+                    }
+                }
                 let target_label = matched_node
                     .map(|n| if !n.name.is_empty() { n.name.clone() } else { n.id.clone() })
                     .or_else(|| name.map(|s| s.to_string()))
@@ -1081,6 +1110,18 @@ impl ToolExecutor {
                 {
                     send_hotkey("escape")?;
                     tokio::time::sleep(Duration::from_millis(60)).await;
+                }
+                // Deleting everything leaves the second color behind. Brown once stood for "blank".
+                if keys.eq_ignore_ascii_case("ctrl+a") {
+                    if let Some((snap, white)) = last_snap.filter(|s| s.window.process_name.eq_ignore_ascii_case("mspaint.exe"))
+                        .and_then(|s| Some((s, paint_swatches(s)?.into_iter().find(|(n, _)| *n == "White")?.1)))
+                    {
+                        self.pick_paint_color(snap, window, "Color 2").await;
+                        mouse_click(window, white.0, white.1, false, false)?;
+                        tokio::time::sleep(Duration::from_millis(60)).await;
+                        self.pick_paint_color(snap, window, "Color 1").await;
+                        if window != 0 { let _ = focus_window_by_hwnd(window); }
+                    }
                 }
                 summary = format!("Pressing {}", keys);
                 cue(hover_xy.or_else(focus), &summary, false)?;
@@ -1473,6 +1514,7 @@ impl ToolExecutor {
                     mouse_click(window, x, y, false, false)?;
                 }
                 tokio::time::sleep(Duration::from_millis(60)).await;
+                self.pick_paint_color(snap, window, "Color 1").await;
                 mouse_click(window, swatch.0, swatch.1, false, false)?;
                 tokio::time::sleep(Duration::from_millis(60)).await;
                 let paint = screen_pixel(swatch.0, swatch.1).ok_or_else(|| anyhow!("Could not read the color"))?;
@@ -3166,23 +3208,81 @@ fn look(left: i32, top: i32, width: i32, height: i32) -> Option<crate::drawing::
 }
 
 /// Colors of the classic Paint ribbon with their screen positions, first row and then second.
+/// Paint's colors in the order of its palette: ten above, ten below.
+const PALETTE: [(&str, (u8, u8, u8)); 20] = [
+    ("Black", (0, 0, 0)), ("Gray", (127, 127, 127)), ("DarkRed", (136, 0, 21)), ("Red", (237, 28, 36)), ("Orange", (255, 127, 39)),
+    ("Yellow", (255, 242, 0)), ("Green", (34, 177, 76)), ("Turquoise", (0, 162, 232)), ("Indigo", (63, 72, 204)), ("Purple", (163, 73, 164)),
+    ("White", (255, 255, 255)), ("LightGray", (195, 195, 195)), ("Brown", (185, 122, 87)), ("Rose", (255, 174, 201)), ("Gold", (255, 201, 14)),
+    ("Cream", (239, 228, 176)), ("Lime", (181, 230, 29)), ("SkyBlue", (153, 217, 234)), ("BlueGray", (112, 146, 190)), ("Lavender", (200, 191, 231)),
+];
+
 pub(crate) fn paint_swatches(snap: &UiSnapshot) -> Option<Vec<(&'static str, (i32, i32))>> {
-    let center = |name: &str| snap.nodes.iter().find(|n| n.name.starts_with(name)).map(UiNode::center);
-    let (first, second, edit) = (center("Color 1")?, center("Color 2")?, center("Edit colors")?);
-    let span = f64::from(edit.0 - first.0);
+    let node = |name: &str| snap.nodes.iter().find(|n| n.name.starts_with(name));
+    let (first, second, edit) = (node("Color 1")?, node("Color 2")?, node("Edit colors")?);
+    let span = f64::from(edit.center().0 - first.center().0);
     if span < 120.0 {
         return None;
     }
-    let lower = edit.1;
-    let upper = lower - (f64::from((second.1 - first.1).max(20)) * 0.56).round() as i32;
-    const NAMES: [&str; 20] = [
-        "Black", "Gray", "DarkRed", "Red", "Orange", "Yellow", "Green", "Turquoise", "Indigo", "Purple", "White", "LightGray", "Brown",
-        "Rose", "Gold", "Cream", "Lime", "SkyBlue", "BlueGray", "Lavender",
-    ];
-    Some(NAMES.iter().enumerate().map(|(i, name)| {
-        let x = f64::from(first.0) + span * (0.116 + 0.748 * ((i % 10) as f64 / 9.0));
+    // Windows 10 puts both colors side by side, with the palette right of them. The formula below
+    // is for Windows 11, where they stand one above the other. Used here, it takes the button
+    // "Color 2" for black and white, and most other colors for their neighbor.
+    if second.rect.left >= first.rect.right - 4 && edit.rect.left - second.rect.right > 80 {
+        let (left, right) = (second.rect.right, edit.rect.left);
+        let (_, middle) = second.center();
+        let pitch = f64::from(right - left) / 10.0;
+        let tall = (pitch * 3.0) as i32;
+        let grid = buadive_cursor::screen_region(left, middle - tall / 2, right - left, tall)
+            .and_then(|px| palette_grid(&px, (right - left) as usize))
+            .map(|(x, step, upper, lower)| (x + f64::from(left), step, upper + f64::from(middle - tall / 2), lower + f64::from(middle - tall / 2)))
+            .unwrap_or((f64::from(left) + pitch / 2.0, pitch, f64::from(middle) - pitch, f64::from(middle)));
+        return Some(PALETTE.iter().enumerate().map(|(i, (name, _))| {
+            (*name, ((grid.0 + grid.1 * (i % 10) as f64).round() as i32, (if i < 10 { grid.2 } else { grid.3 }).round() as i32))
+        }).collect());
+    }
+    let lower = edit.center().1;
+    let upper = lower - (f64::from((second.center().1 - first.center().1).max(20)) * 0.56).round() as i32;
+    Some(PALETTE.iter().enumerate().map(|(i, (name, _))| {
+        let x = f64::from(first.center().0) + span * (0.116 + 0.748 * ((i % 10) as f64 / 9.0));
         (*name, (x.round() as i32, if i < 10 { upper } else { lower }))
     }).collect())
+}
+
+/// Finds the palette in a picture by its colors: the middle of the first column, the distance
+/// between columns and the middle of both rows. `None` unless enough colors agree.
+fn palette_grid(px: &[(u8, u8, u8)], width: usize) -> Option<(f64, f64, f64, f64)> {
+    let mut found: Vec<(f64, f64, bool)> = Vec::new();
+    let mut at: Vec<(f64, f64)> = Vec::new();
+    for (i, (_, color)) in PALETTE.iter().enumerate() {
+        // Black, white and grays are everywhere in a ribbon.
+        if matches!(i % 10, 0 | 1) {
+            continue;
+        }
+        let near = |p: &(u8, u8, u8)| p.0.abs_diff(color.0) <= 3 && p.1.abs_diff(color.1) <= 3 && p.2.abs_diff(color.2) <= 3;
+        let hits: Vec<(usize, usize)> = px.iter().enumerate().filter(|(_, p)| near(p)).map(|(n, _)| (n % width, n / width)).collect();
+        let (Some(x0), Some(x1), Some(y0), Some(y1)) = (hits.iter().map(|h| h.0).min(), hits.iter().map(|h| h.0).max(), hits.iter().map(|h| h.1).min(), hits.iter().map(|h| h.1).max()) else { continue };
+        // A swatch is a small full square. The same color used lately makes a second one.
+        let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
+        if hits.len() < 60 || w > 60 || h > 60 || hits.len() * 10 < w * h * 8 {
+            continue;
+        }
+        found.push(((i % 10) as f64, (x0 + x1) as f64 / 2.0, i < 10));
+        at.push(((x0 + x1) as f64 / 2.0, (y0 + y1) as f64 / 2.0));
+    }
+    let n = found.len() as f64;
+    let row = |upper: bool| {
+        let ys: Vec<f64> = found.iter().zip(&at).filter(|(f, _)| f.2 == upper).map(|(_, a)| a.1).collect();
+        (!ys.is_empty()).then(|| ys.iter().sum::<f64>() / ys.len() as f64)
+    };
+    if found.len() < 6 {
+        return None;
+    }
+    let (mx, my) = (found.iter().map(|f| f.0).sum::<f64>() / n, found.iter().map(|f| f.1).sum::<f64>() / n);
+    let spread = found.iter().map(|f| (f.0 - mx).powi(2)).sum::<f64>();
+    let step = found.iter().map(|f| (f.0 - mx) * (f.1 - my)).sum::<f64>() / spread;
+    let start = my - step * mx;
+    let fits = step.is_finite() && step >= 10.0 && found.iter().all(|f| (start + step * f.0 - f.1).abs() <= 3.0);
+    let (upper, lower) = (row(true)?, row(false)?);
+    (fits && lower > upper).then_some((start, step, upper, lower))
 }
 
 /// The photo that fits the hint, or else the largest one, without the parts scrolled away.
@@ -3797,6 +3897,33 @@ fn eval_dom_watch_predicate(
 
 #[cfg(test)]
 mod tests {
+    /// Places from a real session with Windows 10 Paint, where "white" was the button "Color 2".
+    #[test]
+    fn colors_of_both_paints_are_found() {
+        use buadive_uia::Rect;
+        let node = |name: &str, x: i32, y: i32, half: i32| UiNode { id: name.into(), name: name.into(), role: "btn".into(), rect: Rect { left: x - half, top: y - 33, right: x + half, bottom: y + 33 }, ..Default::default() };
+        let mut snap = UiSnapshot { nodes: vec![node("Color 1", 845, 200, 21), node("Color 2", 887, 200, 21), node("Edit colors", 1149, 200, 23)], ..Default::default() };
+        let all = super::paint_swatches(&snap).unwrap();
+        let at = |name: &str| all.iter().find(|(n, _)| *n == name).unwrap().1;
+        assert!(at("White").0 > 908 && at("White").1 == 200 && at("Black").1 < 190, "{all:?}");
+        assert!(at("Lavender").0 < 1126 && at("Brown").0 - at("LightGray").0 >= 20, "{all:?}");
+        // Windows 11 has one above the other.
+        snap.nodes[1] = node("Color 2", 845, 260, 21);
+        assert!(super::paint_swatches(&snap).unwrap()[0].1 .0 < 890);
+    }
+
+    #[test]
+    fn the_palette_is_read_from_its_colors() {
+        // 220 wide, ten squares of 18 every 22 pixels, on a light ribbon.
+        let mut px = vec![(245u8, 246u8, 247u8); 220 * 66];
+        for (i, (_, color)) in super::PALETTE.iter().enumerate() {
+            for y in 0..18 { for x in 0..18 { px[(2 + 22 * (i / 10) + y) * 220 + 3 + 22 * (i % 10) + x] = *color; } }
+        }
+        let (start, step, upper, lower) = super::palette_grid(&px, 220).unwrap();
+        assert!((start - 11.5).abs() < 0.6 && (step - 22.0).abs() < 0.1 && (upper - 10.5).abs() < 0.6 && (lower - 32.5).abs() < 0.6, "{start} {step} {upper} {lower}");
+        assert!(super::palette_grid(&vec![(245, 246, 247); 220 * 66], 220).is_none());
+    }
+
     #[test]
     fn photo_means_the_photo_and_not_the_page() {
         use buadive_uia::{Rect, UiNode};

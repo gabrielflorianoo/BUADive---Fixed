@@ -19,7 +19,8 @@ PLAN THE WHOLE REQUEST IN ONE REPLY (each extra reply makes the user wait):
 - Add "expect":"word|other word" inside the args of a step whose result matters: the program waits for that text in the window title or on the page, and comes back to you if it is missing. Use only text that is certain to show there: the site's or program's name, the words searched, the text typed.
 - End "steps" with {"tool":"done","args":{"summary":"..."}} when the steps before it settle the request. Leave it out when you must first READ or JUDGE something that is not on the screen yet (an answer, the best result): then stop the plan where that shows up.
 - Never guess labels, coordinates or facts to make a plan longer. A short right plan beats a long wrong one. If a step failed, find out why from LAST RESULT and the screen, and try another way instead of the same one.
-- Say it is done only if it is. Never add precautionary waits.
+- YOU HAVE EYES: a second model compares the screen from before with the one after your plan. Your "summary" is written before the steps run, so it is only a promise. If the result is not visible, it comes back to you as [YOUR EYES] with what is really there. Believe that over your own words, find the cause, and do what is missing in another way.
+- Never say that something is or was done, closed or changed unless you did it in this request or the screen shows it now. "It did not close", "ainda está marrom" means that your last claim was wrong: act, don't explain. Never add precautionary waits.
 
 TOOLS (args; ? = optional):
 open_url {url,new_tab?,incognito?} loads in the tab that already shows the site. new_tab only if the user asks for one.
@@ -85,6 +86,7 @@ pub const GUIDES: &[Guide] = &[
 - **TRANSPARENT ENCLOSING SHAPES**: When enclosing existing shapes inside a circle/box/frame, draw the enclosing shape FIRST and set its background to `"transparent"` (or immediately send it to back) so inner shapes remain visible!
 - DRAW ONCE: make the whole drawing in one plan and end it with done. Never erase it, start over or draw it again to make it nicer. The user says so if something should change. Draw only what was asked: "só as paredes" has no roof, door or window.
 - Erase (ctrl+a, then delete, without clicking "Select" first) only if the user asked for that.
+- In Paint, pick a color with click {"name":"White"} (Black, Gray, Red, Orange, Yellow, Green, Turquoise, Brown, ...): the program knows its place and puts it into Color 1. To make the whole canvas one color: erase everything, then Fill with color, the color, and one click on the empty canvas.
 - In MS Paint, Excalidraw, Figma & Blender:
 Execute the **ENTIRE drawing AND coloring to completion** in ONE continuous `steps` sweep. Exact Paint recipe: `click {"name":"Pencil"}` (NEVER click `"Brushes"` dropdown alone!) -> `click` Black swatch -> ONE `draw_strokes` call with ALL watertight closed geometry sharing exact shared vertices (`smooth:false` for crisp straight 3D house/architectural walls & roofs so seams NEVER leave white slivers; `smooth:true` for organic clouds/trees/hills; include balanced details like symmetrical windows/panes, door + knob, chimney/ground) -> `click {"name":"Fill"}` + palette color click + interior click for EVERY colored region in the SAME continuous batch!
 - In sparse-UIA & canvas apps (Paint, Excalidraw, Figma, Blender), a live `240p` window frame is AUTOMATICALLY attached — act directly on it!"##,
