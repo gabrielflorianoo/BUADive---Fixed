@@ -5,7 +5,8 @@
 //! `None` and goes to the selected model as spoken.
 
 const FILLERS: &[&str] = &[
-    "por favor", "por gentileza", "eu quero que voce", "eu queria que voce", "quero que voce",
+    "por favor", "por gentileza", "eu quero que voce", "eu queria que voce", "quero que voce", "gostaria que voce", "eu gostaria que voce",
+    "preciso que voce", "eu preciso que voce", "da pra voce", "da para voce", "da pra", "da para", "tem como voce", "tem como",
     "voce pode", "voce consegue", "sera que voce pode", "voce poderia", "pode", "poderia", "consegue",
     "agora", "entao", "ai", "ei", "oi", "ok", "okay", "ta", "ta bom", "bom", "beleza", "certo", "hum", "ah", "e",
 ];
@@ -23,16 +24,38 @@ const INFINITIVES: &[(&str, &str)] = &[
     ("minimizar", "minimiza"), ("maximizar", "maximiza"), ("dar", "da"), ("digitar", "digita"), ("escrever", "escreve"),
     ("mandar", "manda"), ("enviar", "envia"), ("ler", "le"), ("ver", "ve"), ("mostrar", "mostra"), ("resumir", "resume"),
     ("baixar", "baixa"), ("comprar", "compra"), ("curtir", "curte"), ("comentar", "comenta"), ("apagar", "apaga"),
-    ("excluir", "exclui"), ("criar", "cria"), ("fazer", "faz"), ("explicar", "explica"), ("traduzir", "traduz"),
+    ("excluir", "exclui"), ("focar", "foca"), ("criar", "cria"), ("fazer", "faz"), ("explicar", "explica"), ("traduzir", "traduz"),
 ];
 
 const OPEN: &[&str] = &[
     "abra", "abre", "inicie", "inicia", "acesse", "acessa", "entre em", "entra em", "entre no",
-    "entra no", "entre na", "entra na", "vai para", "va para", "vai pro", "vai pra", "va pro", "va pra", "vai no", "va no",
+    "entra no", "entre na", "entra na", "entre la no", "entra la no", "entre la na", "entra la na", "vai la no", "va la no", "vai la na", "va la na",
+    "vai na", "va na", "vai em", "va em", "vai ate", "va ate", "vai para", "va para", "vai pro", "vai pra", "va pro", "va pra", "vai no", "va no",
 ];
 const SEARCH: &[&str] = &["pesquise", "pesquisa", "procure", "procura", "busque", "busca"];
 const PLAY: &[&str] = &["toque", "toca", "coloque", "coloca", "bote", "bota", "ponha", "poe", "assista", "assiste"];
 const CLICK: &[&str] = &["clique", "clica", "aperte", "aperta"];
+const SELECT: &[&str] = &["clique", "clica", "aperte", "aperta", "selecione", "seleciona", "foque", "foca", "mude para", "muda para"];
+/// "este", "nesse": they only point at what is named next.
+const POINTERS: &[&str] = &[
+    "este", "esta", "esse", "essa", "aquele", "aquela", "neste", "nesta", "nesse", "nessa", "naquele", "naquela", "desse", "dessa", "deste",
+    "desta", "ao", "pro", "pra",
+];
+const PROGRAMS: &[&str] = &["navegador", "browser", "aplicativo", "app", "programa", "janela"];
+const PAGES: &[&str] = &["site", "pagina", "aba", "guia"];
+const BROWSERS: &[&str] = &[
+    "brave", "google chrome", "chrome", "microsoft edge", "edge", "firefox", "mozilla firefox", "opera", "opera gx", "vivaldi",
+];
+/// Sites that open by name but have no search page in [`SITES`].
+const WEB_NAMES: &[&str] = &[
+    "whatsapp", "gmail", "instagram", "netflix", "twitch", "chatgpt", "claude", "gemini", "facebook", "tiktok", "pinterest", "twitter",
+    "linkedin", "notion", "figma", "google drive", "google maps", "google docs", "g1", "uol",
+];
+/// "que já está aberto", also while it is still being said.
+const STATE: &[&str] = &[
+    "que", "ja", "esta", "esse", "e", "ta", "estava", "em", "aberto", "aberta", "ai", "aqui", "la", "eu", "deixei", "abri", "tenho", "embaixo", "minimizado",
+    "minimizada", "no", "na", "computador", "tela", "agora", "mesmo",
+];
 const ARTICLES: &[&str] = &["o", "a", "os", "as", "um", "uma", "meu", "minha", "meus", "minhas", "no", "na", "do", "da", "em", "por"];
 
 /// Verbs that show a second instruction follows, so the phrase isn't one command.
@@ -43,13 +66,13 @@ const NEXT_STEP: &[&str] = &[
     "salve", "salva", "mostre", "mostra", "veja", "ve", "role", "rola", "compre", "compra", "curta", "curte", "comente", "comenta",
     "apague", "apaga", "exclua", "exclui", "crie", "cria", "faca", "faz", "explique", "explica", "traduza", "traduz",
     "desca", "desce", "suba", "sobe", "volte", "volta", "recorte", "recorta", "minimize", "minimiza", "maximize", "maximiza",
-    "aumente", "aumenta", "diminua", "diminui", "abaixe", "abaixa", "pause", "pausa", "aperte", "aperta", "atualize", "atualiza", "bote", "bota",
+    "acesse", "acessa", "vai", "va", "inicie", "inicia", "aumente", "aumenta", "diminua", "diminui", "abaixe", "abaixa", "pause", "pausa", "aperte", "aperta", "atualize", "atualiza", "bote", "bota",
 ];
 
-const JOINERS: &[&str] = &["e", "depois", "entao", "ai"];
+const JOINERS: &[&str] = &["e", "depois", "entao", "ai", "ja", "tambem"];
 
 const BARE_VERBS: &[&str] = &[
-    "pesquise", "pesquisa", "procure", "busque", "clique", "clica", "escreva", "digite", "digita", "mande", "abra", "abre", "selecione",
+    "pesquise", "pesquisa", "procure", "busque", "clique", "clica", "escreva", "digite", "digita", "mande", "abra", "abre", "selecione", "entra", "acesse", "acessa",
 ];
 const REQUIREMENTS: &[&str] = &[
     "precisa ser", "precisa ter", "precisa estar", "tem que", "tem de", "deve ser", "deve ter", "que seja", "que sejam", "que tenha",
@@ -77,6 +100,15 @@ impl Words {
             "ibei" | "ibay" | "ibey" | "ebei" | "ebey" | "ib" | "ibe" => "ebay".to_owned(),
             "xopi" | "shopi" | "xope" | "shoppe" => "shopee".to_owned(),
             "iutube" | "iutubi" | "youtub" => "youtube".to_owned(),
+            // The precise model drops letters while the sentence is still being said.
+            "abri" | "abrire" | "abrr" => "abrir".to_owned(),
+            "cicar" | "clicr" => "clicar".to_owned(),
+            "cic" | "clic" => "clica".to_owned(),
+            "entrr" => "entrar".to_owned(),
+            "est" | "ese" | "ness" | "nese" | "nes" | "ess" => "esse".to_owned(),
+            "navegado" | "navegadore" => "navegador".to_owned(),
+            "poder" | "podia" => "pode".to_owned(),
+            "wikpedia" | "wikipidia" | "uiquipedia" => "wikipedia".to_owned(),
             "uatsap" | "uotsap" | "zap" | "zapzap" | "whats" => "whatsapp".to_owned(),
             _ => w,
         };
@@ -86,14 +118,22 @@ impl Words {
             .filter(|w| !w.is_empty())
             .map(heard)
             .collect();
-        let plain = spoken
+        let plain: Vec<String> = spoken
             .iter()
             .map(|w| {
                 let w = fold(w);
                 INFINITIVES.iter().find(|(verb, _)| *verb == w).map_or(w, |(_, base)| (*base).to_owned())
             })
             .collect();
-        Self { spoken, plain }
+        let mut words = Self { spoken, plain };
+        // The fast recognizer has no "Brave" and writes what sounds like it.
+        for i in 1..words.plain.len() {
+            if words.plain[i - 1] == "navegador" && matches!(words.plain[i].as_str(), "grave" | "breve" | "bravo" | "greve" | "brava") {
+                words.spoken[i] = "brave".into();
+                words.plain[i] = "brave".into();
+            }
+        }
+        words
     }
 
     /// Where this instruction ends and the next one starts: "… e cola", "… pesquise por",
@@ -110,7 +150,8 @@ impl Words {
             }
             // Live text has no commas. These verbs hardly ever follow a name by accident.
             let verb = i >= 2 && BARE_VERBS.contains(&word(i)) && !ARTICLES.contains(&word(i - 1)) && word(i - 1) != "de";
-            (verb || searching && i >= 2 && self.requirement_at(i)).then_some((i, i))
+            // "Você poderia abrir": the polite start is no instruction of its own.
+            (verb && !self.slice(0, i).is_filler() || searching && i >= 2 && self.requirement_at(i)).then_some((i, i))
         })
     }
 
@@ -155,6 +196,52 @@ impl Words {
         self
     }
 
+    fn without_pointers(mut self) -> Self {
+        while self.plain.len() > 1 && (ARTICLES.contains(&self.plain[0].as_str()) || POINTERS.contains(&self.plain[0].as_str())) {
+            self = self.slice(1, self.plain.len());
+        }
+        self
+    }
+
+    /// Leaves out "que já está aberto" and what was said of it so far.
+    fn without_state(self) -> Self {
+        let end = (1..self.plain.len()).find(|&i| {
+            let rest = &self.plain[i..];
+            let begins = match rest[0].as_str() {
+                "aberto" | "aberta" | "ja" | "que" => true,
+                "em" => rest.get(1).is_some_and(|w| w.starts_with("abert")),
+                _ => false,
+            };
+            begins && rest.iter().all(|w| STATE.contains(&w.as_str()))
+        });
+        let end = end.unwrap_or(self.plain.len());
+        self.slice(0, end)
+    }
+
+    /// Reduces "este navegador Brave que já está aberto" to "brave" and "o site da Wikipédia" to
+    /// "wikipedia". Also tells whether the words said that it is a program.
+    fn named_thing(self) -> (Self, bool) {
+        let mut thing = self.without_state().without_pointers();
+        let mut program = false;
+        while thing.plain.len() > 1 && PROGRAMS.contains(&thing.plain[0].as_str()) {
+            let name = thing.slice(1, thing.plain.len());
+            let named = name.after(&["chamado", "chamada"]).unwrap_or(name).without_pointers();
+            // "navegador da web" and "navegador de internet" name no program.
+            if matches!(named.plain().as_str(), "web" | "internet") {
+                return (thing.slice(0, 1), true);
+            }
+            program = true;
+            thing = named;
+        }
+        if thing.plain.len() > 1 && PAGES.contains(&thing.plain[0].as_str()) {
+            let name = thing.slice(1, thing.plain.len()).without_pointers();
+            if site(&name.plain()).is_some() || WEB_NAMES.contains(&name.plain().as_str()) {
+                thing = name;
+            }
+        }
+        (thing, program)
+    }
+
     fn trimmed(mut self) -> Self {
         loop {
             let before = self.plain.len();
@@ -170,6 +257,10 @@ impl Words {
                 return self;
             }
         }
+    }
+
+    fn is_filler(&self) -> bool {
+        self.plain.is_empty() || FILLERS.iter().filter_map(|p| self.starts(p)).any(|n| self.slice(n, self.plain.len()).is_filler())
     }
 
     fn plain(&self) -> String {
@@ -215,6 +306,17 @@ pub fn canonical(text: &str) -> Option<String> {
     if let Some(command) = search(&words) {
         return Some(command);
     }
+    // "Clica nesse navegador Brave" and "seleciona o Brave" bring the program to the front.
+    if let Some(rest) = words.after(SELECT).map(Words::without_state).filter(|r| !r.has_next_step() && !r.plain.iter().any(|w| w == "e")) {
+        let (thing, program) = rest.named_thing();
+        let name = thing.plain();
+        if BROWSERS.contains(&name.as_str()) || program && !PROGRAMS.contains(&name.as_str()) && thing.plain.len() <= 4 {
+            return Some(format!("open {}", place(&name).map_or_else(|| thing.spoken(), str::to_owned)));
+        }
+        if matches!(name.as_str(), "navegador" | "browser") {
+            return Some("open browser".into());
+        }
+    }
     if let Some(rest) = words.after(CLICK) {
         if rest.has_next_step() || rest.plain.iter().any(|w| w == "e") {
             return None;
@@ -242,11 +344,11 @@ pub fn canonical(text: &str) -> Option<String> {
             return Some(format!("{english}{name}"));
         }
     }
-    let rest = words.after(OPEN)?;
+    let rest = words.after(OPEN)?.without_state();
     if rest.has_next_step() || rest.plain.iter().any(|w| w == "e") {
         return None;
     }
-    let target = rest.without_articles();
+    let (target, _) = rest.named_thing();
     if target.plain.is_empty() || (target.plain.len() == 1 && ARTICLES.contains(&target.plain[0].as_str())) {
         return None;
     }
@@ -270,13 +372,18 @@ pub fn direct_steps(text: &str) -> Vec<String> {
 
 /// Steps of an unfinished sentence that can no longer change: the user already moved on.
 pub fn settled_steps(partial: &str) -> Vec<String> {
+    settled(partial, false)
+}
+
+/// Like [`settled_steps`]. With `started`, the first step already ran, so none is left out.
+pub fn settled(partial: &str, started: bool) -> Vec<String> {
     let mut steps = split(partial);
     steps.pop();
     // Keep only what may run mid-sentence: opening something and searching a site.
     let local = steps.iter().take_while(|s| canonical(s).is_some_and(|c| c.starts_with("open ") || c.starts_with("search "))).count();
     steps.truncate(local);
     // Google and YouTube home pages are useless when a search comes next.
-    if steps.first().is_some_and(|s| matches!(opened_site(s), Some("google" | "youtube"))) {
+    if !started && steps.first().is_some_and(|s| matches!(opened_site(s), Some("google" | "youtube"))) {
         let all = split(partial);
         if all.get(1).is_some_and(|next| Words::new(next).after(SEARCH).is_some()) {
             steps.remove(0);
@@ -291,9 +398,40 @@ pub fn named_app(partial: &str) -> Option<String> {
     const WHOLE_NAMES: &[&str] = &[
         "calculator", "notepad", "whatsapp", "spotify", "discord", "gmail", "github", "instagram", "netflix",
         "twitch", "chatgpt", "telegram", "facebook", "gerenciador de tarefas", "file explorer", "painel de controle",
+        "brave", "google chrome", "firefox", "microsoft edge", "vivaldi", "tiktok", "pinterest", "linkedin", "reddit",
+        "https://pt.wikipedia.org/", "https://www.ebay.com/", "https://www.mercadolivre.com.br/", "https://www.olx.com.br/", "https://shopee.com.br/",
     ];
     let command = Words::new(partial).spoken();
     canonical(&command)?.strip_prefix("open ").is_some_and(|t| WHOLE_NAMES.contains(&t)).then_some(command)
+}
+
+/// What the last part of an unfinished sentence opens, if it is a name that may still grow:
+/// "YouTube" into "YouTube Music". Safe once more speech followed and the name stayed.
+pub fn growing_name(partial: &str) -> Option<String> {
+    let last = split(partial).pop()?;
+    let command = canonical(&last)?;
+    let name = command.strip_prefix("open ")?;
+    (matches!(name, "youtube" | "google" | "chrome" | "browser" | "edge" | "opera") || name.starts_with("https://www.amazon") && !name.contains('?'))
+        .then_some(last)
+}
+
+/// Every part of an unfinished sentence that may run now. `started` as in [`settled`].
+pub fn ready_steps(partial: &str, started: bool) -> Vec<String> {
+    let mut ready = settled(partial, started);
+    let all = split(partial);
+    if let Some(last) = all.last().filter(|_| ready.len() + 1 == all.len()).and_then(|s| named_app(s)) {
+        ready.push(last);
+    }
+    ready
+}
+
+/// True when the words ask for something to be opened, clicked or searched, so listening
+/// closely before the sentence ends can pay off.
+pub fn may_act_early(partial: &str) -> bool {
+    split(partial).iter().any(|step| {
+        let words = Words::new(step).trimmed();
+        words.after(OPEN).is_some() || words.after(SEARCH).is_some() || words.after(SELECT).is_some()
+    })
 }
 
 fn split(text: &str) -> Vec<String> {
@@ -347,7 +485,7 @@ fn site(name: &str) -> Option<&'static Site> {
 }
 
 fn opened_site(step: &str) -> Option<&'static str> {
-    let target = Words::new(step).trimmed().after(OPEN)?.without_articles().plain();
+    let target = Words::new(step).trimmed().after(OPEN)?.named_thing().0.plain();
     site(&target).map(|s| s.names[0])
 }
 
@@ -412,6 +550,8 @@ fn place(name: &str) -> Option<&'static str> {
         "configuracoes" | "configuracoes do windows" | "configuracao" => "settings",
         "navegador" | "browser" | "internet" => "browser",
         "chrome" => "google chrome",
+        "edge" => "microsoft edge",
+        "mozilla firefox" => "firefox",
         "vs code" | "vscode" | "visual studio code" => "visual studio code",
         "downloads" | "pasta de downloads" | "pasta downloads" => "downloads",
         "area de trabalho" | "pasta da area de trabalho" => "desktop",
@@ -646,6 +786,51 @@ mod tests {
         assert_eq!(direct_steps("Abre o YouTube e procura receita de pão"), ["procura receita de pão no youtube"]);
         assert_eq!(canonical("colar o código").as_deref(), Some("paste"));
         assert_eq!(canonical("Colar o código do João no site"), None);
+    }
+
+    /// Sentences that the user said, word by word, as the recognizers write them.
+    #[test]
+    fn a_natural_sentence_opens_things_while_it_is_spoken() {
+        for text in [
+            "Você poderia abrir este navegador Brave que já está aberto", "Você pode clicar nesse navegador Brave que já está em aberto",
+            "seleciona o Brave", "Abre o Brave", "entra no navegador brave", "vai lá no navegador grave que já", "clique na janela do Brave",
+            "abre o navegador Brave que", "Você poder abri est navegador brave que já est aberto", "Você poder abrir este navegador brave já está aberto",
+            "Você pode cic nesse navegador brave que já está e aberto",
+        ] {
+            assert_eq!(canonical(text).as_deref(), Some("open brave"), "{text}");
+        }
+        for text in ["entrar no site da Wikipédia", "vai na Wikipedia", "entra no site Wikipedia", "acessa a página da Wikipédia", "abre a wikipedia que está aberta"] {
+            assert_eq!(canonical(text).as_deref(), Some("open https://pt.wikipedia.org/"), "{text}");
+        }
+        assert_eq!(canonical("entra no site do YouTube").as_deref(), Some("open youtube"));
+        assert_eq!(canonical("abre o navegador que já está aberto").as_deref(), Some("open browser"));
+        assert_eq!(canonical("clica no aplicativo do Discord").as_deref(), Some("open discord"));
+        // Still ordinary clicks, and pages that only the model can find.
+        assert_eq!(canonical("clica no botão Entrar").as_deref(), Some("click entrar"));
+        assert_eq!(canonical("abre o site da prefeitura").as_deref(), Some("open site da prefeitura"));
+        assert_ne!(canonical("seleciona a pasta azul").as_deref(), Some("open pasta azul"));
+
+        let first = "você poderia abrir este navegador brave";
+        let both = "você poderia abrir este navegador brave que já está aberto e entrar no site da wikipedia";
+        assert!(ready_steps("você poderia abrir este navegador", false).is_empty());
+        assert_eq!(steps("clicar nesse navegador que já está em aberto entrar no site da wikipedia").len(), 2);
+        assert_eq!(steps("mostra os preços entre cinco e dez reais").len(), 1);
+        assert_eq!(ready_steps(first, false), [first]);
+        assert_eq!(ready_steps(&format!("{first} que já está"), false).len(), 1);
+        assert_eq!(ready_steps(&both.replace(" wikipedia", ""), false).len(), 1);
+        assert_eq!(ready_steps(both, false).len(), 2);
+        assert_eq!(steps(both).len(), 2);
+        // "YouTube" may become "YouTube Music", and a search after it needs no home page.
+        assert!(ready_steps("abre o youtube", false).is_empty());
+        assert_eq!(growing_name("abre o brave e entra no youtube").as_deref(), Some("entra no youtube"));
+        assert_eq!(growing_name("entra no youtube music"), None);
+        let search = "abre o youtube e procura receita de bolo e clica no primeiro";
+        assert_eq!(ready_steps(search, false), ["procura receita de bolo no youtube"]);
+        assert_eq!(ready_steps(search, true), ["abre o youtube", "procura receita de bolo no youtube"]);
+        for text in ["não abre o brave", "o que você acha do brave", "escreve abre o brave", "manda mensagem e abre o brave", "abre a pasta brave"] {
+            assert!(ready_steps(text, false).is_empty(), "{text}");
+        }
+        assert!(may_act_early(first) && !may_act_early("hoje eu fui na padaria com a minha mãe"));
     }
 
     #[test]

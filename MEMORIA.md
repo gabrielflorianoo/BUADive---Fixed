@@ -67,6 +67,16 @@ A integração nativa carrega `libvosk.dll` diretamente pelo nome da DLL e receb
 - `crates/buadive-cursor/src/reply.rs`: balão com a resposta escrita, fora das capturas, desligável em Settings > Controls.
 - Testado no Wine com Bloco de Notas, WordPad e uma janela que imita o Paint clássico. Não testado no Paint, Discord e Brave reais. Rodar `dive2_loopback` com `--test-threads=1` quando houver tela, pois os testes disputam a mesma janela.
 
+## Agir durante a fala (28/12/2026)
+
+- Pedido do usuário: em "abrir este navegador Brave que já está aberto e entrar no site da Wikipédia", o Brave vem para a frente ao ouvir "Brave" e o site abre ao ouvir "Wikipédia".
+- O Vosk não conhece esses nomes ("grave", "da web", "petiscos"). Por isso o modelo preciso relê a frase durante a fala (`Opening::should_check` em `capture.rs`): primeira leitura com 0,9 s de áudio, depois a cada 0,3 s de áudio novo, descansando metade do tempo que a última levou. Para após 3 leituras se a frase não pede nada, e no máximo 16 por frase.
+- `portuguese.rs`: `named_thing` reduz "este navegador Brave que já está aberto" a "brave"; `ready_steps` diz o que já pode rodar; `growing_name` segura nomes que podem crescer (YouTube Music) por mais uma leitura. Só abrir e pesquisar rodam no meio da frase.
+- "Você poderia abrir" era cortado em duas instruções e impedia qualquer ação antecipada. Corrigido com `is_filler`.
+- `open_url` abre no navegador citado ou já aberto (`open_in_user_browser`), que vem para a frente antes. Procurar a aba acontece uma vez só e desiste de cada janela após 1,2 s.
+- Medido com 10 áudios sintéticos (3 vozes): a primeira parte saiu durante a fala em todos e a Wikipédia nos 8 que a pediam, 0,1 a 0,25 s depois da palavra neste ambiente. Teste `browser_and_site_open_during_the_sentence` com um programa que imita o Brave. Falta medir no PC e no notebook do usuário, com a voz dele e o Brave real.
+- Os testes de rolagem do `dive2_loopback` precisam de uma janela em primeiro plano. Sem ela falham com "Network connection weak".
+
 ## Verificação e limites
 
 - `target/final_check.log` registra seis WAV sintéticos com sotaque pt-BR produzidos localmente, executados no aplicativo original com adaptador. Foram 3/6 frases exatas. O carregamento ficou entre 1.851 e 2.413 ms e o processamento/finalização dos WAVs entre 519 e 1.513 ms. Esses tempos não medem a latência desde a fala real. Não houve teste com o microfone do usuário.

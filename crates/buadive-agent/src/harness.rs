@@ -211,6 +211,11 @@ impl AgentHarness {
         crate::local::early_launch(ev, Some(&self.executor.apps)).is_some_and(|l| crate::local::is_opening(&l))
     }
 
+    /// A later part of the sentence being spoken that can run at once.
+    fn runs_locally(&self, ev: &SteerEvent, input: &SteerEvent) -> bool {
+        ev.utterance == input.utterance && crate::local::follow_up(&ev.text, true, Some(&self.executor.apps)).is_some()
+    }
+
     /// The user paused, so a command is probably about to arrive. Do now whatever the
     /// phrase so far says will be needed: nothing for a local command, the model check
     /// for a local first step, and the screen for everything else.
@@ -908,9 +913,9 @@ impl AgentHarness {
                     // The next part of the same sentence.
                     Some(ev) = next_spoken(steer_rx) => {
                         if ev.signal == SteerSignal::FirstStep {
-                            if ev.utterance == input.utterance {
-                                local_steps.push_back(ev.text);
-                            }
+                            // An unknown name is left for the model, once the sentence is over.
+                            if !self.runs_locally(&ev, &input) { continue; }
+                            local_steps.push_back(ev.text);
                         } else if let Some(change) = agenda::route(&input, &ev) {
                             transition = Some(change);
                             continue 'planning;
@@ -964,13 +969,22 @@ impl AgentHarness {
             while let Ok(ev) = steer_rx.try_recv() {
                 if ev.source == SteerSource::DomChange {
                     dom_steers.push(ev);
-                } else if !matches!(ev.signal, SteerSignal::SpeechPause | SteerSignal::FirstStep) {
+                } else if ev.signal == SteerSignal::FirstStep {
+                    if opened_while_speaking && self.runs_locally(&ev, &input) {
+                        local_steps.push_back(ev.text);
+                    }
+                } else if ev.signal != SteerSignal::SpeechPause {
                     if let Some(change) = agenda::route(&input, &ev) {
                         transition = Some(change);
                         continue 'planning;
                     }
                     self.apply_steer_event(&run_id, step, &ev, &mut input, &mut committed_prefix, &mut steer_notes);
                 }
+            }
+            if input.is_final && !spoken_actions.is_empty() {
+                // The sentence just ended. Compare all of it with what already ran.
+                local_steps.clear();
+                continue 'planning;
             }
             // Wait locally for a missing object instead of sending an incomplete drawing
             // prompt and burning model turns inspecting an unchanged window.
@@ -1343,7 +1357,8 @@ impl AgentHarness {
                             &args,
                             last_snap.as_ref(),
                             &cfg,
-                            has_trailing,
+                            // Reading the screen would only delay the next part of the sentence.
+                            has_trailing && !speaking,
                             Some(self.hub.clone()),
                         );
                         tokio::pin!(local_exec_fut);
@@ -1361,7 +1376,7 @@ impl AgentHarness {
                                 }
                                 Some(ev) = next_spoken(steer_rx) => {
                                     if ev.signal == SteerSignal::FirstStep {
-                                        if speaking && ev.utterance == input.utterance { local_steps.push_back(ev.text); }
+                                        if speaking && self.runs_locally(&ev, &input) { local_steps.push_back(ev.text); }
                                         continue;
                                     }
                                     if let Some(change) = agenda::route(&input, &ev) {
@@ -1424,8 +1439,8 @@ impl AgentHarness {
                             }
                             let mut redirected = has_trailing || local_steered_in_flight;
                             while let Ok(ev) = steer_rx.try_recv() {
-                                if speaking && ev.signal == SteerSignal::FirstStep && ev.utterance == input.utterance {
-                                    local_steps.push_back(ev.text);
+                                if speaking && ev.signal == SteerSignal::FirstStep {
+                                    if self.runs_locally(&ev, &input) { local_steps.push_back(ev.text); }
                                 } else if ev.is_user_intent() {
                                     if let Some(change) = agenda::route(&input, &ev) {
                                         transition = Some(change);
@@ -1437,7 +1452,7 @@ impl AgentHarness {
                                 }
                             }
                             if redirected {
-                                if last_snap.is_none() {
+                                if last_snap.is_none() && !speaking {
                                     last_snap = self.executor.uia.snapshot_foreground(90).await.ok();
                                     if last_snap.is_some() { exec_gate.note_dom_refreshed(); }
                                 }

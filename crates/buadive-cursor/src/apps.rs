@@ -194,6 +194,10 @@ impl AppCatalog {
             "explorer" | "file explorer" | "files" => Some("explorer.exe"),
             "chrome" | "google chrome" => Some("chrome.exe"),
             "edge" | "microsoft edge" => Some("msedge.exe"),
+            "brave" => Some("brave.exe"),
+            "firefox" => Some("firefox.exe"),
+            "opera" => Some("opera.exe"),
+            "vivaldi" => Some("vivaldi.exe"),
             "settings" | "windows settings" => Some("ms-settings:"),
             "terminal" | "windows terminal" | "wt" => Some("wt.exe"),
             "cmd" | "command prompt" => Some("cmd.exe"),
@@ -228,6 +232,17 @@ impl AppCatalog {
         };
         shell_execute(&normalized, None)?;
         Ok(format!("Opened URL {}", normalized))
+    }
+
+    /// Opens a page as a new tab of one browser, such as `brave.exe`, instead of the default one.
+    pub fn open_url_in(browser: &str, url: &str) -> Result<String> {
+        let url = url.trim();
+        // Only a plain web address may reach the command line of the browser.
+        if !(url.starts_with("https://") || url.starts_with("http://")) || url.contains(|c: char| c == '"' || c.is_whitespace() || c.is_control()) {
+            return Err(anyhow!("not a plain web address"));
+        }
+        shell_execute(browser, Some(&format!("\"{url}\"")))?;
+        Ok(format!("Opened URL {url} in {browser}"))
     }
 
     /// Launches a fresh incognito / private browser window directly to `url` (Chrome `--incognito`,

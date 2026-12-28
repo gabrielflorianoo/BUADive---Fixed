@@ -41,6 +41,8 @@ pub struct ToolExecutor {
     drawings: std::sync::Arc<std::sync::Mutex<crate::drawing::Drawings>>,
     /// Everything it made or changed lately, also kept across tasks.
     made: std::sync::Arc<std::sync::Mutex<crate::made::Ledger>>,
+    /// The browser named or used last, so that the next page opens there.
+    browser: std::sync::Arc<std::sync::Mutex<Option<LastBrowser>>>,
 }
 
 /// Short verbs for the notch and overlay. Never expose clipboard or typed content here.
@@ -148,7 +150,34 @@ impl ToolExecutor {
             switching: Default::default(),
             drawings: Default::default(),
             made: Default::default(),
+            browser: Default::default(),
         }
+    }
+
+    fn remember_browser(&self, exe: &str, hwnd: isize, site: Option<String>) {
+        *self.browser.lock().unwrap_or_else(|e| e.into_inner()) = Some(LastBrowser { exe: exe.to_string(), hwnd, site, at: Instant::now() });
+    }
+
+    fn last_browser(&self) -> Option<LastBrowser> {
+        self.browser.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|b| b.at.elapsed() < Duration::from_secs(90))
+    }
+
+    /// Opens a page as a new tab of the browser that the user named or already has open, and brings
+    /// it forward first: Windows leaves a browser that another program calls in the background.
+    async fn open_in_user_browser(&self, url: &str) -> Option<String> {
+        let mut wins = self.uia.list_windows().await.ok()?;
+        wins.retain(|w| buadive_uia::is_browser_process(&w.process_name));
+        wins.sort_by_key(|w| !w.is_foreground);
+        let named = self.last_browser();
+        let is_named = |w: &WindowInfo| named.as_ref().is_some_and(|b| w.process_name.eq_ignore_ascii_case(&b.exe));
+        let open = wins.iter().find(|w| is_named(w)).or_else(|| wins.first().filter(|_| named.is_none()));
+        let exe = open.map(|w| w.process_name.clone()).or(named.map(|b| b.exe))?;
+        if let Some(win) = open {
+            let _ = manage_window_hwnd(win.hwnd, WindowAction::Focus);
+        }
+        let done = AppCatalog::open_url_in(&exe, url).ok()?;
+        self.remember_browser(&exe, open.map_or(0, |w| w.hwnd), site_key_from_url(url));
+        Some(done)
     }
 
     fn made(&self) -> std::sync::MutexGuard<'_, crate::made::Ledger> {
@@ -349,8 +378,10 @@ impl ToolExecutor {
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
                 let prev_title = last_snap.map(|s| s.window.title.clone()).unwrap_or_default();
+                let site_key = reusable_tab_query_for_url(url, args).filter(|_| !incognito);
+                let searched = site_key.is_some();
                 let reused_tab = if !incognito {
-                    if let Some(site_key) = reusable_tab_query_for_url(url, args) {
+                    if let Some(site_key) = site_key {
                         self.try_activate_existing_tab(&site_key, Some(url), false, cancel_hub.as_ref()).await
                     } else {
                         None
@@ -367,7 +398,7 @@ impl ToolExecutor {
                     );
                     need_dom_refresh = true;
                     settle_ms = 65;
-                } else if let Some(done) = self.load_in_open_tab(url, args, last_snap, cancel_hub.as_ref()).await {
+                } else if let Some(done) = self.load_in_open_tab(url, args, last_snap, searched, cancel_hub.as_ref()).await {
                     summary = format!("Opening {}", short_label(url, 26));
                     output = done;
                     need_dom_refresh = true;
@@ -380,6 +411,8 @@ impl ToolExecutor {
                     };
                     output = if incognito {
                         AppCatalog::open_url_incognito(url)?
+                    } else if let Some(done) = self.open_in_user_browser(url).await {
+                        done
                     } else {
                         AppCatalog::open_url(url)?
                     };
@@ -543,7 +576,12 @@ impl ToolExecutor {
                     ));
                 }
                 let reuse_existing = extra_args.is_none() && is_reuse_window_app(&app_low);
-                let existing_win = if reuse_existing {
+                let browser = browser_exe(&app_low).filter(|_| extra_args.is_none());
+                let existing_win = if let Some(exe) = browser {
+                    // By its program, since a page title can also contain "Brave".
+                    self.uia.list_windows().await.ok()
+                        .and_then(|wins| wins.into_iter().find(|w| !w.title.is_empty() && w.process_name.eq_ignore_ascii_case(exe)))
+                } else if reuse_existing {
                     self.uia.list_windows().await.ok().and_then(|wins| {
                         wins.into_iter().find(|w| {
                             !w.title.is_empty()
@@ -554,6 +592,9 @@ impl ToolExecutor {
                 } else {
                     None
                 };
+                if let Some(exe) = browser {
+                    self.remember_browser(exe, existing_win.as_ref().map_or(0, |w| w.hwnd), None);
+                }
                 // "Open Discord" often means the tab that is already open in the browser.
                 let web = web_version(&app_low).filter(|_| extra_args.is_none());
                 let installed = web.is_some()
@@ -749,6 +790,9 @@ impl ToolExecutor {
                     cue((!target.is_minimized && !target.rect.is_empty()).then(|| target.rect.center()),
                         action_label(tool), false)?;
                     manage_window_hwnd(target.hwnd, action)?;
+                    if matches!(action, WindowAction::Focus) && buadive_uia::is_browser_process(&target.process_name) {
+                        self.remember_browser(&target.process_name, target.hwnd, None);
+                    }
                     summary = format!("{} \"{}\"", action_str, short_label(&target.title, 20));
                     output = format!("Window action '{}' applied to \"{}\"", action_str, target.title);
                     need_dom_refresh = true;
@@ -2141,7 +2185,7 @@ impl ToolExecutor {
     /// Shows `url` in the tab that already has this site, so that a search or a filter never
     /// leaves a trail of tabs. `None` when no open tab has the site, or when the address bar
     /// can't be reached for certain.
-    async fn load_in_open_tab(&self, url: &str, args: &Value, last_snap: Option<&UiSnapshot>, cancel: Option<&SteeringHub>) -> Option<String> {
+    async fn load_in_open_tab(&self, url: &str, args: &Value, last_snap: Option<&UiSnapshot>, searched: bool, cancel: Option<&SteeringHub>) -> Option<String> {
         let asks_new = |key: &str| args.get(key).and_then(Value::as_bool) == Some(true);
         if asks_new("new_tab") || asks_new("incognito") || asks_new("private") {
             return None;
@@ -2158,6 +2202,10 @@ impl ToolExecutor {
                 }
                 snap.window.hwnd
             }
+            // The tab opened a moment ago for this site, even if it has no title yet.
+            _ if self.last_browser().is_some_and(|b| b.site.as_deref() == Some(&site) && Some(b.hwnd) == front && b.at.elapsed().as_secs() < 20) => front?,
+            // Every open tab was looked at a moment ago.
+            _ if searched => return None,
             // "Google" is also in the titles of Docs, Drive and Maps.
             _ if site == "google" => return None,
             _ => self.try_activate_existing_tab(&site, None, false, cancel).await?.0.hwnd,
@@ -2239,7 +2287,9 @@ impl ToolExecutor {
             {
                 fallback_title_win = Some((wscore, win.clone()));
             }
-            let tabs = self.uia.list_browser_tabs(win.hwnd).await.unwrap_or_default();
+            // A busy browser may take seconds to answer. Opening the page is faster than that.
+            let tabs = tokio::time::timeout(Duration::from_millis(1200), self.uia.list_browser_tabs(win.hwnd))
+                .await.ok().and_then(Result::ok).unwrap_or_default();
             if tabs.is_empty() {
                 unreadable.push(win.clone());
             }
@@ -2484,6 +2534,29 @@ fn first_video(snap: &UiSnapshot) -> Option<&str> {
 
 fn channel_loading(snap: &UiSnapshot) -> bool {
     is_channel(snap) && first_video(snap).is_none()
+}
+
+#[derive(Debug, Clone)]
+struct LastBrowser {
+    exe: String,
+    /// 0 when its window was not open yet.
+    hwnd: isize,
+    /// The site just opened there.
+    site: Option<String>,
+    at: Instant,
+}
+
+/// The program behind a browser's name.
+fn browser_exe(app_low: &str) -> Option<&'static str> {
+    Some(match app_low {
+        "brave" | "brave browser" => "brave.exe",
+        "chrome" | "google chrome" => "chrome.exe",
+        "edge" | "msedge" | "microsoft edge" => "msedge.exe",
+        "firefox" | "mozilla firefox" => "firefox.exe",
+        "opera" | "opera gx" => "opera.exe",
+        "vivaldi" => "vivaldi.exe",
+        _ => return None,
+    })
 }
 
 fn is_reuse_window_app(app_low: &str) -> bool {

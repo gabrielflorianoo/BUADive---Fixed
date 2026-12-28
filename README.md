@@ -67,7 +67,7 @@ BUA Dive saves time by deciding which work Windows can do locally and which deci
 
 ### Live speech recognition
 
-Portuguese speech recognition runs on the CPU in two passes. Vosk shows tentative words while you speak. When you pause, a FastConformer model transcribes the whole phrase again and favors command verbs, installed apps and visible controls. The final phrase passes through the speaker and echo checks before dispatch. Short stop commands can interrupt a running task. The [voice steerer](crates/buadive-voice/src/steerer.rs) retains live three-word steering for the legacy English models.
+Portuguese speech recognition runs on the CPU in two passes. Vosk shows tentative words while you speak. When you pause, a FastConformer model transcribes the whole phrase again and favors command verbs, installed apps and visible controls. The same model also keeps reading the unfinished sentence while you talk, so an app or site opens as soon as its name is heard: in "open Brave and go to Wikipedia", Brave comes forward at "Brave" and the page loads at "Wikipedia". Everything else waits for the end of the sentence. The final phrase passes through the speaker and echo checks before dispatch. Short stop commands can interrupt a running task. The [voice steerer](crates/buadive-voice/src/steerer.rs) retains live three-word steering for the legacy English models.
 
 ### Interrupt a task and come back to it
 

@@ -121,6 +121,11 @@ fn known_site_url(name: &str) -> Option<&'static str> {
         "amazon" => Some("https://www.amazon.com/"),
         "wikipedia" => Some("https://www.wikipedia.org/"),
         "google drive" | "drive" => Some("https://drive.google.com/"),
+        "facebook" => Some("https://www.facebook.com/"),
+        "tiktok" => Some("https://www.tiktok.com/"),
+        "pinterest" => Some("https://www.pinterest.com/"),
+        "g1" => Some("https://g1.globo.com/"),
+        "uol" => Some("https://www.uol.com.br/"),
         "google calendar" | "calendar" => Some("https://calendar.google.com/"),
         "google maps" | "maps" => Some("https://maps.google.com/"),
         "chess" | "chess.com" | "chess dot com" => Some("https://www.chess.com/"),
@@ -145,6 +150,12 @@ fn known_desktop_app(name: &str) -> Option<&'static str> {
         "terminal" => Some("terminal"),
         "powershell" => Some("powershell"),
         "dia" | "dia browser" => Some("Dia"),
+        "brave" | "brave browser" => Some("brave"),
+        "google chrome" | "chrome" => Some("google chrome"),
+        "microsoft edge" | "edge" => Some("microsoft edge"),
+        "firefox" => Some("firefox"),
+        "opera" | "opera gx" => Some("opera"),
+        "vivaldi" => Some("vivaldi"),
         _ => None,
     }
 }
@@ -400,7 +411,9 @@ pub fn launch_with_catalog_state(
         "browser" | "my browser" | "the browser" | "web browser" => {
             Some(("window_control", json!({"action":"focus","title":"browser"})))
         }
-        "dia" | "dia browser" => Some(("open_app", json!({"app":"Dia"}))),
+        "dia" | "dia browser" | "brave" | "brave browser" | "google chrome" | "chrome" | "microsoft edge" | "edge" | "firefox" | "opera"
+        | "opera gx" | "vivaldi" => Some(("open_app", json!({"app": known_desktop_app(name)?}))),
+        "facebook" | "tiktok" | "pinterest" | "g1" | "uol" => Some(("open_url", json!({"url": known_site_url(name)?}))),
         "chess" | "chess.com" | "chess dot com" => Some(("open_url", json!({"url":"https://www.chess.com/"}))),
         "krillion" | "krillian" | "krilion" | "krilian" | "grillian" | "guralian" | "crillion"
         | "krillion game" => Some(("open_url", json!({"url":"https://krillion.io/"}))),
@@ -813,6 +826,7 @@ pub fn early_launch(input: &buadive_core::SteerEvent, apps: Option<&AppCatalog>)
 /// Opening something is reversible and shows at once whether it worked.
 pub(crate) fn is_opening(launch: &LocalLaunch) -> bool {
     matches!(launch.tool, "open_app" | "open_url" | "open_path" | "switch_tab")
+        || launch.tool == "window_control" && launch.args["action"] == "focus"
 }
 
 /// A later instruction of the same sentence that needs neither the model nor the screen.
@@ -1116,6 +1130,29 @@ mod tests {
         }
         // Mid-sentence, "volta" may still become "volta para o WhatsApp".
         assert!(early_launch(&SteerEvent::voice_partial("Volta", "Volta", 1), None).is_none());
+    }
+
+    /// The user's sentence: Brave comes forward and Wikipedia opens during the sentence, so
+    /// nothing is left once it ends.
+    #[test]
+    fn a_browser_and_a_site_run_while_they_are_named() {
+        for sentence in [
+            "Você poderia abrir este navegador Brave que já está aberto e entrar no site da Wikipédia?",
+            "Você pode clicar nesse navegador Brave que já está em aberto e entrar no site da Wikipedia?",
+        ] {
+            let mut done = Vec::new();
+            for part in buadive_core::portuguese::ready_steps(sentence, false) {
+                let ev = buadive_core::SteerEvent::first_step(part.clone());
+                assert!(is_opening(&early_launch(&ev, None).unwrap()), "{part}");
+                let run = follow_up(&part, true, None).unwrap();
+                done.push((run.tool, run.args));
+            }
+            assert_eq!(done, [
+                ("open_app", json!({"app": "brave"})),
+                ("open_url", json!({"url": "https://pt.wikipedia.org/"})),
+            ]);
+            assert_eq!(remaining_steps(sentence, &done, None).unwrap().len(), 0);
+        }
     }
 
     #[test]

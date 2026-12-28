@@ -608,8 +608,8 @@ fn run_continuous_listening(
                 if opening.checking {
                     // The precise model is reading the part of the sentence said so far.
                     if let Some(text) = worker.peek().map(str::to_owned) {
-                        opening.steps = buadive_core::portuguese::settled_steps(&text);
-                        opening.checking = false;
+                        tracing::info!("Heard so far: {text:?}");
+                        opening.answer(&text, phrase.len());
                         worker.cancel();
                     }
                 } else if quiet_frames >= COMMAND_PAUSE_FRAMES {
@@ -721,11 +721,11 @@ fn run_continuous_listening(
             }
 
             if matches!(stt, TranscribeEngine::Vosk(_)) {
-                if voiced && opening.should_check(&last_partial) {
+                if voiced {
                     if let Some(worker) = precise.as_deref_mut().filter(|w| w.available() && !w.pending()) {
-                        worker.submit(&phrase, corrector.vocabulary())?;
-                        opening.checking = true;
-                        opening.checks += 1;
+                        if opening.should_check(&last_partial, phrase.len()) {
+                            worker.submit(&phrase, corrector.vocabulary())?;
+                        }
                     }
                 }
                 while let Some(command) = opening.next(&last_partial, voiced) {
@@ -853,34 +853,64 @@ const UNFINISHED_PAUSE_FRAMES: usize = 50;
 /// 128 ms of voice, shorter than any spoken command.
 const MIN_VOICED_FRAMES: usize = 4;
 
-/// Finds the parts of a sentence that can run before the sentence ends.
+/// Parts of the current sentence that run before it ends.
 #[derive(Default)]
 struct Opening {
+    /// Parts already sent.
     sent: usize,
-    /// The precise model is busy with the unfinished sentence.
-    checking: bool,
-    checks: usize,
-    checked_words: usize,
     /// Frames since the live text last changed.
     unchanged: usize,
+    /// The precise model is reading what was said so far.
+    checking: bool,
+    checks: usize,
+    /// Audio that the last check covered, in samples.
+    checked: usize,
+    /// Audio time that the last check took, and where it ended, in samples.
+    cost: usize,
+    answered: usize,
     /// Settled parts, as heard by the precise model.
     steps: Vec<String>,
+    /// A name that may still grow, and how much audio the check that heard it covered.
+    growing: Option<(String, usize)>,
 }
 
 impl Opening {
-    /// Live text often mishears ("para calcular" for "abra a calculadora"). When another
-    /// part of the sentence seems to start, the precise model reads what was said so far.
-    /// The limit keeps long dictation from using the processor all the time.
-    fn should_check(&mut self, live: &str) -> bool {
-        const BOUNDARIES: [&str; 14] = ["e", "depois", "então", "aí", "pesquise", "pesquisa", "pesquisar", "procure", "procura",
-            "clique", "clica", "até", "precisa", "não"];
-        let words: Vec<_> = live.split_whitespace().collect();
-        let boundary = words.iter().skip(self.checked_words.max(2)).any(|w| BOUNDARIES.contains(w));
-        if self.checking || self.checks >= 4 || !boundary || words.len() < self.checked_words + 2 {
+    /// Live text often mishears names ("petiscos" for "Wikipédia"), so the precise model keeps
+    /// reading the sentence while the user talks. It rests between checks for half the time that
+    /// one takes, and stops early when the sentence asks for nothing that can run now.
+    fn should_check(&mut self, live: &str, samples: usize) -> bool {
+        const FIRST: usize = 14_400;
+        const MORE: usize = 5_120;
+        let dictation = self.checks >= 3 && self.sent == 0 && self.steps.is_empty() && self.growing.is_none()
+            && !buadive_core::portuguese::may_act_early(live);
+        if self.checking || self.checks >= 16 || dictation || samples < FIRST || live.split_whitespace().count() < 2
+            || samples < self.checked + MORE || samples < self.answered + self.cost / 2
+        {
             return false;
         }
-        self.checked_words = words.len();
+        self.checking = true;
+        self.checks += 1;
+        self.checked = samples;
         true
+    }
+
+    /// The precise model finished reading. `samples` is how much was recorded by now.
+    fn answer(&mut self, text: &str, samples: usize) {
+        use buadive_core::portuguese::{growing_name, ready_steps};
+        self.checking = false;
+        self.cost = samples.saturating_sub(self.checked);
+        self.answered = samples;
+        self.steps = ready_steps(text, self.sent > 0);
+        // "YouTube" runs once 0.3 s more speech did not turn it into "YouTube Music".
+        let name = growing_name(text);
+        match (&self.growing, name) {
+            (Some((before, heard)), Some(now)) if *before == now => {
+                if self.checked >= heard + 4_800 {
+                    self.steps.push(now);
+                }
+            }
+            (_, now) => self.growing = now.map(|n| (n, self.checked)),
+        }
     }
 
     /// The next part to run. Live text is trusted only for the name of an app or site,
@@ -890,7 +920,7 @@ impl Opening {
         let step = self.steps.get(self.sent).cloned().or_else(|| {
             if self.sent > 0 { return None; }
             let first = settled_steps(live).into_iter().next()
-                .filter(|s| canonical(s).is_some_and(|c| !c.contains('?') && !c.starts_with("search ")));
+                .filter(|s| canonical(s).is_some_and(|c| !c.contains('?') && !c.starts_with("search ") && c != "open browser"));
             // 256 ms without a longer name, while the user is still talking.
             first.or_else(|| (voiced && self.unchanged >= 8).then(|| named_app(live)).flatten())
         })?;
@@ -907,18 +937,51 @@ fn parts_of_a_sentence_run_before_it_ends() {
     assert_eq!(o.next("abrir bloco de notas", false), None);
     assert_eq!(o.next("abrir bloco de notas", true).as_deref(), Some("abrir bloco de notas"));
     assert_eq!(o.next("abrir bloco de notas e colar", true), None);
-
-    let mut o = Opening::default();
-    assert!(!o.should_check("abra o ibei"));
-    assert!(o.should_check("abra o ibei pesquise por"));
-    o.steps = vec!["abra o ebay".into(), "pesquise por carros antigos no ebay".into()];
-    assert_eq!(o.next("", true).as_deref(), Some("abra o ebay"));
-    assert_eq!(o.next("", true).as_deref(), Some("pesquise por carros antigos no ebay"));
-    assert_eq!(o.next("abra o discord e manda", true), None);
-    assert!(!o.should_check("abra o ibei pesquise por carros antigos"));
-    assert!(o.should_check("abra o ibei pesquise por carros antigos precisa ser"));
     // A misheard search in the live text never runs.
     assert_eq!(Opening::default().next("procura receita de bolo no youtube e clica", true), None);
+}
+
+/// The user's sentence: the live text never contains the names, the precise model does.
+#[test]
+fn names_run_as_soon_as_the_precise_model_hears_them() {
+    let second = 16_000;
+    let live = "você poderia abrir este navegador da web que já está";
+    let mut o = Opening::default();
+    assert!(!o.should_check("você poderia", second / 2), "too short");
+    assert!(o.should_check("você poderia abrir", second));
+    assert!(!o.should_check("você poderia abrir este", 2 * second), "one at a time");
+    o.answer("Você poderia abrir", second + second / 2);
+    assert_eq!(o.next(live, true), None);
+    assert!(!o.should_check(live, second + second * 5 / 8), "rests for a moment");
+    assert!(o.should_check(live, 2 * second));
+    o.answer("Você poderia abrir este navegador Brave", 2 * second + 6000);
+    assert_eq!(o.next(live, true).as_deref(), Some("você poderia abrir este navegador brave"));
+    assert_eq!(o.next(live, true), None);
+    assert!(o.should_check(live, 4 * second));
+    o.answer("Você poderia abrir este navegador Brave que já está aberto e entrar no site da Wikipédia", 4 * second + 6000);
+    assert_eq!(o.next(live, true).as_deref(), Some("entrar no site da wikipédia"));
+
+    // Names that may grow wait for one more check.
+    let mut o = Opening::default();
+    assert!(o.should_check("abre o youtube", second));
+    o.answer("Abre o YouTube", second + 5000);
+    assert_eq!(o.next("", true), None);
+    assert!(o.should_check("abre o youtube", 2 * second));
+    o.answer("Abre o YouTube", 2 * second + 5000);
+    assert_eq!(o.next("", true).as_deref(), Some("abre o youtube"));
+    assert!(o.should_check("abre o youtube", 3 * second));
+    o.answer("Abre o YouTube e procura receita de bolo e clica", 3 * second + 5000);
+    assert_eq!(o.next("", true).as_deref(), Some("procura receita de bolo no youtube"));
+
+    // Dictation and small talk stop costing processor time after three checks.
+    let (mut o, mut checks) = (Opening::default(), 0);
+    for i in 2..40 {
+        if o.should_check("hoje eu fui na padaria com a minha mãe", i * second / 2) {
+            checks += 1;
+            o.answer("Hoje eu fui na padaria com a minha mãe", i * second / 2 + 4000);
+        }
+    }
+    assert_eq!(checks, 3);
 }
 
 fn is_cancel_command(text: &str) -> bool {

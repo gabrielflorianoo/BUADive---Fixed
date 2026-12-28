@@ -918,3 +918,51 @@ async fn the_next_request_knows_what_was_written_and_where() {
     eprintln!("{note}");
     assert!(note.contains("Lista de compras: arroz, leite e ovos") && note.contains("Notepad") && note.contains(" [x="), "{note}");
 }
+
+/// "Abre este navegador Brave que já está aberto e entra no site da Wikipédia", with the times at
+/// which the parts are heard. Needs a program registered as `brave.exe` that is already open, with
+/// `BUA_TEST_BROWSER` naming the file where it writes the pages it was asked for.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Needs a stand-in browser"]
+async fn browser_and_site_open_during_the_sentence() {
+    use buadive_core::SteerEvent;
+    let log = std::env::var("BUA_TEST_BROWSER").expect("BUA_TEST_BROWSER");
+    let hub = SteeringHub::new();
+    let traces = TraceStore::new();
+    let harness = AgentHarness::new(ProviderEngine::new(), ToolExecutor::new(shared_uia(), None, AppCatalog::default()), traces.clone(), hub.clone());
+    let mut cfg = AppConfig::default();
+    cfg.provider = ProviderKind::OpenAiByok;
+    cfg.model = "offline-test".into();
+    cfg.byok.openai_base_url = "http://127.0.0.1:1/v1".into();
+    cfg.byok.openai_api_key = "test-key".into();
+    cfg.animate_cursor = false;
+    cfg.network_health_monitoring = false;
+    // `gap`: how long after "Brave" the site is named. With 0 both arrive together.
+    for (utterance, gap) in [(1u64, 2300u64), (2, 0)] {
+        let mut notepad = open_notepad(&harness.executor.uia).await;
+        let asked = std::fs::read_to_string(&log).unwrap_or_default().matches("PAGINA").count();
+        let mut events = hub.subscribe();
+        let first = SteerEvent::first_step("você poderia abrir este navegador brave").in_session(5).in_utterance(utterance);
+        assert!(harness.opens_something(&first));
+        let talking = hub.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(gap)).await;
+            talking.send(SteerEvent::first_step("entrar no site da wikipedia").in_session(5).in_utterance(utterance));
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            let sentence = "Você poderia abrir este navegador Brave que já está aberto e entrar no site da Wikipedia?";
+            talking.send(SteerEvent::voice_final(sentence, 17).in_session(5).in_utterance(utterance));
+        });
+        let out = harness.run_with_events(first, cfg.clone(), None, None, &mut events).await.unwrap();
+        let run = traces.get_run(&out.run_id).unwrap();
+        for e in run.events.iter().filter(|e| e.tool_name.is_some() || e.duration_ms.is_some()) {
+            eprintln!("  {} {} {:?} ms", e.title, e.content.lines().next().unwrap_or(""), e.duration_ms);
+        }
+        assert!(out.success, "{}", out.summary);
+        assert_eq!((run.metrics.model_calls, run.metrics.local_actions), (0, 2));
+        eprintln!("[SPEAKING BENCH] Brave in front after {:?} ms, actions took {:?} ms", run.metrics.first_effect_ms, run.metrics.execution_ms);
+        let pages = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(pages.matches("PAGINA").count(), asked + 1, "the page must open once: {pages}");
+        assert!(pages.lines().rfind(|l| l.contains("PAGINA")).unwrap().contains("https://pt.wikipedia.org/"));
+        let _ = notepad.kill();
+    }
+}
