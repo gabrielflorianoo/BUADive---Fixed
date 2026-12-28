@@ -122,6 +122,19 @@ O teste ignorado exige o pacote português instalado e, se a variável estiver d
 - O esforço "Low" em MiMo e Hy4 virou "No thinking", porque eles só ligam ou desligam. "Test API" diz se o modelo pensou.
 - Mensagens de recusa mostram o motivo dado pelo servidor. Não testado com uma chave real: este ambiente não alcança opencode.ai.
 
+## Menos perguntas à IA (28/12/2026, fim da tarde)
+
+- Queixa do usuário: respostas lentas e com muitos erros, em geral. Na sessão da manhã foram 131 perguntas ao modelo, cerca de 2 s cada, e 13 s de ações.
+- `prompt.rs`: `SYSTEM_PROMPT` caiu de 25,7 mil para 7 mil caracteres. Os detalhes de cada assunto estão em `GUIDES` e vão junto do pedido só quando as palavras ou a janela da frente combinam (`guides`). O texto do sistema precisa ficar igual durante a conversa, porque mudar apaga o histórico em `byok.rs`.
+- `pace.rs` reúne o ritmo. `effort` escolhe o raciocínio: pedido simples no mínimo do modelo, problema no turno anterior um nível acima, o resto no nível do usuário. Só Codex e provedores por API, porque os outros programas reiniciam para mudar de nível. Um modelo que recusar o nível fica no do usuário até o app fechar.
+- Etapas aceitam `"expect":"texto|outro"`. `wait_for` (`harness.rs`) espera a promessa e o botão da etapa seguinte: 5 s depois de abrir algo, 1,2 s nos outros casos. Enquanto a página carrega, só vale o nome exato, para "Pesquisar" não cair na barra de endereço. Se não aparecer, a IA recebe a tela atual e pensa mais.
+- "Pronto" logo depois de abrir algo só é aceito quando a janela certa está na frente (`landed`).
+- Erro antigo: depois de um clique que falhava, `last_snap` continuava velho e a IA repetia o erro com a tela antiga. Agora a tela é lida de novo após qualquer falha.
+- Durante a resposta, além de abrir coisas, já rodam cliques sem risco, texto sem Enter, rolagem e alguns atalhos (`may_start`). Não vale para telas de desenho, pedidos de fechar e frases ainda em andamento. Se uma dessas etapas falhar, o resto do plano não roda.
+- Sem IA: "vai para baixo", "tem mais para baixo", "abra as duas últimas páginas que você fechou", "volta à página do X", "mostra o Discord", "abre o X de novo", "vai para a primeira aba", "minimiza tudo", "abre o WhatsApp e o Twitter".
+- Medição no Windows do GitHub com um modelo simulado (0,9 s até a primeira palavra), pedido que passa por 4 telas: um passo por resposta, 5 perguntas e 6,8 s. Plano inteiro, 1 pergunta e 3,9 s. O código anterior parou no segundo botão nos dois casos. Teste: `fewer_questions.rs`, que precisa de Windows de verdade, pois o Wine não lista os botões.
+- Não testado com modelos reais, no PC do usuário nem no Brave. A queda real depende de o modelo planejar tudo de uma vez.
+
 ## Compilação no Windows
 
 O fluxo normal do projeto usa Rust MSVC e Windows SDK, conforme `README.md`. O ambiente desta sessão usa Rust GNU portátil 1.99.1 em `target/rust`, MinGW em `target/mingw64` e cache Cargo em `target/cargo-home`. Neste computador, usar `cmd.exe` para os comandos de compilação, pois PowerShell falhou na CPU. As opções de release abaixo reduzem o custo de compilação nesta máquina. Executar somente com essas ferramentas já presentes.

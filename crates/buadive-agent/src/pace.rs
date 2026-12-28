@@ -1,0 +1,255 @@
+//! What makes a request take fewer looks from the model: how much it thinks, what the program
+//! checks by itself between two steps, and which steps may start while the reply is being written.
+
+use buadive_core::config::{may_skip_thinking, AppConfig, ProviderKind, ReasoningEffort};
+use buadive_core::portuguese::fold;
+use buadive_core::speech;
+use buadive_providers::PlannedStep;
+use buadive_uia::{UiNode, UiSnapshot};
+use serde_json::{json, Value};
+use std::sync::Mutex;
+use std::time::Duration;
+
+/// How long a button may take to show up after a page or program was opened, and on a screen that stays.
+const OPENING: Duration = Duration::from_millis(5000);
+const STAYING: Duration = Duration::from_millis(1200);
+
+// ---- Thinking ----
+
+/// Whether the level can change between two questions of one conversation. The command line
+/// programs would have to start again for that.
+fn adjusts(provider: &ProviderKind) -> bool {
+    matches!(provider, ProviderKind::Codex) || provider.is_byok()
+}
+
+/// A plain order for one thing, with nothing to weigh, write or work out.
+pub(crate) fn is_simple(request: &str) -> bool {
+    const WEIGH: &[&str] = &[
+        "melhor", "melhores", "pior", "compare", "compara", "comparar", "escolha", "escolhe", "escolher", "decida", "analise", "analisa", "resuma", "resume",
+        "resumo", "explique", "explica", "porque", "por", "como", "qual", "quais", "quanto", "quantos", "quantas", "escreva", "escreve", "crie", "cria", "faca",
+        "faz", "monte", "monta", "organize", "organiza", "desenhe", "desenha", "pinte", "pinta", "planeje", "calcule", "calcula", "corrija", "corrige", "traduza",
+        "traduz", "responda", "responde", "todos", "todas", "cada", "ate", "menos", "mais", "exceto", "sem", "se", "quando", "barato", "nao", "resolva", "resolve",
+        "best", "compare", "choose", "why", "how", "which", "write", "create", "make", "draw", "summarize", "explain", "all", "every", "each", "until", "except",
+        "without", "if", "when", "cheapest", "not", "fix", "solve", "plan", "organize", "translate", "reply",
+    ];
+    let words: Vec<String> = request.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty())
+        .map(fold).collect();
+    (1..=14).contains(&words.len()) && speech::parts(request).len() <= 1
+        // "Por favor" is no reason to think.
+        && !words.iter().enumerate().any(|(i, w)| WEIGH.contains(&w.as_str()) && !(w == "por" && words.get(i + 1).is_some_and(|n| matches!(n.as_str(), "favor" | "gentileza"))))
+}
+
+/// Models that refused another level than the user's.
+static KEPT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub(crate) fn keep_level(model: &str) {
+    KEPT.lock().unwrap_or_else(|e| e.into_inner()).push(model.to_string());
+}
+
+pub(crate) fn refuses_level(error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    error.contains("effort") || error.contains("reasoning") || error.contains("thinking")
+}
+
+/// The level for the next question. `trouble`: something did not go as planned since the last one.
+pub(crate) fn effort(cfg: &AppConfig, request: &str, trouble: bool) -> ReasoningEffort {
+    use ReasoningEffort::*;
+    let chosen = cfg.reasoning_effort;
+    if !cfg.match_thinking || !adjusts(&cfg.provider) || KEPT.lock().unwrap_or_else(|e| e.into_inner()).contains(&cfg.model) {
+        return chosen;
+    }
+    if trouble {
+        let more = [Off, Low, Medium, High].into_iter().skip_while(|e| *e != chosen).skip(1).collect::<Vec<_>>();
+        // Some models only turn it on or off, so the next level that makes a difference counts.
+        let settled = |e| if cfg.provider == ProviderKind::OpenCodeGo { buadive_providers::opencode_go::settle(&cfg.model, e) } else { e };
+        return more.into_iter().find(|e| settled(*e) != settled(chosen)).unwrap_or(chosen);
+    }
+    if is_simple(request) {
+        return if may_skip_thinking(&cfg.provider, &cfg.model) { Off } else { Low };
+    }
+    chosen
+}
+
+// ---- Checks between steps ----
+
+/// What a step says must show up after it: `"expect":"Inbox|Caixa de entrada"`.
+pub(crate) fn expected(args: &Value) -> Option<String> {
+    args["expect"].as_str().map(str::trim).filter(|e| !e.is_empty()).map(str::to_owned)
+}
+
+fn plain(text: &str) -> String {
+    fold(&text.to_lowercase()).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub(crate) fn shows(snap: &UiSnapshot, expect: &str) -> bool {
+    expect.split('|').map(plain).filter(|e| !e.is_empty()).any(|e| {
+        plain(&snap.window.title).contains(&e)
+            || snap.nodes.iter().any(|n| plain(&n.name).contains(&e) || n.value.as_deref().is_some_and(|v| plain(v).contains(&e)))
+    })
+}
+
+/// The name of an element that this step needs and that only the screen can give.
+pub(crate) fn aims_at(step: &PlannedStep) -> Option<&str> {
+    let by_place = step.args["x"].is_i64() && step.args["y"].is_i64();
+    if !matches!(step.tool.as_str(), "click" | "type_text" | "select" | "toggle" | "expand") || by_place || step.args["id"].is_string() {
+        return None;
+    }
+    step.args["name"].as_str().map(str::trim).filter(|n| !n.is_empty())
+}
+
+/// The element with exactly this name. While a page loads, "Search" must not land on the
+/// address bar, whose name only contains the word.
+fn exact<'a>(snap: &'a UiSnapshot, name: &str) -> Option<&'a UiNode> {
+    let name = plain(name);
+    snap.nodes.iter().find(|n| n.is_interactive() && plain(&n.name) == name)
+}
+
+/// Whether the element is there. `sure`: a similar name is not enough yet.
+pub(crate) fn is_there(snap: &UiSnapshot, name: &str, sure: bool) -> bool {
+    if sure { exact(snap, name).is_some() } else { snap.find_node(None, Some(name)).is_some() }
+}
+
+pub(crate) fn patience(opened: bool) -> Duration {
+    if opened { OPENING } else { STAYING }
+}
+
+pub(crate) fn opens(tool: &str) -> bool {
+    matches!(tool, "open_url" | "open_app" | "open_path" | "switch_tab")
+}
+
+/// Whether the window in front fits what was just opened. Checked before saying that it is done.
+pub(crate) fn landed(tool: &str, args: &Value, before: isize, front: isize, title: &str, process: &str) -> bool {
+    if front == 0 {
+        return false;
+    }
+    let (title, process) = (plain(title), process.to_ascii_lowercase());
+    match tool {
+        "open_url" => buadive_uia::is_browser_process(&process),
+        "open_app" => {
+            let app = plain(args["app"].as_str().unwrap_or(""));
+            // Names differ between languages, so any other window counts too.
+            front != before || !app.is_empty() && (title.contains(&app) || process.contains(&app) || app.contains(process.trim_end_matches(".exe")))
+        }
+        _ => true,
+    }
+}
+
+// ---- Steps that start while the reply is being written ----
+
+pub(crate) fn is_tab_key(keys: &str) -> bool {
+    let keys = keys.to_ascii_lowercase();
+    keys == "ctrl+shift+t" || keys.strip_prefix("ctrl+").is_some_and(|k| matches!(k.as_bytes(), [b'1'..=b'9']))
+}
+
+/// Harmless enough to run before the rest of the reply is known. `label`: the name of its element.
+pub(crate) fn may_start(step: &PlannedStep, label: Option<&str>) -> bool {
+    let args = &step.args;
+    match step.tool.as_str() {
+        "open_url" | "open_app" | "switch_tab" | "list_apps" => true,
+        "click" | "select" | "expand" => {
+            args.get("one_of").is_none() && args["right"] != true
+                && label.is_some_and(|l| !l.trim().is_empty() && !buadive_core::portuguese::is_risky_button(l) && !crate::guard::clicks_close(&json!({"name": l}))
+                    && !buadive_providers::is_consequential_step("click", &json!({"name": l})))
+        }
+        // Enter may send it, so that waits.
+        "type_text" => label.is_some() && args["press_enter"] != true && args["text"].as_str().is_some_and(|t| t.chars().count() <= 400 && !t.contains('\n')),
+        "scroll" => args.get("id").is_none(),
+        "hotkey" => args["keys"].as_str().is_some_and(|k| matches!(k.to_ascii_lowercase().as_str(),
+            "ctrl+l" | "ctrl+f" | "ctrl+k" | "ctrl+t" | "ctrl+tab" | "ctrl+shift+tab" | "tab" | "pagedown" | "pageup" | "home" | "end")),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step(tool: &str, args: Value) -> PlannedStep {
+        PlannedStep { tool: tool.into(), args }
+    }
+
+    #[test]
+    fn simple_orders_are_answered_at_once_and_trouble_gets_more_thought() {
+        let mut cfg = AppConfig::default();
+        (cfg.provider, cfg.model) = (ProviderKind::Codex, "gpt-6-luna".into());
+        for request in ["Clica no primeiro vídeo", "Abre as configurações do Discord, por favor", "Curte esse vídeo", "Open the settings"] {
+            assert_eq!(effort(&cfg, request, false), ReasoningEffort::Off, "{request}");
+            assert_eq!(effort(&cfg, request, true), ReasoningEffort::Medium, "{request}");
+        }
+        for request in [
+            "Qual desses é o melhor?", "Escreve um e-mail para o meu chefe", "Acha um notebook até 3 mil reais", "Clica em todos os itens da lista",
+            "Abre o Discord e manda oi para o João e depois volta para o vídeo", "",
+        ] {
+            assert_eq!(effort(&cfg, request, false), ReasoningEffort::Low, "{request}");
+        }
+        // This one can't leave thinking out, and that one would have to start again.
+        cfg.model = "gpt-6.3-astra".into();
+        cfg.reasoning_effort = ReasoningEffort::High;
+        assert_eq!(effort(&cfg, "Curte esse vídeo", false), ReasoningEffort::Low);
+        assert_eq!(effort(&cfg, "Qual é o melhor?", true), ReasoningEffort::High);
+        cfg.provider = ProviderKind::Claude;
+        assert_eq!(effort(&cfg, "Curte esse vídeo", false), ReasoningEffort::High);
+        (cfg.provider, cfg.match_thinking) = (ProviderKind::OpenCodeGo, false);
+        assert_eq!(effort(&cfg, "Curte esse vídeo", true), ReasoningEffort::High);
+        // MiMo only turns it on or off: "Low" is off there, and trouble turns it on.
+        (cfg.match_thinking, cfg.reasoning_effort, cfg.model) = (true, ReasoningEffort::Low, "mimo-v2.6-flash".into());
+        assert_eq!(effort(&cfg, "Qual é o melhor?", true), ReasoningEffort::High);
+        cfg.model = "some-new-model".into();
+        // Who chose no thinking keeps it until something goes wrong.
+        (cfg.match_thinking, cfg.reasoning_effort) = (true, ReasoningEffort::Off);
+        assert_eq!(effort(&cfg, "Qual é o melhor?", false), ReasoningEffort::Off);
+        assert_eq!(effort(&cfg, "Qual é o melhor?", true), ReasoningEffort::Low);
+    }
+
+    #[test]
+    fn a_model_that_refuses_a_level_is_not_asked_again() {
+        let mut cfg = AppConfig::default();
+        (cfg.provider, cfg.model) = (ProviderKind::OpenCodeGo, "stubborn-one".into());
+        assert_eq!(effort(&cfg, "Curte esse vídeo", false), ReasoningEffort::Off);
+        assert!(refuses_level("400: Unsupported value: 'none' for reasoning_effort") && !refuses_level("429 rate limit"));
+        keep_level("stubborn-one");
+        assert_eq!(effort(&cfg, "Curte esse vídeo", false), ReasoningEffort::Low);
+    }
+
+    #[test]
+    fn a_loading_page_does_not_lend_its_address_bar() {
+        let node = |id: &str, role: &str, name: &str| UiNode { id: id.into(), role: role.into(), name: name.into(), ..Default::default() };
+        let mut snap = UiSnapshot { nodes: vec![node("e1", "edit", "Search or enter address")], ..Default::default() };
+        snap.window.title = "Configurações".into();
+        assert!(!is_there(&snap, "Search", true) && is_there(&snap, "Search", false));
+        snap.nodes.push(node("e2", "edit", "Search"));
+        assert!(is_there(&snap, "search", true));
+        assert!(shows(&snap, "Settings|configuracoes") && !shows(&snap, "Inbox") && !shows(&snap, " | "));
+        assert_eq!(aims_at(&step("click", json!({"name": "Search"}))), Some("Search"));
+        assert_eq!(aims_at(&step("click", json!({"name": "Search", "id": "e2"}))), None);
+        assert_eq!(aims_at(&step("click", json!({"name": "Search", "x": 1, "y": 2}))), None);
+    }
+
+    #[test]
+    fn only_what_is_harmless_starts_before_the_reply_ends() {
+        for (tool, args, label) in [
+            ("click", json!({"id": "e4"}), Some("Biblioteca")), ("type_text", json!({"id": "e4", "text": "gatos"}), Some("Pesquisar")),
+            ("hotkey", json!({"keys": "Ctrl+L"}), None), ("scroll", json!({"direction": "down"}), None), ("open_app", json!({"app": "calc"}), None),
+        ] {
+            assert!(may_start(&step(tool, args.clone()), label), "{tool} {args}");
+        }
+        for (tool, args, label) in [
+            ("click", json!({"id": "e4"}), Some("Enviar")), ("click", json!({"id": "e4"}), Some("Send")), ("click", json!({"id": "e4"}), Some("Fechar")),
+            ("click", json!({"id": "e9"}), None), ("click", json!({"x": 1, "y": 2}), None), ("hotkey", json!({"keys": "enter"}), None),
+            ("hotkey", json!({"keys": "ctrl+w"}), None), ("type_text", json!({"id": "e4", "text": "oi", "press_enter": true}), Some("Mensagem")),
+            ("clipboard_write", json!({"text": "a"}), None), ("window_control", json!({"action": "close"}), None),
+        ] {
+            assert!(!may_start(&step(tool, args.clone()), label), "{tool} {args}");
+        }
+    }
+
+    #[test]
+    fn a_program_that_did_not_open_is_noticed() {
+        let app = json!({"app": "discord"});
+        assert!(!landed("open_app", &app, 5, 5, "Vídeo - Brave", "brave.exe"));
+        assert!(landed("open_app", &app, 5, 5, "#geral", "Discord.exe") && landed("open_app", &app, 5, 8, "Calculadora", "calc.exe"));
+        assert!(!landed("open_url", &json!({"url": "https://a.b"}), 5, 8, "Calculadora", "calc.exe"));
+        assert!(!landed("switch_tab", &json!({}), 5, 0, "", ""));
+        assert!(is_tab_key("ctrl+3") && is_tab_key("Ctrl+Shift+T") && !is_tab_key("ctrl+0") && !is_tab_key("ctrl+w"));
+    }
+}

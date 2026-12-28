@@ -1,5 +1,5 @@
 use crate::decision::PlannedStep;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 pub const MAX_STREAM_RECORD_BYTES: usize = 64 * 1024;
 
@@ -389,10 +389,7 @@ impl StreamingActionParser {
 
         // Extract tool/op + args
         let (tool_raw, args) = if let Some(tool) = obj.get("tool").and_then(|v| v.as_str()) {
-            let args = obj
-                .get("args")
-                .cloned()
-                .unwrap_or_else(|| Value::Object(Map::new()));
+            let args = crate::decision::args_of(obj);
             (tool.trim().to_string(), args)
         } else if let Some(op) = obj.get("op").and_then(|v| v.as_str()) {
             let mut map = obj.clone();

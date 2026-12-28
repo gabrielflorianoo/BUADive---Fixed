@@ -2523,6 +2523,17 @@ fn build_models_pane(s: &CompanionState, k: &Kit) -> El {
                 k,
             ))
             .child(toggle_row(
+                "Match thinking to the task",
+                "Simple requests are answered at once and failed steps get more thought. Codex and API providers only.",
+                s.cfg_snapshot.match_thinking,
+                "sw-match-thinking",
+                |s: &mut CompanionState| {
+                    s.cfg_snapshot.match_thinking = !s.cfg_snapshot.match_thinking;
+                    s.commit_config(true);
+                },
+                k,
+            ))
+            .child(toggle_row(
                 "Think ahead",
                 "A cheap model of the same provider plans the next part of a request while the current one is being done.",
                 s.cfg_snapshot.think_ahead,

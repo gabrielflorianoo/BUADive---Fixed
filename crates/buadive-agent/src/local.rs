@@ -523,6 +523,12 @@ fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
         return buadive_cursor::notch::SPOTS.iter().any(|(spot, _)| *spot == to)
             .then(|| ("move_notch", json!({"to": to})));
     }
+    if let Some(n) = cmd.strip_prefix("reopen ").and_then(|r| r.strip_suffix(" tabs")).and_then(|n| n.parse::<u8>().ok()).filter(|n| (1..=5).contains(n)) {
+        return Some(("hotkey", if n == 1 { json!({"keys": "ctrl+shift+t"}) } else { json!({"keys": "ctrl+shift+t", "times": n}) }));
+    }
+    if let Some(n) = cmd.strip_prefix("go to tab ").and_then(|n| n.parse::<u8>().ok()).filter(|n| (1..=8).contains(n)) {
+        return Some(("hotkey", json!({"keys": format!("ctrl+{n}")})));
+    }
     match cmd {
         "go back" | "navigate back" => Some(("hotkey", json!({"keys": "alt+left"}))),
         "go forward" | "navigate forward" => Some(("hotkey", json!({"keys": "alt+right"}))),
@@ -538,6 +544,8 @@ fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
         "reopen tab" | "reopen closed tab" | "reopen last tab" => {
             Some(("hotkey", json!({"keys": "ctrl+shift+t"})))
         }
+        "show desktop" => Some(("hotkey", json!({"keys": "win+d"}))),
+        "go to last tab" => Some(("hotkey", json!({"keys": "ctrl+9"}))),
         "undo" | "undo that" | "undo last" | "undo it" => Some(("hotkey", json!({"keys": "ctrl+z"}))),
         "redo" | "redo that" | "redo it" => Some(("hotkey", json!({"keys": "ctrl+y"}))),
         "copy" | "copy that" | "copy this" | "copy it" => Some(("hotkey", json!({"keys": "ctrl+c"}))),

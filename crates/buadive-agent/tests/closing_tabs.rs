@@ -50,6 +50,13 @@ fn stand_in_browser() {
                 OPEN.lock().unwrap().pop();
                 show(hwnd);
             }
+            // Ctrl+Shift+T brings back the last one that was closed.
+            if message == WM_KEYDOWN && w.0 == usize::from(b'T') && GetKeyState(0x11) < 0 && GetKeyState(0x10) < 0 {
+                let mut open = OPEN.lock().unwrap();
+                if let Some(next) = TABS.get(open.len()) { open.push(next); }
+                drop(open);
+                show(hwnd);
+            }
             if message == WM_DESTROY {
                 OPEN.lock().unwrap().clear();
                 std::fs::write(FILE.get().unwrap(), "WINDOW CLOSED").unwrap();
@@ -219,6 +226,16 @@ async fn repeating_a_shortcut_at_once_loses_nothing() {
     desk.say(&[(0, "Feche esse site."), (150, "Feche o site"), (300, "Feche o site")]).await;
     assert_eq!(desk.tabs(), TABS[..3]);
     assert_eq!(desk.calls.load(Ordering::SeqCst), 0, "no model is needed");
+}
+
+/// Took three questions and eight seconds in that session.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens a stand-in browser"]
+async fn closed_tabs_come_back_without_the_model() {
+    let desk = desk("reopen", CTRL_W, Duration::from_millis(900)).await;
+    desk.say(&[(0, "Feche esse site."), (400, "Feche o site"), (800, "Feche o site"), (2000, "Abra as duas últimas páginas que você fechou.")]).await;
+    assert_eq!(desk.tabs(), TABS[..5]);
+    assert_eq!(desk.calls.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

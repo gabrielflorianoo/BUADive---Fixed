@@ -223,6 +223,55 @@ impl AgentHarness {
     }
 
     /// A later part of the sentence being spoken that can run at once.
+    /// Waits until the screen shows what the last step promised and has the element the next one
+    /// needs. Costs nothing when both are there already.
+    #[allow(clippy::too_many_arguments)]
+    async fn wait_for(&self, ears: &mut Ears<'_>, promise: Option<&str>, aim: Option<&str>, opened: bool, unseen: bool, known: Option<&UiSnapshot>) -> Watched {
+        let begun = Instant::now();
+        let patience = crate::pace::patience(opened);
+        let mut fresh: Option<Box<UiSnapshot>> = None;
+        loop {
+            let snap = fresh.as_deref().or(known.filter(|_| !unseen));
+            // A page that is still loading may only have something with a similar name.
+            let sure = opened && begun.elapsed() < std::time::Duration::from_millis(1500);
+            let kept = promise.is_none_or(|p| snap.is_some_and(|s| crate::pace::shows(s, p)));
+            let there = aim.is_none_or(|a| snap.is_some_and(|s| crate::pace::is_there(s, a, sure)));
+            if kept && there {
+                return Watched::Seen(fresh);
+            }
+            if snap.is_some() && begun.elapsed() >= patience {
+                let missing = promise.filter(|_| !kept).or(aim).unwrap_or_default().to_string();
+                return Watched::Missing(missing, fresh);
+            }
+            tokio::select! {
+                biased;
+                _ = self.hub.cancelled() => return Watched::Cancelled,
+                Some(ev) = next_user_intent(ears) => return Watched::Spoken(ev),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(if fresh.is_some() { 120 } else { 0 })) => {}
+            }
+            match self.executor.uia.snapshot_foreground(90).await {
+                Ok(now) => fresh = Some(Box::new(now)),
+                Err(_) if begun.elapsed() >= patience => return Watched::Missing(promise.or(aim).unwrap_or_default().to_string(), None),
+                Err(_) => {}
+            }
+        }
+    }
+
+    /// Whether what was opened comes to the front. Looks at the window only, not at its content.
+    async fn wait_until_landed(&self, tool: &str, args: &serde_json::Value, before: isize) -> bool {
+        for _ in 0..30 {
+            // Without the list there is nothing to object to.
+            let Ok(windows) = self.executor.uia.list_windows().await else { return true };
+            let front = buadive_cursor::front_app_window().unwrap_or(0);
+            if windows.iter().find(|w| w.hwnd == front).is_some_and(|w| crate::pace::landed(tool, args, before, front, &w.title, &w.process_name)) {
+                return true;
+            }
+            if self.hub.is_cancelled() { return true; }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        false
+    }
+
     fn runs_locally(&self, ev: &SteerEvent, input: &SteerEvent) -> bool {
         ev.utterance == input.utterance && crate::local::follow_up(&ev.text, true, Some(&self.executor.apps)).is_some()
     }
@@ -544,9 +593,13 @@ impl AgentHarness {
         if let Some(earlier) = resume.map(|p| p.told.as_str()).filter(|t| !t.is_empty()) {
             recovery_note = format!("[THE USER TOLD YOU BEFORE THIS]: {earlier}");
         }
-        if crate::recipes::is_complaint(&input.text) {
+        // Something did not go as planned, so the next question deserves more thought.
+        let mut trouble = crate::recipes::is_complaint(&input.text);
+        if trouble {
             self.recipes.forget(None);
         }
+        // Guides that this conversation already has.
+        let mut guided: Vec<&'static str> = Vec::new();
         // First action of a spoken sentence, then the instructions after it that need no model.
         let mut opened_while_speaking = input.signal == SteerSignal::Part;
         let mut spoken_actions: Vec<(&'static str, serde_json::Value)> = Vec::new();
@@ -1462,7 +1515,8 @@ impl AgentHarness {
                         opening = Some(Opened::now(tool));
                     }
                     let closes = crate::guard::tabs_closed(tool, &args, true);
-                    if closes > 0 && !self.executor.face_page(&input.text).await {
+                    let on_tabs = tool == "hotkey" && args["keys"].as_str().is_some_and(crate::pace::is_tab_key);
+                    if (closes > 0 || on_tabs) && !self.executor.face_page(&input.text).await && closes > 0 {
                         final_summary = "I found no open browser page to close.".into();
                         self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::Error, "Nothing to close", &final_summary));
                         break;
@@ -1897,6 +1951,14 @@ impl AgentHarness {
                 turn_prompt.push_str(&packet);
                 turn_prompt.push('\n');
             }
+            if needs_session { guided.clear(); }
+            let (front, program) = last_snap.as_ref().map_or(("", ""), |s| (s.window.title.as_str(), s.window.process_name.as_str()));
+            for guide in crate::prompt::guides(&input.text, front, program) {
+                if !guided.contains(&guide.name) {
+                    guided.push(guide.name);
+                    turn_prompt.push_str(&format!("[GUIDE {}] {}\n", guide.name, guide.text));
+                }
+            }
             if round == 1 {
                 turn_prompt.push_str(&format!("USER GOAL: {}\n", input.text));
             } else {
@@ -2000,7 +2062,7 @@ impl AgentHarness {
                     turn_prompt.push_str(&crate::eye::prompt_note(&text, age));
                 }
             }
-            turn_prompt.push_str("\nReply with ONE JSON object for the next action (or {\"done\":\"<verified summary>\"} only after the action actually succeeded):");
+            turn_prompt.push_str("\nReply with ONE JSON object: all the steps that are left, ending with done if they settle the request (or {\"done\":\"<verified summary>\"} if it is settled already):");
 
             let cli_cold_turn = !providers.is_cli_warm(&cfg.provider).await;
             let cli_boot_turn_label = cli_cold_turn
@@ -2039,8 +2101,8 @@ impl AgentHarness {
                 turn_prompt = format!("Review only. Goal: {}\nExecuted: {}\n{}\nReturn one JSON object. Do not repeat the drawing.",
                     input.text, last_action_report, auto_shot_note.lines().next().unwrap_or(""));
             }
-            // Honor the user's chosen reasoning effort directly (no silent Low -> Medium slowdown!).
-            let turn_effort = cfg.reasoning_effort;
+            // The user's level, less for a plain order and one step more after something went wrong.
+            let turn_effort = crate::pace::effort(&cfg, &input.text, std::mem::take(&mut trouble));
             self.executor.set_request(&input.text);
             let native_form = cfg.provider == buadive_core::ProviderKind::Antigravity
                 && pending_images.is_empty() && last_snap.as_ref().is_some_and(|snap| {
@@ -2067,6 +2129,10 @@ impl AgentHarness {
                 used_provider = true;
                 provider_turns_in_session += 1;
                 model_calls_count += 1;
+            }
+            if turn_effort != cfg.reasoning_effort && !ready_made {
+                self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision,
+                    format!("Thinking: {}", turn_effort.as_str()), ""));
             }
             let turn_plan_rev = exec_gate.next_plan_revision();
             let stream_enabled = cfg.streaming_execution
@@ -2147,8 +2213,19 @@ impl AgentHarness {
             let mut restarted_for_steer = false;
             let mut dom_changed_mid_turn = false;
             let mut streamed_batch_reports: Vec<String> = Vec::new();
+            let mut streamed_actions_in_turn = 0usize;
             let mut last_streamed_sig: Option<String> = None;
             let mut stream_waits = false;
+            // IDs in the reply belong to the screen that went with the question.
+            let turn_snap = last_snap.clone();
+            // Steps that ran while the reply was being written, and what is still owed for them.
+            let mut stream_failed = false;
+            let mut unseen = false;
+            let mut opened_here = false;
+            let mut owed: Option<String> = None;
+            let mut just_opened: Option<(String, serde_json::Value, isize)> = None;
+            let whole_request = input.is_final && thinking.is_none() && !continuous_mode && closing(&input.text).is_none()
+                && last_snap.as_ref().is_some_and(|s| !is_canvas_app_snap(s) && !is_chess_snap(s));
             let provider_started = Instant::now();
             let slow_turn = tokio::time::sleep(std::time::Duration::from_secs(6));
             tokio::pin!(slow_turn);
@@ -2187,11 +2264,37 @@ impl AgentHarness {
                         // Steps run in order. Once one has to wait for the full reply, so do all
                         // after it: switching to the chat before the picture of the page is
                         // copied would send a picture of the chat.
-                        if stream_waits || s_act.is_consequential
-                            || !matches!(s_act.step.tool.as_str(), "open_url" | "open_app" | "switch_tab" | "list_apps")
+                        let mut s_act = s_act;
+                        let going = matches!(s_act.step.tool.as_str(), "open_url" | "open_app" | "switch_tab" | "list_apps");
+                        let id = s_act.step.args["id"].as_str().map(str::to_owned);
+                        let label = turn_snap.as_ref().filter(|_| id.is_some()).and_then(|s| s.find_node(id.as_deref(), None)).map(|n| n.name.clone())
+                            .or_else(|| s_act.step.args["name"].as_str().filter(|_| id.is_none()).map(str::to_owned));
+                        if stream_waits || owed.is_some() || s_act.is_consequential || copied_picture.is_some()
+                            || !going && (!whole_request || interrupted_by_steer.is_some() || !crate::pace::may_start(&s_act.step, label.as_deref()))
                         {
                             stream_waits = true;
                             continue;
+                        }
+                        if !going {
+                            // The screen may have changed since the question, so look again before aiming.
+                            if unseen && label.is_some() {
+                                if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await { last_snap = Some(fresh); }
+                                unseen = false;
+                            }
+                            if streamed_actions_in_turn > 0 {
+                                if let (Some(name), Some(args)) = (label.as_ref(), s_act.step.args.as_object_mut()) {
+                                    args.remove("id");
+                                    args.insert("name".into(), serde_json::json!(name));
+                                }
+                            }
+                            let there = label.as_ref().is_none_or(|name| last_snap.as_ref().is_some_and(|s| {
+                                if streamed_actions_in_turn > 0 { crate::pace::is_there(s, name, true) } else { s.find_node(id.as_deref(), Some(name)).is_some() }
+                            }));
+                            // What still has to show up is waited for once the reply is complete.
+                            if !there {
+                                stream_waits = true;
+                                continue;
+                            }
                         }
                         // Deduplicate identical consecutive streamed actions (e.g. duplicate switch_tab!)
                         let s_sig = format!("{}:{}", s_act.step.tool, s_act.step.args);
@@ -2227,6 +2330,7 @@ impl AgentHarness {
                         if verdict == GateVerdict::Allow {
                             last_streamed_sig = Some(s_sig);
                             streamed_actions_count += 1;
+                            streamed_actions_in_turn += 1;
                             if !first_dispatch_recorded {
                                 first_dispatch_recorded = true;
                                 let d_ms = started.elapsed().as_millis() as u64;
@@ -2242,18 +2346,32 @@ impl AgentHarness {
                                 )
                                 .with_tool(&s_act.step.tool, s_act.step.args.clone()),
                             );
-                            if let Ok(exec) = self
+                            let front_before = buadive_cursor::front_app_window().unwrap_or(0);
+                            let ran = self
                                 .executor
                                 .execute_observed(
                                     &s_act.step.tool,
                                     &s_act.step.args,
                                     last_snap.as_ref(),
                                     &cfg,
-                                    true,
+                                    going,
                                     Some(self.hub.clone()),
                                 )
-                                .await
-                            {
+                                .await;
+                            if let Err(e) = &ran {
+                                // It counts as run, so the rest of the plan must not go on without it.
+                                (stream_waits, stream_failed, trouble) = (true, true, true);
+                                trail.failed();
+                                streamed_batch_reports.push(format!("- {} ERROR: {e:#}", s_act.step.tool));
+                                self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::Error, "Tool Error", format!("Error in {}: {e:#}", s_act.step.tool)));
+                            }
+                            if let Ok(exec) = ran {
+                                owed = crate::pace::expected(&s_act.step.args);
+                                unseen = !going;
+                                let opened = crate::pace::opens(&s_act.step.tool);
+                                opened_here |= opened;
+                                just_opened = opened.then(|| (s_act.step.tool.clone(), s_act.step.args.clone(), front_before));
+                                if exec.aborted_by_user { stream_failed = true; stream_waits = true; }
                                 exec_total_ms += exec.duration_ms;
                                 if !first_effect_recorded {
                                     first_effect_recorded = true;
@@ -2261,7 +2379,7 @@ impl AgentHarness {
                                     self.traces.update_metrics(&run_id, |m| m.first_effect_ms = Some(e_ms));
                                 }
                                 progress.observe(&s_act.step, false);
-                                let name = last_snap.as_ref().and_then(|s| s.find_node(s_act.step.args["id"].as_str(), None)).map(|n| n.name.clone());
+                                let name = label.clone();
                                 trail.add(&s_act.step.tool, &s_act.step.args, name.as_deref(), last_snap.as_ref().map_or("", |s| &s.window.process_name));
                                 streamed_batch_reports.push(format!("- {}: {}", exec.tool, exec.output));
                                 task_record.record_effect(step, &exec.tool, &exec.summary, VerificationState::Executed);
@@ -2399,6 +2517,13 @@ impl AgentHarness {
                 }
                 Some(Err(e)) => {
                     let error = format!("{e:#}");
+                    // A model that can't answer without thinking gets the user's own level from now on.
+                    if turn_effort != cfg.reasoning_effort && crate::pace::refuses_level(&error) {
+                        crate::pace::keep_level(&cfg.model);
+                        self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::StatusUpdate, "Thinking level refused, using yours", &error));
+                        needs_session = true;
+                        continue;
+                    }
                     let net = if cfg.network_health_monitoring {
                         providers.network_monitor().probe(true).await
                     } else {
@@ -2492,6 +2617,7 @@ impl AgentHarness {
                         break;
                     }
                     parse_failures += 1;
+                    trouble = true;
                     if parse_failures >= 2 {
                         final_summary = format!("{} returned two unreadable plans. Try again or switch models.", cfg.provider.display_name());
                         self.traces.push_event(&run_id, TraceEvent::new(
@@ -2780,7 +2906,7 @@ impl AgentHarness {
                     // DOM insertions (like Calculator's Expression label) never cause ID shifts!
                     // Execute the ENTIRE planned step sequence through to completion without any
                     // arbitrary step cap (like a coding agent completing the full edit, then verifying once).
-                    let pre_batch_snap = last_snap.clone();
+                    let pre_batch_snap = turn_snap.clone();
                     let mut picture_pasted = false;
                     let batch_steps = if pre_batch_snap.as_ref().and_then(excalidraw_canvas_hint).is_some()
                         && !steps.iter().any(|s| matches!(s.tool.as_str(),"switch_tab"|"open_url"|"focus_window"|"open_app")) {
@@ -2789,7 +2915,7 @@ impl AgentHarness {
                     let batch_len = batch_steps.len();
                     let mut part_done: Option<String> = None;
                     let mut part_held = false;
-                    let mut batch_failed = false;
+                    let mut batch_failed = stream_failed;
                     let mut closed_title = String::new();
                     // The computer needs a while for these steps. Meanwhile the second AI plans what follows.
                     if let Some(i) = thinking {
@@ -2876,7 +3002,7 @@ impl AgentHarness {
                     // Do NOT wrap the whole batch in BatchCursorScope: each atomic click (<2ms),
                     // scroll (<0.1ms), and Blender hotkey (~25ms) saves & restores the user's
                     // physical cursor immediately so the user keeps full independent cursor control!
-                    for (idx, mut planned) in batch_steps.into_iter().enumerate() {
+                    'steps: for (idx, mut planned) in batch_steps.into_iter().enumerate() {
                         // Never replay an action that already executed incrementally during streaming!
                         let step_seq = (idx + 1) as u64;
                         let step_key = ActionKey {
@@ -2886,6 +3012,81 @@ impl AgentHarness {
                         };
                         if exec_gate.already_executed(&step_key) {
                             continue;
+                        }
+                        if stream_failed {
+                            batch_failed = true;
+                            trouble = true;
+                            batch_reports.push(format!("- {} and what follows not run, because the step before it failed.", planned.tool));
+                            break;
+                        }
+                        // What the step before promised, or a target that has to show up first. The
+                        // program waits for it, so the model is asked only if it never comes.
+                        let by_id = planned.args["id"].as_str().filter(|_| idx > 0)
+                            .and_then(|id| pre_batch_snap.as_ref()?.find_node(Some(id), None)).map(|n| n.name.trim().to_string()).filter(|n| !n.is_empty());
+                        let aim = crate::pace::aims_at(&planned).map(str::to_owned).or(by_id)
+                            .filter(|_| pinned_hwnd.is_none() && planned.args.get("one_of").is_none());
+                        if unseen && aim.is_none() && planned.args["id"].is_string() {
+                            if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await { last_snap = Some(fresh); }
+                            unseen = false;
+                        }
+                        let promise = owed.take();
+                        while promise.is_some() || aim.is_some() {
+                            match self.wait_for(steer_rx, promise.as_deref(), aim.as_deref(), opened_here, unseen, last_snap.as_ref()).await {
+                                Watched::Seen(fresh) => {
+                                    if let Some(fresh) = fresh {
+                                        last_snap = Some(*fresh);
+                                        exec_gate.note_dom_refreshed();
+                                    }
+                                    unseen = false;
+                                    break;
+                                }
+                                Watched::Missing(what, fresh) => {
+                                    self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision,
+                                        format!("Not on the screen: {what}"), "").with_tool(&planned.tool, planned.args.clone()));
+                                    batch_reports.push(format!("- {} not run: \"{what}\" did not show up. Look at the current screen and go on from there.", planned.tool));
+                                    if let Some(fresh) = fresh { last_snap = Some(*fresh); }
+                                    unseen = false;
+                                    trail.failed();
+                                    batch_failed = true;
+                                    trouble = true;
+                                    if from_memory { self.recipes.forget(asked_for.as_deref()); }
+                                    break 'steps;
+                                }
+                                Watched::Spoken(ev) => {
+                                    if let Some(change) = agenda::route(&input, &ev) {
+                                        transition = Some(change);
+                                        continue 'planning;
+                                    }
+                                    let redirected = is_explicit_correction(&ev.text);
+                                    self.apply_steer_event(&run_id, step, &ev, &mut input, &mut committed_prefix, &mut steer_notes);
+                                    if redirected {
+                                        recovery_note = format!("User redirected mid-action to: \"{}\". Act immediately on this updated goal.", input.text);
+                                        last_action_report = batch_reports.join("\n");
+                                        last_snap = None;
+                                        continue 'planning;
+                                    }
+                                    // More words of the same request: this plan goes on, as while a step runs.
+                                    if thinking.is_none() { interrupted_by_steer = Some(input.clone()); }
+                                }
+                                Watched::Cancelled => {
+                                    aborted = true;
+                                    final_summary = "Cancelled by user.".into();
+                                    break 'steps;
+                                }
+                            }
+                        }
+                        // "Done" right after opening something: see that it is there before saying so.
+                        if planned.tool == "done" && pinned_hwnd.is_none() {
+                            if let Some((tool, args, before)) = just_opened.take() {
+                                if !self.wait_until_landed(&tool, &args, before).await {
+                                    batch_reports.push(format!("- done not accepted: after {tool} the window in front is \"{}\".", front_title()));
+                                    last_snap = self.executor.uia.snapshot_foreground(90).await.ok();
+                                    batch_failed = true;
+                                    trouble = true;
+                                    if from_memory { self.recipes.forget(asked_for.as_deref()); }
+                                    break;
+                                }
+                            }
                         }
                         if planned.tool != "done" && pinned_hwnd.is_none() {
                             if let Some(fresh) = self.executor.follow_switch(last_snap.as_ref()).await {
@@ -3244,6 +3445,7 @@ impl AgentHarness {
                         if sig == last_tool_sig && !is_passive_watch {
                             repeat_count += 1;
                             if repeat_count >= 2 {
+                                trouble = true;
                                 recovery_note = format!(
                                     "Repeated '{}' with no progress. Try a different element, hotkey, or a coordinate click taken from the picture.",
                                     planned.tool
@@ -3282,6 +3484,7 @@ impl AgentHarness {
                                 }
                             }
                         }
+                        let front_before = buadive_cursor::front_app_window().unwrap_or(0);
                         // Counted before it runs: an interruption drops the result, not the closed tab.
                         closed += closes;
                         if closes > 0 { closed_title = front_title(); }
@@ -3363,6 +3566,12 @@ impl AgentHarness {
                                     let e_ms = started.elapsed().as_millis() as u64;
                                     self.traces.update_metrics(&run_id, |m| m.first_effect_ms = Some(e_ms));
                                 }
+                                owed = crate::pace::expected(&planned.args);
+                                // Toolbars of canvas programs stay where they are.
+                                unseen = !observe_after && !in_static_canvas;
+                                let opened = crate::pace::opens(&planned.tool);
+                                opened_here |= opened;
+                                just_opened = opened.then(|| (planned.tool.clone(), planned.args.clone(), front_before));
                                 task_record.record_effect(
                                     step,
                                     &exec.tool,
@@ -3562,6 +3771,7 @@ impl AgentHarness {
                                 let emsg = format!("Error in {}: {err:#}", planned.tool);
                                 trail.failed();
                                 batch_failed = true;
+                                trouble = true;
                                 if from_memory {
                                     // The way of doing it changed. The model finds the new one.
                                     self.recipes.forget(asked_for.as_deref());
@@ -3588,6 +3798,9 @@ impl AgentHarness {
                     if !batch_reports.is_empty() {
                         last_action_report = batch_reports.join("\n");
                     }
+                    // The last step ran while the reply was being written, so nobody looked yet.
+                    // After a failure the screen may have moved on since it was last read.
+                    if (unseen || batch_failed) && !aborted && pinned_hwnd.is_none() { last_snap = None; }
                     if aborted {
                         break;
                     }
@@ -3867,6 +4080,15 @@ impl AgentHarness {
 }
 
 /// The page or window in front, without the name of the program.
+/// What came of waiting for something on the screen.
+enum Watched {
+    /// With the newer screen, if one was needed to find it.
+    Seen(Option<Box<UiSnapshot>>),
+    Missing(String, Option<Box<UiSnapshot>>),
+    Spoken(SteerEvent),
+    Cancelled,
+}
+
 fn front_title() -> String {
     let title = buadive_cursor::front_app_window().map(buadive_cursor::window_title).unwrap_or_default();
     title.rsplit_once(" - ").map_or(title.as_str(), |(page, _)| page).to_string()
