@@ -853,6 +853,9 @@ impl ToolExecutor {
                 let matched_node: Option<&UiNode> = last_snap.and_then(|s| s.find_node(id, name));
                 // Colors of Paint have no name on the screen, so "White" becomes its place.
                 let paint = last_snap.filter(|s| s.window.process_name.eq_ignore_ascii_case("mspaint.exe"));
+                // "Red" is also the beginning of "Redo".
+                let is_color = paint.is_some() && name.is_some_and(|n| crate::drawing::swatch_name(n).is_some());
+                let matched_node = matched_node.filter(|n| !is_color || name.is_some_and(|name| n.name.eq_ignore_ascii_case(name.trim())));
                 let explicit_xy = explicit_xy.or_else(|| {
                     let color = crate::drawing::swatch_name(name.filter(|_| matched_node.is_none())?)?;
                     paint_swatches(paint?)?.into_iter().find(|(n, _)| *n == color).map(|(_, at)| at)
@@ -1121,6 +1124,9 @@ impl ToolExecutor {
                         tokio::time::sleep(Duration::from_millis(60)).await;
                         self.pick_paint_color(snap, window, "Color 1").await;
                         if window != 0 { let _ = focus_window_by_hwnd(window); }
+                        // The ribbon has the keyboard now. Escape gives it back to the canvas.
+                        send_hotkey("escape")?;
+                        tokio::time::sleep(Duration::from_millis(80)).await;
                     }
                 }
                 summary = format!("Pressing {}", keys);
