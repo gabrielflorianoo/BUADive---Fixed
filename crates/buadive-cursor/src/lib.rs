@@ -34,6 +34,7 @@ pub use lens::{
 };
 pub use overlay::{CursorAnimator, CursorState};
 pub use screenshot::{
+    screen_region,
     capture_screenshot, capture_snippet, capture_snippet_sized, screen_area, ScreenResolution, ScreenshotResult,
     ScreenshotScope, SnippetResult,
 };

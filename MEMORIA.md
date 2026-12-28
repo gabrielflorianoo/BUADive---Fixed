@@ -147,6 +147,21 @@ O teste ignorado exige o pacote português instalado e, se a variável estiver d
 - Paint: clicar em "Select" abria um menu que engolia o Ctrl+A, e nada era apagado. Retângulo dado por cantos era desenhado em (0,0) e falhava.
 - Teste: `drawing_once.rs` repete a sessão com uma IA que sempre quer redesenhar. No código anterior, um pedido desenhou 5 vezes e apagou 4.
 
+## "Pronto" só depois de ver (28/12/2026, noite)
+
+- Queixa: a IA dizia que tinha feito e não tinha. Na sessão das 15:57, ela afirmou várias vezes que o canvas marrom estava branco e respondeu "O Paint já foi fechado" sem apertar nada. A segunda IA descreveu "canvas todo marrom", mas só entre as tarefas.
+- Causa: o `done` vem no mesmo plano que os passos, escrito antes de eles rodarem. O resumo é uma previsão.
+- `proof.rs` guarda a tela de antes (`Before`) e o que foi feito (`Proof`). `prove` (`harness.rs`) é chamado nos três lugares que aceitam "pronto": resposta só com `done`, `done` no fim do plano e parte de uma frase que acabou sem `done`. Todo lugar novo que encerra um pedido precisa passar por ele.
+- Fechar programa: `from_windows` pergunta ao Windows se a janela ainda existe, sem IA. O resto: `ScreenEye::check` manda antes e depois à segunda IA, que responde `{"now","done","missing"}`. "Não" volta como `[YOUR EYES]`, com um nível a mais de raciocínio. Depois de 2 novas tentativas, o usuário ouve "Tentei, mas não consegui".
+- Sem resposta da segunda IA em 9 s, a primeira olha a imagem ela mesma, uma vez. "Unsure" (som, área de transferência) é aceito.
+- A verificação julga se foi feito, nunca se ficou bonito. Desenho que existe continua sendo feito uma vez só.
+- `ScreenEye::memory` leva ao pedido seguinte o que foi visto nos últimos 5 minutos.
+- "Ele não fechou", "ainda está marrom" (`speech::denies`) valem junto com o pedido anterior (`with_earlier`). Antes, a trava impediu "Don't Save", porque a frase sozinha não pedia para fechar.
+- Paint do Windows 10: "Color 1" e "Color 2" ficam lado a lado, e a conta antiga era do Windows 11. "Branco" caía no botão "Color 2". `palette_grid` lê as cores na tela. Toda cor vai para "Color 1", e o Ctrl+A deixa "Color 2" branca antes, porque Delete preenche com ela.
+- Paint: usar um botão da faixa prende o teclado nela, e Ctrl+A, Delete e Ctrl+Z não chegam ao desenho. O atalho agora dá o foco ao canvas antes. Confirmado no Paint do Windows Server, que tem a mesma faixa do Windows 10.
+- Custo: um pedido que mexe na tela ganha uma pergunta curta à segunda IA. Só abrir coisas não ganha.
+- Testes: `done_is_checked.rs` (IA que mente) e `real_paint.rs` (Paint de verdade, só no Windows).
+
 ## Compilação no Windows
 
 O fluxo normal do projeto usa Rust MSVC e Windows SDK, conforme `README.md`. O ambiente desta sessão usa Rust GNU portátil 1.99.1 em `target/rust`, MinGW em `target/mingw64` e cache Cargo em `target/cargo-home`. Neste computador, usar `cmd.exe` para os comandos de compilação, pois PowerShell falhou na CPU. As opções de release abaixo reduzem o custo de compilação nesta máquina. Executar somente com essas ferramentas já presentes.

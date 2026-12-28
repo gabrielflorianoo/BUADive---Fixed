@@ -620,3 +620,12 @@ impl ScreenshotResult {
         Some([sx(min_x + 2), sy(min_y + 2), sx(max_x.saturating_sub(2)), sy(max_y.saturating_sub(2))])
     }
 }
+
+/// The colors of a part of the screen, row by row as (red, green, blue).
+pub fn screen_region(left: i32, top: i32, width: i32, height: i32) -> Option<Vec<(u8, u8, u8)>> {
+    if width <= 0 || height <= 0 || width > 2000 || height > 2000 {
+        return None;
+    }
+    let bgra = capture_scaled_bgra(None, left, top, width, height, width, height).ok()?;
+    (bgra.len() == (width * height * 4) as usize).then(|| bgra.chunks_exact(4).map(|p| (p[2], p[1], p[0])).collect())
+}

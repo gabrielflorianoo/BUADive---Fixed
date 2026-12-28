@@ -1,4 +1,6 @@
 use crate::agenda::{self, Change};
+use crate::eye::{Done, Look};
+use crate::proof::{Known, Proof};
 use crate::ahead::{Ahead, Prepared, Situation};
 use crate::controller::{self, ControllerDecision, EvidenceNeed};
 use crate::executor::ToolExecutor;
@@ -253,6 +255,110 @@ impl AgentHarness {
                 Err(_) => {}
             }
         }
+    }
+
+    /// Whether what the acting model claims is on the screen. See [`crate::proof`].
+    #[allow(clippy::too_many_arguments)]
+    async fn prove(&self, proof: &mut Proof, ears: &mut Ears<'_>, cfg: &AppConfig, run_id: &str, step: usize, request: &str, claim: &str, drawn: &mut Option<String>, active: &SteerEvent) -> Proved {
+        let closes = buadive_core::speech::asks_for(request, buadive_core::speech::Risk::Close);
+        if !proof.is_needed(request, claim) || !cfg.screen_watcher && !closes {
+            return Proved::Yes(claim.into());
+        }
+        {
+            let mut st = self.live_status.write();
+            st.activity = Activity::Verifying;
+            st.thinking_text = "Conferindo na tela…".into();
+        }
+        let log = |title: &str, text: &str, ms: u64| self.traces.push_event(run_id, TraceEvent::new(step, TraceEventKind::LocalDecision, title, text).with_duration(ms));
+        let begun = Instant::now();
+        // Let the screen come to rest, and give a program the time to close.
+        let mut last: Option<buadive_cursor::ScreenPrint> = None;
+        let (front, windows, known) = loop {
+            tokio::time::sleep(Duration::from_millis(180)).await;
+            if self.hub.is_cancelled() { return Proved::Stopped; }
+            let front = buadive_cursor::front_app_window().unwrap_or(0);
+            let listed = self.executor.uia.list_windows().await;
+            // An error says nothing about what is open.
+            let certain = listed.is_ok();
+            let windows = listed.unwrap_or_default();
+            let known = proof.before.as_ref().filter(|_| certain).and_then(|b| crate::proof::from_windows(request, &b.windows, &windows));
+            let print = buadive_cursor::ScreenPrint::capture(front);
+            let still = print.as_ref().zip(last.as_ref()).is_some_and(|(a, b)| a.hwnd == b.hwnd && a.changed_tiles(b) & !crate::eye::under_bar(a) == 0);
+            last = print;
+            let waited = begun.elapsed();
+            if known == Some(Known::Yes) || waited > Duration::from_millis(1400) || still && !matches!(known, Some(Known::No(..))) {
+                break (front, windows, known);
+            }
+        };
+        let same = proof.before.as_ref().zip(last.as_ref()).and_then(|(b, now)| crate::proof::looks_the_same(b, now));
+        let look = match known {
+            Some(Known::Yes) => {
+                log("Checked: the window is closed", claim, begun.elapsed().as_millis() as u64);
+                return Proved::Yes(claim.into());
+            }
+            Some(Known::No(now, missing)) => {
+                self.eye.remember(&now);
+                Some(Look { now, done: Done::No, missing })
+            }
+            None if !cfg.screen_watcher => return Proved::Yes(claim.into()),
+            None => {
+                let mut pictures: Vec<ChatImage> = Vec::new();
+                if let Some(shot) = proof.before.as_ref().and_then(|b| b.shot.as_ref()) {
+                    pictures.push(ChatImage { mime_type: shot.mime_type.clone(), base64_data: shot.base64_data.clone() });
+                }
+                match buadive_cursor::capture_screenshot(buadive_cursor::ScreenResolution::P480, buadive_cursor::ScreenshotScope::Window, &[]) {
+                    Ok(shot) => {
+                        pictures.push(ChatImage { mime_type: shot.mime_type, base64_data: shot.base64_data });
+                        let question = crate::proof::question(request, claim, proof, front, &windows, same);
+                        let looking = self.eye.check(cfg, &question, pictures);
+                        tokio::pin!(looking);
+                        loop {
+                            tokio::select! {
+                                biased;
+                                _ = self.hub.cancelled() => return Proved::Stopped,
+                                Some(ev) = next_user_intent(ears) => {
+                                    if let Some(change) = agenda::route(active, &ev) { return Proved::Moved(change); }
+                                    // More words of the same request. They are heard after the verdict.
+                                    proof.heard.push(ev);
+                                }
+                                look = &mut looking => break look,
+                            }
+                        }
+                    }
+                    Err(_) => None,
+                }
+            }
+        };
+        let took = begun.elapsed().as_millis() as u64;
+        let look = match look {
+            Some(look) if look.done != Done::No => {
+                log(if look.done == Done::Yes { "Second AI saw it done" } else { "Second AI could not tell" }, &look.now, took);
+                return Proved::Yes(claim.into());
+            }
+            Some(look) => look,
+            None if same == Some(true) && !proof.did.is_empty() => Look { now: "the window looks exactly as it did before the request.".into(), done: Done::No, missing: "A janela continua igual.".into() },
+            None if proof.looked_itself => return Proved::Yes(claim.into()),
+            None => {
+                proof.looked_itself = true;
+                log("Second AI gave no answer, the first one looks itself", claim, took);
+                return Proved::No(format!("[LOOK AT THE RESULT] You wrote \"{claim}\" before your steps ran. Compare that with the picture and the list of windows as they are now. If the result is visible, reply with done. If not, do what is missing in another way."));
+            }
+        };
+        log("Second AI saw that it is NOT done", &format!("{} {}", look.now, look.missing), took);
+        if drawn.is_some() {
+            if same == Some(true) {
+                // The strokes never reached the canvas, so drawing is not a repetition.
+                *drawn = None;
+            } else {
+                return Proved::Yes(format!("{claim} {}", look.missing).trim().to_string());
+            }
+        }
+        proof.misses += 1;
+        if proof.misses > crate::proof::TRIES {
+            let what = if look.missing.is_empty() { &look.now } else { &look.missing };
+            return Proved::GaveUp(format!("Tentei, mas não consegui. {what}"));
+        }
+        Proved::No(crate::proof::correction(claim, &look, crate::proof::TRIES - proof.misses))
     }
 
     /// Whether what was opened comes to the front. Looks at the window only, not at its content.
@@ -590,10 +696,12 @@ impl AgentHarness {
             recovery_note = format!("[THE USER TOLD YOU BEFORE THIS]: {earlier}");
         }
         // Something did not go as planned, so the next question deserves more thought.
-        let mut trouble = crate::recipes::is_complaint(&input.text);
+        let mut trouble = crate::recipes::is_complaint(&input.text) || buadive_core::speech::denies(&input.text);
         if trouble {
             self.recipes.forget(None);
         }
+        // It did not work after several tries, and the user is told so.
+        let mut gave_up = false;
         // Guides that this conversation already has.
         let mut guided: Vec<&'static str> = Vec::new();
         // First action of a spoken sentence, then the instructions after it that need no model.
@@ -602,6 +710,7 @@ impl AgentHarness {
         let mut local_steps: std::collections::VecDeque<String> = Default::default();
         // The request whose drawing is on the canvas already. It is made once.
         let mut drawn: Option<String> = None;
+        let mut proof = Proof::default();
         let mut final_success = false;
         let mut final_summary = String::new();
         let mut steps_taken = 0usize;
@@ -797,6 +906,9 @@ impl AgentHarness {
                 final_summary.clear();
                 closed = 0;
                 drawn = None;
+                proof = Proof::default();
+                gave_up = false;
+                trouble = buadive_core::speech::denies(&input.text);
                 asked_to_close = false;
                 log("New active task", &input.text);
                 round = 0;
@@ -1009,7 +1121,7 @@ impl AgentHarness {
                 (live, opened_while_speaking) = (Live::default(), false);
                 told = rest.told;
                 if rest.todo.is_empty() {
-                    final_success = true;
+                    final_success = !gave_up;
                     verification_state = VerificationState::Verified;
                     final_summary = std::mem::take(&mut last_action_report);
                     already_said = true;
@@ -1861,6 +1973,9 @@ impl AgentHarness {
             }
             if round == 1 {
                 turn_prompt.push_str(&format!("USER GOAL: {}\n", input.text));
+                if let Some((whole, claim)) = with_earlier(&prior_history, &input.text) {
+                    turn_prompt.push_str(&format!("[IT DID NOT HAPPEN] The user means this request: \"{whole}\" You answered \"{claim}\", which was wrong. Look at the screen, do it now in another way, and don't ask again whether it is wanted.\n"));
+                }
             } else {
                 turn_prompt.push_str(&format!("GOAL: {}\n", input.text));
                 if !last_action_report.is_empty() {
@@ -1953,6 +2068,9 @@ impl AgentHarness {
                 turn_prompt.push_str(&snap.to_compact_prompt(90));
             }
             if let Some(ref snap) = last_snap.as_ref().filter(|_| cfg.screen_watcher && pinned_hwnd.is_none()) {
+                if round == 1 || needs_session {
+                    if let Some(memory) = self.eye.memory() { turn_prompt.push_str(&memory); }
+                }
                 if let Some((text, age)) = self.eye.note_for(snap.window.hwnd) {
                     self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::StatusUpdate,
                         format!("Screen watcher ({}s ago)", age.as_secs()), &text));
@@ -2001,6 +2119,16 @@ impl AgentHarness {
                         && !["open ", "launch ", "switch ", "draw ", "paste ", "file ", "search "]
                             .iter().any(|v|goal.contains(v))
                 });
+            // What the screen looked like when the request came, to compare the result with.
+            if proof.before.is_none() && pinned_hwnd.is_none() {
+                let hwnd = buadive_cursor::front_app_window().unwrap_or(0);
+                proof.before = Some(crate::proof::Before {
+                    title: buadive_cursor::window_title(hwnd),
+                    print: buadive_cursor::ScreenPrint::capture(hwnd),
+                    shot: if cfg.screen_watcher { buadive_cursor::capture_screenshot(buadive_cursor::ScreenResolution::P480, buadive_cursor::ScreenshotScope::Window, &[]).ok() } else { None },
+                    windows: self.executor.uia.list_windows().await.unwrap_or_default(),
+                });
+            }
             let req = TurnRequest {
                 system_prompt: if native_form { crate::prompt::CONTROLS }
                     else if paint_plan { crate::prompt::PAINT_PLAN } else { SYSTEM_PROMPT }.to_string(),
@@ -2265,6 +2393,7 @@ impl AgentHarness {
                                     self.traces.update_metrics(&run_id, |m| m.first_effect_ms = Some(e_ms));
                                 }
                                 progress.observe(&s_act.step, false);
+                                proof.add(&s_act.step.tool, &s_act.step.args);
                                 let name = label.clone();
                                 trail.add(&s_act.step.tool, &s_act.step.args, name.as_deref(), last_snap.as_ref().map_or("", |s| &s.window.process_name));
                                 streamed_batch_reports.push(format!("- {}: {}", exec.tool, exec.output));
@@ -2581,13 +2710,38 @@ impl AgentHarness {
                         recovery_note = "[GAME NOT OVER]: The Chess game is STILL ACTIVE (no Rematch / Checkmate / Game Over popup in DOM yet)! Do NOT claim checkmate early — inspect the live board image & move list and play your next move IMMEDIATELY!".into();
                         continue;
                     }
+                    let mut summary = summary;
+                    if !continuous_mode && pinned_hwnd.is_none() && interrupted_by_steer.is_none() {
+                        let said = thinking.map_or(input.text.clone(), |i| live.text(i).to_string());
+                        let said = with_earlier(&prior_history, &said).map_or(said, |(whole, _)| whole);
+                        // Both helpers share one program there, which does one thing at a time.
+                        if cfg.screen_watcher && !cfg.provider.is_byok() && proof.is_needed(&said, &summary) { ahead.cancel(); }
+                        match self.prove(&mut proof, steer_rx, &cfg, &run_id, step, &said, &summary, &mut drawn, &input).await {
+                            Proved::Yes(say) => summary = say,
+                            Proved::GaveUp(say) => { summary = say; gave_up = true; }
+                            Proved::No(note) => {
+                                recovery_note = note;
+                                ahead.cancel();
+                                trouble = true;
+                                last_snap = None;
+                                continue;
+                            }
+                            Proved::Moved(change) => { transition = Some(change); continue; }
+                            Proved::Stopped => continue,
+                        }
+                        for ev in std::mem::take(&mut proof.heard) {
+                            self.apply_steer_event(&run_id, step, &ev, &mut input, &mut committed_prefix, &mut steer_notes);
+                            if thinking.is_none() { interrupted_by_steer = Some(input.clone()); }
+                        }
+                    }
                     if let Some(i) = thinking.take() {
+                        proof = Proof::default();
                         // Say it now, while the user may still be talking, and go on listening.
                         speak(&cfg, &summary, last_snap.as_ref());
                         self.live_status.write().publish_reply(&summary);
                         self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::StatusUpdate, "Part done", &summary));
                         live.done(i, &summary);
-                        if let Some(ask) = asked_for.take().filter(|_| !is_clarification_or_incomplete(&summary)) {
+                        if let Some(ask) = asked_for.take().filter(|_| !gave_up && !is_clarification_or_incomplete(&summary)) {
                             self.recipes.learn(&ask, std::mem::take(&mut trail), &summary);
                         }
                         last_action_report = summary;
@@ -2687,7 +2841,7 @@ impl AgentHarness {
                         recovery_note = format!("Nothing was closed for \"{}\" yet. Close it now, once. If it is not clear what to close, reply with done and one short question.", input.text);
                         continue;
                     }
-                    final_success = !is_clarification_or_incomplete(&summary);
+                    final_success = !gave_up && !is_clarification_or_incomplete(&summary);
                     final_summary = summary;
                     if final_success && !steer_rx.more.is_empty() {
                         transition = Some(Change::Finished);
@@ -2736,7 +2890,6 @@ impl AgentHarness {
                     let batch_len = batch_steps.len();
                     let mut part_done: Option<String> = None;
                     let mut part_held = false;
-                    let mut already_drawn = false;
                     let mut draws_now = false;
                     let mut batch_failed = stream_failed;
                     let mut closed_title = String::new();
@@ -2843,10 +2996,12 @@ impl AgentHarness {
                         }
                         // What the step before promised, or a target that has to show up first. The
                         // program waits for it, so the model is asked only if it never comes.
+                        // Paint's colors have no name on the screen. The executor knows their places.
+                        let is_color = in_paint && planned.tool == "click" && planned.args["name"].as_str().is_some_and(|n| crate::drawing::swatch_name(n).is_some());
                         let by_id = planned.args["id"].as_str().filter(|_| idx > 0)
                             .and_then(|id| pre_batch_snap.as_ref()?.find_node(Some(id), None)).map(|n| n.name.trim().to_string()).filter(|n| !n.is_empty());
                         let aim = crate::pace::aims_at(&planned).map(str::to_owned).or(by_id)
-                            .filter(|_| pinned_hwnd.is_none() && planned.args.get("one_of").is_none());
+                            .filter(|_| pinned_hwnd.is_none() && planned.args.get("one_of").is_none() && !is_color);
                         if unseen && aim.is_none() && planned.args["id"].is_string() {
                             if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await { last_snap = Some(fresh); }
                             unseen = false;
@@ -2948,6 +3103,7 @@ impl AgentHarness {
                             break;
                         }
                         let said = thinking.map_or(input.text.clone(), |i| live.text(i).to_string());
+                        let said = with_earlier(&prior_history, &said).map_or(said, |(whole, _)| whole);
                         match crate::guard::check(&planned.tool, &planned.args, &said, thinking.is_none() && input.is_final, last_snap.as_ref().map(|s| &s.window)) {
                             Verdict::Go => {}
                             Verdict::Wait => {
@@ -2973,10 +3129,9 @@ impl AgentHarness {
                             if buadive_core::speech::parts(&input.text).iter().filter(|p| p.asks).count() > 1 {
                                 batch_reports.push(format!("- {} not run: the drawing is made already and stays as it is. Do only what is left of the request, or reply with done.", planned.tool));
                             } else {
-                                already_drawn = true;
-                                if thinking.is_some() { part_done = Some("Desenho feito.".into()); }
+                                planned = PlannedStep { tool: "done".into(), args: serde_json::json!({"summary": "Desenho feito."}) };
                             }
-                            break;
+                            if planned.tool != "done" { break; }
                         }
                         // Two buttons are called "Close": the tab's and the browser's. The key has no such doubt.
                         if planned.tool == "click" && crate::guard::clicks_close(&planned.args) && asks_to_close.is_some_and(|c| c.what == Closed::Page)
@@ -3142,6 +3297,35 @@ impl AgentHarness {
                             aborted = true;
                             break;
                         }
+                        if planned.tool == "done" && !continuous_mode && pinned_hwnd.is_none() {
+                            let claim = planned.args["summary"].as_str().unwrap_or("Pronto.").to_string();
+                            // Both helpers share one program there, which does one thing at a time.
+                            if cfg.screen_watcher && !cfg.provider.is_byok() && proof.is_needed(&said, &claim) { ahead.cancel(); }
+                            match self.prove(&mut proof, steer_rx, &cfg, &run_id, step, &said, &claim, &mut drawn, &input).await {
+                                Proved::Yes(say) => planned.args = serde_json::json!({"summary": say}),
+                                Proved::GaveUp(say) => { planned.args = serde_json::json!({"summary": say}); gave_up = true; }
+                                Proved::No(note) => {
+                                    batch_reports.push("- done not accepted, see YOUR EYES.".into());
+                                    recovery_note = note;
+                                ahead.cancel();
+                                    trouble = true;
+                                    batch_failed = true;
+                                    if from_memory { self.recipes.forget(asked_for.as_deref()); }
+                                    trail.failed();
+                                    break;
+                                }
+                                Proved::Moved(change) => { transition = Some(change); continue 'planning; }
+                                Proved::Stopped => { aborted = true; final_summary = "Cancelled by user.".into(); break; }
+                            }
+                            for ev in std::mem::take(&mut proof.heard) {
+                                self.apply_steer_event(&run_id, step, &ev, &mut input, &mut committed_prefix, &mut steer_notes);
+                                if thinking.is_none() { interrupted_by_steer = Some(input.clone()); }
+                            }
+                            if interrupted_by_steer.is_some() && thinking.is_none() {
+                                recovery_note = format!("The user added more: \"{}\". Do what is left of it.", input.text);
+                                break;
+                            }
+                        }
                         if planned.tool == "done" && thinking.is_some() {
                             part_done = Some(planned.args["summary"].as_str().unwrap_or("Pronto.").to_string());
                             break;
@@ -3164,7 +3348,7 @@ impl AgentHarness {
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("Completed.")
                                 .to_string();
-                            final_success = !is_clarification_or_incomplete(&final_summary);
+                            final_success = !gave_up && !is_clarification_or_incomplete(&final_summary);
                             if final_success && !steer_rx.more.is_empty() && !is_placeholder_done(&final_summary) {
                                 transition = Some(Change::Finished);
                                 continue 'planning;
@@ -3461,6 +3645,7 @@ impl AgentHarness {
                                 let changed = exec.new_snapshot.as_ref().zip(last_snap.as_ref())
                                     .is_some_and(|(new, old)| new.diff_from(old).is_some());
                                 progress.observe(&planned, changed);
+                                proof.add(&planned.tool, &planned.args);
                                 draws_now |= planned.tool == "draw_strokes";
                                 batch_reports.push(format!("- {}: {}", exec.tool, exec.output));
                                 recent_actions.push(format!("{}: {}", exec.summary, exec.output.chars().take(120).collect::<String>()));
@@ -3553,18 +3738,6 @@ impl AgentHarness {
                         break;
                     }
                     if draws_now { drawn = Some(input.text.clone()); }
-                    if already_drawn && thinking.is_none() {
-                        final_success = true;
-                        verification_state = VerificationState::Executed;
-                        final_summary = if input.text.is_ascii() && input.text.to_ascii_lowercase().contains("draw") { "Drawn." } else { "Desenho feito." }.into();
-                        if !steer_rx.more.is_empty() {
-                            transition = Some(Change::Finished);
-                            continue;
-                        }
-                        self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::RunCompleted,
-                            "Done", &final_summary).with_duration(started.elapsed().as_millis() as u64));
-                        break;
-                    }
                     // As many as asked for are closed, so there is nothing left to decide.
                     if thinking.is_none() && !batch_failed && input.is_final && interrupted_by_steer.is_none()
                         && closing(&input.text).is_some_and(|c| c.only && c.what != Closed::Named && c.at_most.is_some_and(|n| closed >= n))
@@ -3586,6 +3759,28 @@ impl AgentHarness {
                             live.hold(i);
                             thinking = None;
                         } else if !batch_failed && recovery_note.is_empty() && (part_done.is_some() || live.waiting() && live.after(i, None).is_some() || input.is_final) {
+                            if part_done.is_none() && input.is_final && pinned_hwnd.is_none() && !continuous_mode {
+                                // The plan ended without a word. Whether it worked still counts.
+                                let said = live.text(i).to_string();
+                                let said = with_earlier(&prior_history, &said).map_or(said, |(whole, _)| whole);
+                                match self.prove(&mut proof, steer_rx, &cfg, &run_id, step, &said, "", &mut drawn, &input).await {
+                                    Proved::Yes(say) => part_done = Some(say).filter(|s| !s.is_empty()),
+                                    Proved::GaveUp(say) => { part_done = Some(say); gave_up = true; }
+                                    Proved::No(note) => {
+                                        recovery_note = note;
+                                ahead.cancel();
+                                        trouble = true;
+                                        last_snap = None;
+                                        continue;
+                                    }
+                                    Proved::Moved(change) => { transition = Some(change); continue; }
+                                    Proved::Stopped => continue,
+                                }
+                                for ev in std::mem::take(&mut proof.heard) {
+                                    self.apply_steer_event(&run_id, step, &ev, &mut input, &mut committed_prefix, &mut steer_notes);
+                                }
+                            }
+                            proof = Proof::default();
                             // The next part is waiting, so this one is not looked at again by itself.
                             let result = part_done.unwrap_or_else(|| "done, not checked yet".into());
                             if result != "done, not checked yet" {
@@ -3594,7 +3789,7 @@ impl AgentHarness {
                                 last_action_report = result.clone();
                             }
                             live.done(i, &result);
-                            if let Some(ask) = asked_for.take() {
+                            if let Some(ask) = asked_for.take().filter(|_| !gave_up) {
                                 self.recipes.learn(&ask, std::mem::take(&mut trail), &result);
                             }
                             thinking = None;
@@ -3835,6 +4030,27 @@ impl AgentHarness {
 }
 
 /// The page or window in front, without the name of the program.
+/// What became of a claim.
+enum Proved {
+    /// It is there, or nothing needs proof. With what to say.
+    Yes(String),
+    /// Back to the acting model, with what was seen.
+    No(String),
+    GaveUp(String),
+    Moved(Change),
+    Stopped,
+}
+
+/// "Ele não fechou" means nothing without the request before it: both together.
+fn with_earlier(history: &[SessionTurn], text: &str) -> Option<(String, String)> {
+    if !buadive_core::speech::denies(text) {
+        return None;
+    }
+    let turn = history.iter().rev().take(6).find(|t| !buadive_core::speech::denies(&t.goal))?;
+    let said = history.last().map_or("", |t| t.summary.as_str());
+    (turn.summary != STOPPED).then(|| (format!("{}. {text}", turn.goal.trim_end_matches(['.', '!', '?'])), said.to_string()))
+}
+
 /// How requests that ended early are remembered.
 const LEFT: &str = "Not finished. The user moved on to something else, so never take it up again unless asked.";
 const STOPPED: &str = "Stopped by the user. Never take it up again unless asked.";
@@ -4692,6 +4908,18 @@ mod tests {
         assert!(super::model_error("invalid model", "Test").contains("Settings"));
         assert_eq!(super::public_plan(r#"{"thought":"Choose shapes","steps":["#).as_deref(),Some("Choose shapes"));
         assert!(super::public_plan(r#"{"thought":"Choos"#).is_none());
+    }
+
+    #[test]
+    fn a_denial_is_read_together_with_its_request() {
+        let turn = |goal: &str, summary: &str| super::SessionTurn { goal: goal.into(), summary: summary.into() };
+        let history = [turn("Apaga tudo", "Apaguei tudo."), turn("Não ficou branco.", "O canvas ficou branco.")];
+        assert_eq!(super::with_earlier(&history, "Ainda está marrom."), Some(("Apaga tudo. Ainda está marrom.".into(), "O canvas ficou branco.".into())));
+        assert!(super::with_earlier(&history, "Feche o Paint").is_none() && super::with_earlier(&[], "Ele não fechou").is_none());
+        assert!(super::with_earlier(&[turn("Desenhe uma casa", super::STOPPED)], "Não ficou bom").is_none());
+        // "Ele não fechou" once kept "Don't Save" from being pressed.
+        let (whole, _) = super::with_earlier(&[turn("Feche o Paint.", "O Paint já foi fechado.")], "Ele não fechou.").unwrap();
+        assert!(buadive_core::speech::asks_for(&whole, buadive_core::speech::Risk::Close));
     }
 
     #[test]
