@@ -644,7 +644,7 @@ fn run_continuous_listening(
                     ui.write().partial_transcript = last_partial.clone();
 
                     // Instant voice abort command while an agent task is running (bypasses speaker & echo filters)
-                    if is_cancel_command(&last_partial) {
+                    if is_cancel_command(&last_partial) || stops_already(&last_partial) {
                         tracing::info!("Voice cancel keyword detected: {:?}", last_partial);
                         hub.request_cancel();
                     } else if !matches!(stt, TranscribeEngine::Vosk(_))
@@ -1064,6 +1064,13 @@ fn is_cancel_command(text: &str) -> bool {
         | "pare" | "pare agora" | "para tudo" | "pare tudo" | "parar tudo" | "cancela tudo" | "cancele tudo" | "cancele" | "cancela" | "cancelar" | "abortar")
 }
 
+/// "Pare de fechar" can't turn into anything else, so it stops before the sentence ends.
+/// "Não feche…" can: "não feche, minimize".
+fn stops_already(partial: &str) -> bool {
+    let first = partial.split_whitespace().next().unwrap_or_default().to_lowercase();
+    matches!(first.as_str(), "para" | "pare" | "parar") && buadive_core::speech::is_stop_doing(partial)
+}
+
 fn same_transcript(a: &str, b: &str) -> bool {
     let normalized = |s: &str| s.trim().trim_end_matches(['.', '?', '!', ',']).to_lowercase();
     normalized(a) == normalized(b)
@@ -1076,6 +1083,8 @@ fn confirmation_and_stray_speech_do_not_redirect_a_command() {
     assert!(is_cancel_command("Pare agora!"));
     assert!(is_cancel_command("Cancele."));
     assert!(!is_cancel_command("para"));
+    assert!(stops_already("pare de fechar") && stops_already("para de fechar as"));
+    assert!(!stops_already("para") && !stops_already("para de") && !stops_already("não feche") && !stops_already("para de tocar"));
     assert!(!is_cancel_command("escreva cancelar"));
     assert!(!is_filler_noise("Abra a calculadora"));
     assert!(is_filler_noise("I."));

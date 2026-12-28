@@ -49,6 +49,8 @@ pub(crate) fn models(kind: &ProviderKind) -> &'static [&'static str] {
         ProviderKind::OpenAiByok => &["gpt-5.4-mini"],
         ProviderKind::AnthropicByok => &["claude-haiku-5-5"],
         ProviderKind::GeminiByok => &["gemini-2.5-flash"],
+        // Cheapest ones that see pictures. The free ones do not.
+        ProviderKind::OpenCodeGo => &["muse-ember-1.1", "hy4-flash"],
         ProviderKind::Grok | ProviderKind::Pi => &[],
     }
 }

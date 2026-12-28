@@ -16,6 +16,8 @@ pub enum ProviderKind {
     OpenAiByok,
     AnthropicByok,
     GeminiByok,
+    /// The OpenCode Go subscription over HTTP, without the OpenCode CLI.
+    OpenCodeGo,
 }
 
 impl ProviderKind {
@@ -45,6 +47,7 @@ impl ProviderKind {
             ProviderKind::OpenAiByok,
             ProviderKind::AnthropicByok,
             ProviderKind::GeminiByok,
+            ProviderKind::OpenCodeGo,
         ]
     }
 
@@ -61,6 +64,7 @@ impl ProviderKind {
             ProviderKind::OpenAiByok => "openai-byok",
             ProviderKind::AnthropicByok => "anthropic-byok",
             ProviderKind::GeminiByok => "gemini-byok",
+            ProviderKind::OpenCodeGo => "opencode-go",
         }
     }
 
@@ -77,6 +81,7 @@ impl ProviderKind {
             ProviderKind::OpenAiByok => "OpenAI (BYOK)",
             ProviderKind::AnthropicByok => "Anthropic (BYOK)",
             ProviderKind::GeminiByok => "Gemini (BYOK)",
+            ProviderKind::OpenCodeGo => "OpenCode Go (API)",
         }
     }
 
@@ -93,6 +98,7 @@ impl ProviderKind {
             ProviderKind::OpenAiByok => "OpenAI",
             ProviderKind::AnthropicByok => "Anthropic",
             ProviderKind::GeminiByok => "Gemini",
+            ProviderKind::OpenCodeGo => "OpenCode Go",
         }
     }
 
@@ -109,6 +115,7 @@ impl ProviderKind {
             "openai" | "openai-byok" => Some(ProviderKind::OpenAiByok),
             "anthropic" | "anthropic-byok" => Some(ProviderKind::AnthropicByok),
             "gemini" | "gemini-byok" => Some(ProviderKind::GeminiByok),
+            "opencode-go" | "go" => Some(ProviderKind::OpenCodeGo),
             _ => None,
         }
     }
@@ -116,7 +123,7 @@ impl ProviderKind {
     pub fn is_byok(&self) -> bool {
         matches!(
             self,
-            ProviderKind::OpenAiByok | ProviderKind::AnthropicByok | ProviderKind::GeminiByok
+            ProviderKind::OpenAiByok | ProviderKind::AnthropicByok | ProviderKind::GeminiByok | ProviderKind::OpenCodeGo
         )
     }
 }
@@ -426,6 +433,24 @@ pub struct ByokConfig {
     pub gemini_api_key: String,
     #[serde(default)]
     pub gemini_base_url: String,
+    #[serde(default)]
+    pub opencode_go_api_key: String,
+}
+
+impl ByokConfig {
+    /// Whoever set up Go under OpenAI, before it had its own entry, keeps the key.
+    pub fn adopt_opencode_go_key(&mut self) {
+        if self.opencode_go_api_key.trim().is_empty() && is_opencode_url(&self.openai_base_url) {
+            self.opencode_go_api_key = self.openai_api_key.trim().to_string();
+        }
+    }
+}
+
+/// OpenCode's own gateway, which needs a session ID with every request.
+pub fn is_opencode_url(url: &str) -> bool {
+    let rest = url.trim().strip_prefix("https://").unwrap_or_default();
+    let host = rest.split(['/', ':', '?']).next().unwrap_or_default();
+    host.eq_ignore_ascii_case("opencode.ai")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -586,6 +611,7 @@ impl AppConfig {
                 // Retire the original 24-round default for existing installations.
                 if cfg.max_steps == 24 { cfg.max_steps = 0; }
                 cfg.voice.prefer_portuguese();
+                cfg.byok.adopt_opencode_go_key();
                 return cfg;
             }
         }
@@ -698,6 +724,25 @@ mod tests {
         let c: AppConfig = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
         assert!(c.api().openai_api_key.is_empty());
         assert_eq!(c.account_id(&ProviderKind::Codex), id);
+    }
+
+    #[test]
+    fn opencode_go_is_an_api_provider_and_takes_over_a_key_saved_under_openai() {
+        let go = ProviderKind::OpenCodeGo;
+        assert!(go.is_byok() && ProviderKind::all().contains(&go) && !ProviderKind::all_byos().contains(&go));
+        assert_eq!(ProviderKind::from_id(go.id()), Some(go));
+        assert!(is_opencode_url("https://opencode.ai/inference/go/openai/v1"));
+        for other in ["", "https://api.openai.com/v1", "https://opencode.ai.example.com/v1", "http://127.0.0.1:1/opencode.ai", "https://x.com/?u=https://opencode.ai"] {
+            assert!(!is_opencode_url(other), "{other}");
+        }
+        let mut api = ByokConfig { openai_api_key: " oc-key ".into(), openai_base_url: "https://opencode.ai/inference/go/openai/v1".into(), ..Default::default() };
+        api.adopt_opencode_go_key();
+        assert_eq!(api.opencode_go_api_key, "oc-key");
+        let mut api = ByokConfig { openai_api_key: "sk-openai".into(), ..Default::default() };
+        api.adopt_opencode_go_key();
+        assert!(api.opencode_go_api_key.is_empty(), "an OpenAI key must never go to another company");
+        // Settings saved by older versions still load.
+        assert!(serde_json::from_str::<ByokConfig>("{\"openai_api_key\":\"k\"}").unwrap().opencode_go_api_key.is_empty());
     }
 
     #[test]

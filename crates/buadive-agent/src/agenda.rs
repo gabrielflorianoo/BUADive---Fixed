@@ -12,6 +12,20 @@ pub(crate) struct Paused {
     pub verify: bool,
     pub passes: usize,
     pub round: usize,
+    /// Tabs already closed for it, which count when it goes on.
+    pub closed: usize,
+}
+
+impl Paused {
+    /// A request that has not begun.
+    pub fn waiting(input: SteerEvent) -> Self {
+        Self { input, prefix: String::new(), actions: Vec::new(), last_result: String::new(), window: None, verify: false, passes: 0, round: 0, closed: 0 }
+    }
+}
+
+/// Lines up more things to close, so that they are done next and in order.
+pub(crate) fn line_up(pending: &mut Vec<Paused>, more: &mut std::collections::VecDeque<SteerEvent>) {
+    pending.extend(more.drain(..).rev().map(Paused::waiting));
 }
 
 #[derive(Debug)]
@@ -87,7 +101,7 @@ pub(crate) fn route(active: &SteerEvent, ev: &SteerEvent) -> Option<Change> {
             | "cancel everything"
             | "cancel all tasks"
             | "scratch everything"
-    ) {
+    ) || buadive_core::speech::is_stop_all(text) {
         return Some(Change::Stop);
     }
     for verb in [
@@ -357,6 +371,22 @@ mod tests {
             route(&first, &SteerEvent::text_final("Open Calculator", 2)),
             Some(Change::Interrupt(_))
         ));
+    }
+
+    #[test]
+    fn stopping_in_portuguese_drops_everything() {
+        let first = voice(1, "feche o site");
+        for text in ["Para", "Pare de fechar as abas", "Não feche mais nenhuma aba", "Chega", "Para com isso"] {
+            assert!(matches!(route(&first, &voice(2, text)), Some(Change::Stop)), "{text}");
+        }
+        assert!(!matches!(route(&first, &voice(2, "Para o João, por favor")), Some(Change::Stop)));
+    }
+
+    #[test]
+    fn more_things_to_close_wait_in_order() {
+        let mut pending = Vec::new();
+        line_up(&mut pending, &mut [voice(2, "feche o site"), voice(3, "fecha isso")].into());
+        assert_eq!([pending.pop().unwrap().input.text, pending.pop().unwrap().input.text], ["feche o site", "fecha isso"]);
     }
 
     #[test]

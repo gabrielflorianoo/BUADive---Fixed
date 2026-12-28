@@ -131,6 +131,7 @@ pub struct CompanionState {
     anthropic_url_edit: TextEdit,
     gemini_key_edit: TextEdit,
     gemini_url_edit: TextEdit,
+    opencode_go_key_edit: TextEdit,
 
     recording_hotkey: bool,
     hotkey_error: Option<String>,
@@ -192,6 +193,7 @@ impl CompanionState {
             anthropic_url_edit: TextEdit::new(&cfg.api().anthropic_base_url),
             gemini_key_edit: TextEdit::new(&cfg.api().gemini_api_key),
             gemini_url_edit: TextEdit::new(&cfg.api().gemini_base_url),
+            opencode_go_key_edit: TextEdit::new(&cfg.api().opencode_go_api_key),
             recording_hotkey: false,
             hotkey_error: None,
             byok_testing: false,
@@ -321,6 +323,7 @@ impl CompanionState {
             anthropic_url_edit: TextEdit::new(""),
             gemini_key_edit: TextEdit::new(""),
             gemini_url_edit: TextEdit::new(""),
+            opencode_go_key_edit: TextEdit::new(""),
             recording_hotkey: false,
             hotkey_error: None,
             byok_testing: false,
@@ -829,6 +832,7 @@ impl CompanionState {
         api.anthropic_base_url = self.anthropic_url_edit.text.trim().to_string();
         api.gemini_api_key = self.gemini_key_edit.text.trim().to_string();
         api.gemini_base_url = self.gemini_url_edit.text.trim().to_string();
+        api.opencode_go_api_key = self.opencode_go_key_edit.text.trim().to_string();
 
         if let Some(ref deps) = self.deps {
             let account = self.cfg_snapshot.account_id(&self.cfg_snapshot.provider);
@@ -1906,7 +1910,7 @@ fn build_models_pane(s: &CompanionState, k: &Kit) -> El {
         .map(|p| p.models.clone())
         .filter(|m| !m.is_empty())
         .unwrap_or_else(|| fallback_models(&s.cfg_snapshot.provider));
-    let supported_efforts: Vec<ReasoningEffort> = if s.cfg_snapshot.provider.is_byok() {
+    let supported_efforts: Vec<ReasoningEffort> = if s.cfg_snapshot.provider.is_byok() && s.cfg_snapshot.provider != ProviderKind::OpenCodeGo {
         Vec::new()
     } else {
         provider_models
@@ -1918,6 +1922,9 @@ fn build_models_pane(s: &CompanionState, k: &Kit) -> El {
                     .filter_map(|e| ReasoningEffort::from_str_loose(e))
                     .collect::<Vec<_>>()
             })
+            .or_else(|| (s.cfg_snapshot.provider == ProviderKind::OpenCodeGo).then(|| {
+                buadive_providers::opencode_go::efforts(&s.cfg_snapshot.model).iter().filter_map(|e| ReasoningEffort::from_str_loose(e)).collect()
+            }))
             .unwrap_or_else(|| {
                 active_provider
                     .map(|p| {
@@ -2994,6 +3001,25 @@ fn short_model(m: &str) -> String {
 /// Inline BYOK API Key + Base URL override + live "Test API" card rendered right inside
 /// the OpenAI / Anthropic / Gemini provider area in Settings → Model.
 fn build_byok_config_section(s: &CompanionState, k: &Kit) -> El {
+    if s.cfg_snapshot.provider == ProviderKind::OpenCodeGo {
+        let key = TextInput::new(&s.opencode_go_key_edit)
+            .secure()
+            .width(None)
+            .placeholder("Paste the key from opencode.ai/console")
+            .on_edit(|s: &mut CompanionState| &mut s.opencode_go_key_edit)
+            .on_blur(|s: &mut CompanionState, _| s.commit_config(true))
+            .build(k)
+            .label("OpenCode Go API Key");
+        let note = if buadive_providers::opencode_go::sees_pictures(&s.cfg_snapshot.model) {
+            "Uses your Go subscription directly. The OpenCode CLI is not needed."
+        } else {
+            "This model reads text only, so it can't see pictures of the screen. The free contributor models may also train on what is sent."
+        };
+        return byok_card()
+            .child(col().w_full().gap(4.0).child(field_label("OpenCode Go API Key")).child(key))
+            .child(text(note).font(inter_style(11.5, 400.0).lh(16.0)).color(text_muted()).wrap())
+            .child(byok_test_row(s, k));
+    }
     let (key_label, key_placeholder, url_placeholder, key_edit, url_edit, kind) =
         match s.cfg_snapshot.provider {
             ProviderKind::OpenAiByok => (
@@ -3073,27 +3099,7 @@ fn build_byok_config_section(s: &CompanionState, k: &Kit) -> El {
             .label("Base URL override"),
     };
 
-    let status_el = if let Some((ok, ref msg)) = s.byok_test_status {
-        text(msg.clone())
-            .font(inter_style(11.5, 500.0).lh(15.0))
-            .color(if ok { Color::srgb(0x4ADE80) } else { Color::srgb(0xF87171) })
-            .truncate()
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0)
-    } else {
-        field_label("Keys and URL overrides save automatically on blur or Save.")
-    };
-
-    col()
-        .w_full()
-        .mt(4.0)
-        .px(12.0)
-        .py(12.0)
-        .gap(10.0)
-        .radius(8.0)
-        .fill(bg_code())
-        .border(1.0, border_subtle())
+    byok_card()
         .child(
             row()
                 .w_full()
@@ -3117,22 +3123,47 @@ fn build_byok_config_section(s: &CompanionState, k: &Kit) -> El {
                         .child(url_input),
                 ),
         )
+        .child(byok_test_row(s, k))
+}
+
+fn byok_card() -> El {
+    col()
+        .w_full()
+        .mt(4.0)
+        .px(12.0)
+        .py(12.0)
+        .gap(10.0)
+        .radius(8.0)
+        .fill(bg_code())
+        .border(1.0, border_subtle())
+}
+
+fn byok_test_row(s: &CompanionState, k: &Kit) -> El {
+    let status_el = if let Some((ok, ref msg)) = s.byok_test_status {
+        text(msg.clone())
+            .font(inter_style(11.5, 500.0).lh(15.0))
+            .color(if ok { Color::srgb(0x4ADE80) } else { Color::srgb(0xF87171) })
+            .wrap()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+    } else {
+        field_label("Settings save automatically on blur or Save.")
+    };
+    row()
+        .w_full()
+        .gap(10.0)
+        .items_center()
         .child(
-            row()
-                .w_full()
-                .gap(10.0)
-                .items_center()
-                .child(
-                    Button::new(if s.byok_testing { "Testing…" } else { "Test API" })
-                        .disabled(s.byok_testing)
-                        .variant(ButtonVariant::Contrast)
-                        .control_size(ControlSize::Small)
-                        .on_press(|s: &mut CompanionState| s.test_current_byok())
-                        .build(k)
-                        .key("btn-test-byok"),
-                )
-                .child(status_el),
+            Button::new(if s.byok_testing { "Testing…" } else { "Test API" })
+                .disabled(s.byok_testing)
+                .variant(ButtonVariant::Contrast)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut CompanionState| s.test_current_byok())
+                .build(k)
+                .key("btn-test-byok"),
         )
+        .child(status_el)
 }
 
 /// Captures a live key chord when interactive shortcut recording is active.
@@ -3403,6 +3434,18 @@ pub fn render_headless_snap(out_path: &str, tab: ActiveTab, screen: &str) -> any
             state.cfg_snapshot.provider = ProviderKind::OpenAiByok;
             state.cfg_snapshot.model = "gpt-5.4-mini".into();
             state.model_edit = TextEdit::new("gpt-5.4-mini");
+        }
+        "opencode-go" | "opencode-go-text" => {
+            state.tab = ActiveTab::Models;
+            state.settings_page = 0;
+            let model = if screen == "opencode-go" { "muse-ember-1.1" } else { "beam-contributor" };
+            state.cfg_snapshot.provider = ProviderKind::OpenCodeGo;
+            state.cfg_snapshot.model = model.into();
+            state.model_edit = TextEdit::new(model);
+            state.opencode_go_key_edit = TextEdit::new("preview-only");
+            if screen == "opencode-go-text" {
+                state.byok_test_status = Some((false, "HTTP status client error (400 Bad Request): Request is missing x-opencode-session and cannot be routed efficiently.".into()));
+            }
         }
         "voice" => { state.tab = ActiveTab::Models; state.settings_page = 1; }
         _ => {}

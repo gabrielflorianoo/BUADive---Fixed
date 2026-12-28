@@ -237,6 +237,14 @@ pub fn diagnose_provider_error(
         };
     }
 
+    // The server said why. "Choose another model" would send the user the wrong way.
+    if let Some(reason) = raw.split_once(" error (").and_then(|(_, r)| r.split_once("): ")).map(|(_, r)| r.trim()).filter(|r| !r.is_empty()) {
+        return (
+            FailureDiagnosis::InvalidModel,
+            format!("{model_label} refused the request: {}", reason.chars().take(220).collect::<String>()),
+        );
+    }
+
     (
         FailureDiagnosis::InvalidModel,
         format!("{model_label} unavailable. Choose a working model in Settings."),
@@ -428,6 +436,14 @@ mod tests {
 
         let healthy = mon.apply_probe_outcome(&[24, 31], 2);
         assert!(healthy.is_healthy());
+        // The user must see why a server refused, not advice to pick another model.
+        let refusal = "HTTP status client error (400 Bad Request): Request is missing x-opencode-session";
+        let (_, shown) = diagnose_provider_error(refusal, "OpenCode Go · mimo", "OpenCode Go", &healthy);
+        assert_eq!(shown, "OpenCode Go · mimo refused the request: Request is missing x-opencode-session");
+        let (diagnosis, _) = diagnose_provider_error("HTTP status client error (401 Unauthorized): Invalid API key", "m", "p", &healthy);
+        assert_eq!(diagnosis, FailureDiagnosis::AuthRequired);
+        let (_, shown) = diagnose_provider_error("HTTP status client error (403 Forbidden): OpenCode Go subscription required.", "m", "p", &healthy);
+        assert!(shown.contains("subscription required"));
         assert_eq!(healthy.rtt_ms(), Some(24));
         assert!(healthy.notch_badge().is_none());
 

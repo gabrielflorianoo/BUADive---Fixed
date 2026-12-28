@@ -4,6 +4,7 @@ use crate::local::{follow_up, LocalLaunch};
 use buadive_core::{portuguese, speech, SteerEvent, SteerSignal};
 use buadive_cursor::AppCatalog;
 use serde_json::Value;
+use std::collections::VecDeque;
 use tokio::sync::broadcast::{error::RecvError, error::TryRecvError, Receiver};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,11 +174,16 @@ pub(crate) struct Ears<'a> {
     utterance: Option<u64>,
     /// Other sentences that ask for nothing. They don't interrupt the work.
     pub told: Vec<String>,
+    /// The agent is closing something and does nothing else for this sentence.
+    closing: bool,
+    /// More things to close, each its own request. They wait for their turn instead of pausing
+    /// the one before, which would come back later and close whatever is in front by then.
+    pub more: VecDeque<SteerEvent>,
 }
 
 impl<'a> Ears<'a> {
     pub(crate) fn new(rx: &'a mut Receiver<SteerEvent>, utterance: Option<u64>) -> Self {
-        Self { rx, parts: Vec::new(), utterance, told: Vec::new() }
+        Self { rx, parts: Vec::new(), utterance, told: Vec::new(), closing: false, more: VecDeque::new() }
     }
 
     fn keep(&mut self, mut ev: SteerEvent) -> SteerEvent {
@@ -185,6 +191,11 @@ impl<'a> Ears<'a> {
             self.parts.push(ev.clone());
         } else if ev.is_user_intent() && ev.is_final && ev.utterance.is_some() && ev.utterance != self.utterance && speech::is_story(&ev.text) {
             self.told.push(ev.text.clone());
+            ev.source = buadive_core::SteerSource::SystemRecovery;
+        } else if self.closing && ev.is_user_intent() && ev.is_final && (ev.utterance.is_none() || ev.utterance != self.utterance)
+            && speech::closing(&ev.text).is_some_and(|c| c.only)
+        {
+            self.more.push_back(ev.clone());
             ev.source = buadive_core::SteerSource::SystemRecovery;
         }
         ev
@@ -202,6 +213,12 @@ impl<'a> Ears<'a> {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.rx.is_empty()
+    }
+
+    /// Tells which sentence is being worked on.
+    pub(crate) fn work_on(&mut self, input: &SteerEvent) {
+        self.utterance = input.utterance;
+        self.closing = speech::closing(&input.text).is_some_and(|c| c.only);
     }
 
     /// Hands the parts of this utterance over to `live`.

@@ -69,7 +69,7 @@ pub fn command_for_provider(kind: &ProviderKind) -> &'static str {
         ProviderKind::Pi => "pi",
         ProviderKind::OpenAiByok => "http",
         ProviderKind::AnthropicByok => "http",
-        ProviderKind::GeminiByok => "http",
+        ProviderKind::GeminiByok | ProviderKind::OpenCodeGo => "http",
     }
 }
 
@@ -86,6 +86,7 @@ pub fn login_command_for_provider(kind: &ProviderKind) -> &'static str {
         ProviderKind::OpenAiByok => "Set OpenAI API key in Settings",
         ProviderKind::AnthropicByok => "Set Anthropic API key in Settings",
         ProviderKind::GeminiByok => "Set Gemini API key in Settings",
+        ProviderKind::OpenCodeGo => "Set OpenCode Go API key in Settings",
     }
 }
 
@@ -99,7 +100,7 @@ pub fn protocol_for_provider(kind: &ProviderKind) -> &'static str {
         ProviderKind::Claude => "claude stream-json",
         ProviderKind::Grok => "grok-session",
         ProviderKind::Pi => "pi-cli",
-        ProviderKind::OpenAiByok | ProviderKind::AnthropicByok | ProviderKind::GeminiByok => {
+        ProviderKind::OpenAiByok | ProviderKind::AnthropicByok | ProviderKind::GeminiByok | ProviderKind::OpenCodeGo => {
             "byok-http-sse"
         }
     }
@@ -184,6 +185,18 @@ pub fn fallback_models(kind: &ProviderKind) -> Vec<ModelInfo> {
             ModelInfo { id: "gemini-2.5-flash".into(), name: "Gemini 2.5 Flash".into(), description: "".into(), supported_efforts: effort_none() },
             ModelInfo { id: "gemini-2.5-pro".into(), name: "Gemini 2.5 Pro".into(), description: "".into(), supported_efforts: effort_none() },
         ],
+        // The user's choice, in this order. Any other model of the subscription can be typed in.
+        ProviderKind::OpenCodeGo => [
+            ("mimo-v2.6-flash", "MiMo V2.6 Flash"),
+            ("muse-ember-1.1", "Muse Ember 1.1"),
+            ("deepseek-v4.1-flash", "DeepSeek V4.1 Flash"),
+            ("hy4-flash", "Hy4.1 Flash"),
+            ("beam-contributor", "Beam Contributor (no images)"),
+            ("iceman-contributor-free", "Iceman Contributor Free (no images)"),
+        ]
+        .into_iter()
+        .map(|(id, name)| ModelInfo { id: id.into(), name: name.into(), description: "".into(), supported_efforts: crate::opencode_go::efforts(id) })
+        .collect(),
     }
 }
 
@@ -308,7 +321,7 @@ async fn discover_account(kind: ProviderKind, live_discover: bool, id: Option<uu
         ProviderKind::Claude => (true, vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()]),
         ProviderKind::Grok => (true, vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()]),
         ProviderKind::OpenCode | ProviderKind::Pi => (true, vec!["low".into(), "medium".into(), "high".into()]),
-        ProviderKind::OpenAiByok | ProviderKind::GeminiByok => (true, vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()]),
+        ProviderKind::OpenAiByok | ProviderKind::GeminiByok | ProviderKind::OpenCodeGo => (true, vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()]),
         _ => (false, vec![]),
     };
     let supports_vision = !matches!(kind, ProviderKind::Grok | ProviderKind::Kiro | ProviderKind::Pi);

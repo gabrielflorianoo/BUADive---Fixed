@@ -182,6 +182,24 @@ impl ToolExecutor {
         Some(done)
     }
 
+    /// Brings the browser forward before a page is closed with a key. A request typed into BUA
+    /// Dive's own window would otherwise send the key there. "Aba" may mean a tab of any other
+    /// program in front, but a site is always in the browser.
+    pub(crate) async fn face_page(&self, request: &str) -> bool {
+        let Ok(wins) = self.uia.list_windows().await else { return true };
+        let request = request.to_lowercase();
+        let any_tab = ["aba", "guia", "tab"].iter().any(|t| request.contains(t));
+        match wins.iter().find(|w| w.is_foreground) {
+            Some(w) if buadive_uia::is_browser_process(&w.process_name) || any_tab && !buadive_uia::is_self_window(w) => true,
+            _ => {
+                let Some(browser) = wins.iter().find(|w| buadive_uia::is_browser_process(&w.process_name)) else { return false };
+                let _ = manage_window_hwnd(browser.hwnd, WindowAction::Focus);
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                buadive_cursor::front_app_window() == Some(browser.hwnd)
+            }
+        }
+    }
+
     fn made(&self) -> std::sync::MutexGuard<'_, crate::made::Ledger> {
         self.made.lock().unwrap_or_else(|e| e.into_inner())
     }

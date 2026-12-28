@@ -6,6 +6,7 @@ pub mod codex_app;
 pub mod decision;
 pub mod discovery;
 pub mod engine;
+pub mod opencode_go;
 pub mod readiness;
 pub mod stream_parser;
 pub mod types;

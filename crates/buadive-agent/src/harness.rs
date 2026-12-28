@@ -17,6 +17,7 @@ use buadive_core::{
     SteerEvent, SteerSignal, SteerSource, SteeringHub, TraceEvent, TraceEventKind, TraceStore,
     VerificationState,
 };
+use buadive_core::speech::{closing, Closed, Closing};
 use buadive_cursor::{emergency_release_all_inputs, DiveLensStore};
 use buadive_providers::{
     extract_decision, AgentDecision, ChatImage, PlannedStep, ProviderEngine, StreamParseEvent,
@@ -664,7 +665,11 @@ impl AgentHarness {
         );
         let mut bot_game: Option<crate::bot::Game> = None;
         let mut progress = Progress::default();
+        // Tabs closed for the request being worked on.
+        let mut closed = 0usize;
+        let mut asked_to_close = false;
         'planning: loop {
+            steer_rx.work_on(&input);
             if cfg.model.trim().is_empty() {
                 final_summary = "No model selected. Choose a model in Settings.".into();
                 self.traces.push_event(&run_id, TraceEvent::new(offset,TraceEventKind::Error,"Model required",&final_summary));
@@ -725,9 +730,16 @@ impl AgentHarness {
                         };
                         restore = Some(old);
                     }
+                    // Coming back to it later would close whatever is in front by then.
+                    Change::Interrupt(next) if closing(&input.text).is_some_and(|c| c.only) => {
+                        log("Left behind, closing never comes back later", &input.text);
+                        steer_rx.more.clear();
+                        input = next;
+                    }
                     Change::Interrupt(next) => {
                         log("Paused task", &input.text);
                         pending.push(Paused {
+                            closed,
                             input: input.clone(),
                             prefix: std::mem::take(&mut committed_prefix),
                             actions: std::mem::take(&mut recent_actions),
@@ -762,6 +774,8 @@ impl AgentHarness {
                 precompact_launched = false;
                 final_success = false;
                 final_summary.clear();
+                closed = restore.as_ref().map_or(0, |old| old.closed);
+                asked_to_close = false;
                 if let Some(old) = restore {
                     input = old.input;
                     committed_prefix = old.prefix;
@@ -1447,6 +1461,14 @@ impl AgentHarness {
                     if matches!(tool, "open_app" | "open_url" | "switch_tab" | "open_path") {
                         opening = Some(Opened::now(tool));
                     }
+                    let closes = crate::guard::tabs_closed(tool, &args, true);
+                    if closes > 0 && !self.executor.face_page(&input.text).await {
+                        final_summary = "I found no open browser page to close.".into();
+                        self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::Error, "Nothing to close", &final_summary));
+                        break;
+                    }
+                    let closing_now = (closes > 0).then(front_title);
+                    closed += closes;
                     // While this opens, the second AI plans what comes after it.
                     if input.is_final && has_trailing {
                         let rest = left_for_the_model(&input.text, Some(&self.executor.apps));
@@ -1510,7 +1532,10 @@ impl AgentHarness {
                         break;
                     };
                     match local_res {
-                        Ok(action) => {
+                        Ok(mut action) => {
+                            if let Some(title) = &closing_now {
+                                action.output = format!("{} {}", closed_note(&input.text, title), action.output);
+                            }
                             exec_total_ms += action.duration_ms;
                             if !first_effect_recorded {
                                 first_effect_recorded = true;
@@ -1567,7 +1592,11 @@ impl AgentHarness {
                             }
                             final_success = true;
                             verification_state = VerificationState::Verified;
-                            final_summary = std::mem::take(&mut last_action_report);
+                            final_summary = match &closing_now {
+                                Some(title) => closed_note(&input.text, title),
+                                None => std::mem::take(&mut last_action_report),
+                            };
+                            agenda::line_up(&mut pending, &mut steer_rx.more);
                             if !pending.is_empty() {
                                 transition = Some(Change::Finished);
                                 continue;
@@ -1889,6 +1918,9 @@ impl AgentHarness {
             }
             if crate::local::location_query(&input.text).is_some() {
                 turn_prompt.push_str("[LOCATE] Point out the requested file, control or text with annotate_screen. Use a visible UIA id, or inspect a screenshot and box the exact region if needed. Do not open or activate the target unless asked. If ambiguous, ask which one. Never claim to have highlighted an unseen target.\n");
+            }
+            if let Some(Closing { at_most: Some(n), .. }) = closing(&input.text) {
+                turn_prompt.push_str(&format!("[CLOSING]: the user asked to close {n} and {closed} is done. The page that comes to the front afterwards is not part of the request. Leave it open.\n"));
             }
             if needs_session {
                 turn_prompt.push_str(&format!("[YOUR NAMES]: BUA Dive, and the user also calls you {}.\n", buadive_core::speech::NICKNAME));
@@ -2677,8 +2709,17 @@ impl AgentHarness {
                             continue;
                         }
                     }
+                    // "Fechei a aba" without having closed anything.
+                    if recent_actions.is_empty() && last_action_report.is_empty() && !is_clarification_or_incomplete(&summary)
+                        && !std::mem::replace(&mut asked_to_close, true)
+                        && closing(&input.text).is_some_and(|c| c.only && c.what != Closed::Named)
+                    {
+                        recovery_note = format!("Nothing was closed for \"{}\" yet. Close it now, once. If it is not clear what to close, reply with done and one short question.", input.text);
+                        continue;
+                    }
                     final_success = !is_clarification_or_incomplete(&summary);
                     final_summary = summary;
+                    if final_success { agenda::line_up(&mut pending, &mut steer_rx.more); }
                     if final_success && !pending.is_empty() {
                         transition = Some(Change::Finished);
                         continue;
@@ -2749,6 +2790,7 @@ impl AgentHarness {
                     let mut part_done: Option<String> = None;
                     let mut part_held = false;
                     let mut batch_failed = false;
+                    let mut closed_title = String::new();
                     // The computer needs a while for these steps. Meanwhile the second AI plans what follows.
                     if let Some(i) = thinking {
                         steer_rx.tell(&mut live, input.utterance);
@@ -2892,6 +2934,23 @@ impl AgentHarness {
                                 self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision,
                                     format!("Not done without asking: {}", planned.tool), &reason).with_tool(&planned.tool, planned.args.clone()));
                                 recovery_note = reason;
+                                break;
+                            }
+                        }
+                        let asks_to_close = closing(&said);
+                        // Two buttons are called "Close": the tab's and the browser's. The key has no such doubt.
+                        if planned.tool == "click" && crate::guard::clicks_close(&planned.args) && asks_to_close.is_some_and(|c| c.what == Closed::Page)
+                            && last_snap.as_ref().is_some_and(|s| buadive_uia::is_browser_process(&s.window.process_name))
+                        {
+                            (planned.tool, planned.args) = ("hotkey".into(), serde_json::json!({"keys": "ctrl+w"}));
+                        }
+                        let closes = crate::guard::tabs_closed(&planned.tool, &planned.args, asks_to_close.is_some());
+                        if let Some(limit) = asks_to_close.and_then(|c| c.at_most).filter(|_| closes > 0) {
+                            // What comes to the front after a tab closes is not what the user meant.
+                            if closed >= limit {
+                                self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision,
+                                    "Not closed, the request is already done", &said).with_tool(&planned.tool, planned.args.clone()));
+                                batch_reports.push(format!("- {} not run: {closed} of {limit} asked for already closed. The tab in front now must stay.", planned.tool));
                                 break;
                             }
                         }
@@ -3223,6 +3282,9 @@ impl AgentHarness {
                                 }
                             }
                         }
+                        // Counted before it runs: an interruption drops the result, not the closed tab.
+                        closed += closes;
+                        if closes > 0 { closed_title = front_title(); }
                         let observe_after = step_needs_observe[idx];
                         let is_watch_tool = matches!(planned.tool.as_str(), "wait" | "watch_dom");
                         let exec_res = {
@@ -3286,7 +3348,10 @@ impl AgentHarness {
                             break;
                         };
                         match exec_res {
-                            Ok(exec) => {
+                            Ok(mut exec) => {
+                                if closes > 0 {
+                                    exec.output = format!("{} {}", closed_note(&input.text, &closed_title), exec.output);
+                                }
                                 exec_total_ms += exec.duration_ms;
                                 if !first_dispatch_recorded {
                                     first_dispatch_recorded = true;
@@ -3524,6 +3589,22 @@ impl AgentHarness {
                         last_action_report = batch_reports.join("\n");
                     }
                     if aborted {
+                        break;
+                    }
+                    // As many as asked for are closed, so there is nothing left to decide.
+                    if thinking.is_none() && !batch_failed && input.is_final && interrupted_by_steer.is_none()
+                        && closing(&input.text).is_some_and(|c| c.only && c.what != Closed::Named && c.at_most.is_some_and(|n| closed >= n))
+                    {
+                        final_success = true;
+                        verification_state = VerificationState::Verified;
+                        final_summary = if closed_title.is_empty() { last_action_report.clone() } else { closed_note(&input.text, &closed_title) };
+                        agenda::line_up(&mut pending, &mut steer_rx.more);
+                        if !pending.is_empty() {
+                            transition = Some(Change::Finished);
+                            continue;
+                        }
+                        self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::RunCompleted,
+                            "Done", &final_summary).with_duration(started.elapsed().as_millis() as u64));
                         break;
                     }
                     if let Some(i) = thinking {
@@ -3782,6 +3863,22 @@ impl AgentHarness {
                 notes.push(format!("[SYSTEM]: {}", ev.text));
             }
         }
+    }
+}
+
+/// The page or window in front, without the name of the program.
+fn front_title() -> String {
+    let title = buadive_cursor::front_app_window().map(buadive_cursor::window_title).unwrap_or_default();
+    title.rsplit_once(" - ").map_or(title.as_str(), |(page, _)| page).to_string()
+}
+
+fn closed_note(request: &str, title: &str) -> String {
+    let title: String = title.chars().take(80).collect();
+    match (request.to_lowercase().contains("clos"), title.is_empty()) {
+        (true, true) => "Closed it.".into(),
+        (true, false) => format!("Closed \"{title}\"."),
+        (false, true) => "Fechei.".into(),
+        (false, false) => format!("Fechei \"{title}\"."),
     }
 }
 

@@ -46,6 +46,8 @@ Open **Settings → Providers → + Add provider**. Choose Codex, Claude or Anti
 
 For an API connection, choose **OpenAI compatible**, **Anthropic** or **Gemini**. Set the model ID, endpoint and key in **Model**, then choose **Test API**. API keys are saved in the local configuration file. Keep that file private.
 
+**OpenCode Go** uses a Go subscription without the OpenCode CLI, which does not run on processors without SSE4.2. Choose **OpenCode Go** in **Model**, paste the key from the [OpenCode console](https://opencode.ai/console) and choose **Test API**, which sends a real message with the selected model. Six models are listed, and any other model ID of the subscription can be typed in. Beam Contributor and Iceman Contributor Free read text only and may train on what is sent.
+
 **Sign out** asks for confirmation. Signing out of **Default** affects other apps using that same CLI login. **Remove** forgets a named connection in BUA Dive and leaves its local CLI files in place. Sign out first if you want to disconnect the login.
 
 ## Check your connection
@@ -76,7 +78,8 @@ Any part of a request starts once it is complete, not only the ones that open or
 - **Safety lock.** Closing, deleting, sending, buying and similar steps wait for the whole request. Words that leave no doubt, such as "feche o bloco de notas e não salve", release the lock at once. When what was heard matches no open window, nothing is closed and the agent asks.
 - **Thinking ahead.** While the acting model waits for the computer, a second and cheaper one from the same subscription prepares the next part. Turn it off in **Settings → Controls → Think ahead** to save quota.
 - **Recipes.** Steps that worked are kept in `recipes.json` in the memory folder. The same request on the same kind of window then runs without a model, and similar requests get the old steps as a hint. A recipe that fails is forgotten. Destructive steps are never replayed.
-- **"Parar tudo"** stops the run and everything waiting. **"Feche o BUA Dive"** closes the program. The voice model knows the names "BUA Dive" and "Jarvis".
+- **One request closes one tab.** "Feche esse site" closes the page in front without a model and is then over. Saying it twice closes two. It is never picked up again after another request, and only "feche todas as abas" keeps going.
+- **"Parar tudo"**, "para", "chega", "pare de fechar" or "não feche mais" stops the run and everything waiting. **"Feche o BUA Dive"** closes the program. The voice model knows the names "BUA Dive" and "Jarvis".
 
 ### Text on the screen
 

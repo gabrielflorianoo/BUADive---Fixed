@@ -199,9 +199,103 @@ pub fn is_stop_all(text: &str) -> bool {
     // "Para" alone also begins "para o João", so it needs what follows.
     rest.is_some_and(|r| {
         matches!(r.trim(), "tudo" | "com tudo" | "tudo isso" | "tudo que esta fazendo" | "tudo o que esta fazendo" | "o que esta fazendo" | "o que voce esta fazendo"
-            | "tudo que voce esta fazendo" | "tudo o que voce esta fazendo" | "agora" | "de fazer isso" | "imediatamente" | "todas as tarefas" | "a tarefa")
-            || r.is_empty() && !plain.starts_with("para") || plain == "pare" || plain == "parar"
-    }) || matches!(plain, "stop everything" | "stop all")
+            | "tudo que voce esta fazendo" | "tudo o que voce esta fazendo" | "agora" | "de fazer isso" | "imediatamente" | "todas as tarefas" | "a tarefa"
+            | "com isso" | "por ai" | "por aqui" | "disso" | "de uma vez")
+            // This is only asked once the sentence is over, when "para" alone can't be "para o João".
+            || r.is_empty()
+    }) || matches!(plain, "stop everything" | "stop all" | "ja chega" | "basta" | "ja basta") || is_stop_doing(text)
+}
+
+/// "Pare de fechar as abas", "não feche mais nada": the user wants what is going on to end. Only
+/// verbs for what the agent itself does count, so "para de tocar a música" still goes to the player.
+pub fn is_stop_doing(text: &str) -> bool {
+    const DOING: &[&str] = &[
+        "fechar", "abrir", "reabrir", "fazer", "mexer", "clicar", "escrever", "digitar", "rolar", "descer", "subir", "pesquisar", "procurar",
+        "desenhar", "pintar", "apagar", "excluir", "mandar", "enviar", "responder", "trocar", "mudar", "continuar", "insistir",
+    ];
+    const CLOSING: &[&str] = &["feche", "fecha", "fechar", "fechando", "fechasse"];
+    // The words as said: the plain ones turn "fechar" into "fecha".
+    let words = request(text);
+    let said: Vec<String> = words.spoken.iter().map(|w| fold(w)).collect();
+    let word = |i: usize| said.get(i).map(String::as_str).unwrap_or_default();
+    let start = said.iter().take_while(|w| matches!(w.as_str(), "jarvis" | "bua" | "dive" | "ja" | "mas" | "por" | "favor")).count();
+    if matches!(word(start), "para" | "pare" | "parar") && word(start + 1) == "de" {
+        return DOING.contains(&word(start + 2)) || word(start + 2) == "ficar" && word(start + 3) == "fechando";
+    }
+    // "Não feche mais", "não é pra fechar as outras". Another order in it is a request of its own.
+    word(start) == "nao" && said.iter().skip(start + 1).take(5).any(|w| CLOSING.contains(&w.as_str()))
+        && parts(text).iter().skip(1).all(|p| !p.asks)
+}
+
+/// How much a request asks to close.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Closing {
+    /// `None` for "todas as abas" and other groups without a number.
+    pub at_most: Option<usize>,
+    /// Nothing else is asked for.
+    pub only: bool,
+    pub what: Closed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Closed {
+    /// "Essa aba", "o site": the page in front, never the whole browser.
+    Page,
+    /// "Isso", "mais uma": whatever is in front.
+    This,
+    /// Something with a name of its own.
+    Named,
+}
+
+const PAGE: &[&str] = &["aba", "guia", "site", "pagina", "tab", "page"];
+
+/// What is closed, without the words that only point at it. Empty when nothing is named.
+fn closed_things(part: &Words) -> Vec<&str> {
+    const POINTING: &[&str] = &[
+        "o", "a", "um", "uma", "esse", "essa", "este", "esta", "isso", "isto", "outro", "outra", "mais", "tambem", "atual", "aberto", "aberta", "so",
+        "agora", "aqui", "ai", "pode", "pra", "para", "mim", "por", "favor", "do", "no", "navegador", "ja", "the", "this", "that", "it", "current", "please", "too",
+    ];
+    // "Feche mais, aí pode deixar esse aberto": what stays open is not closed.
+    part.plain.iter().skip(1).map(String::as_str).take_while(|w| !w.starts_with("deix")).filter(|w| !POINTING.contains(w)).collect()
+}
+
+/// "Feche esse site", "fecha a página": one page and nothing else, so no model is needed.
+pub(crate) fn closes_this_page(words: &Words) -> bool {
+    let things = closed_things(words);
+    words.plain.first().is_some_and(|w| w == "fecha" || w == "feche") && things.len() == 1 && PAGE.contains(&things[0])
+        && !words.plain.iter().any(|w| matches!(w.as_str(), "outro" | "outra" | "mais" | "nao"))
+}
+
+pub fn closing(text: &str) -> Option<Closing> {
+    const GROUPS: &[&str] = &["abas", "guias", "sites", "paginas", "janelas", "todas", "todos", "tudo", "outras", "outros", "resto", "tabs", "all", "everything", "pages", "windows"];
+    let all = parts(text);
+    let (closes, others): (Vec<&Part>, Vec<&Part>) = all.iter().partition(|p| asks_for(&p.text, Risk::Close));
+    let mut at_most = Some(0);
+    let mut what = None;
+    for part in &closes {
+        let words = Words::new(&part.text).trimmed();
+        let number = words.plain.iter().find_map(|w| match w.as_str() {
+            "duas" | "dois" | "two" => Some(2),
+            "tres" | "three" => Some(3),
+            "quatro" => Some(4),
+            "cinco" => Some(5),
+            w => w.parse::<usize>().ok().filter(|n| (1..=50).contains(n)),
+        });
+        let group = words.plain.iter().any(|w| GROUPS.contains(&w.as_str()));
+        // "O WhatsApp e o Twitter" are two, "e não salve" is not.
+        let joined = words.plain.windows(2).filter(|w| (w[0] == "e" || w[0] == "and") && !matches!(w[1].as_str(), "nao" | "sem" | "pode" | "salva")).count();
+        at_most = match (at_most, number, group) {
+            (Some(n), Some(more), _) => Some(n + more),
+            (Some(n), None, false) => Some(n + 1 + joined),
+            _ => None,
+        };
+        let things = closed_things(&words);
+        let this = if things.iter().all(|t| PAGE.contains(t)) && !things.is_empty() { Closed::Page } else if things.is_empty() { Closed::This } else { Closed::Named };
+        what = Some(if what.is_none_or(|w| w == this) { this } else { Closed::Named });
+    }
+    // "Pode deixar esse aberto" asks for nothing to be done.
+    let only = others.iter().all(|p| !p.asks || { let w = Words::new(&p.text).trimmed(); w.plain.iter().any(|w| w == "deixa" || w == "deixe") && w.plain.iter().any(|w| w.starts_with("abert")) });
+    what.map(|what| Closing { at_most, only, what })
 }
 
 /// "Feche o BUA Dive", "Jarvis, pode se fechar": the user wants this program to end.
@@ -226,6 +320,10 @@ pub enum Risk {
 
 /// True when the request itself says so, with its verb. A story that mentions it does not count.
 pub fn asks_for(text: &str, risk: Risk) -> bool {
+    // "Pare de fechar as abas" has the verb too, and means the opposite.
+    if risk == Risk::Close && is_stop_doing(text) {
+        return false;
+    }
     let (verbs, english): (&[&str], &[&str]) = match risk {
         Risk::Close => (CLOSE, &["close", "quit", "exit", "kill", "end"]),
         Risk::Erase => (ERASE, &["delete", "remove", "erase", "clear", "trash"]),
@@ -346,10 +444,12 @@ mod tests {
 
     #[test]
     fn stop_and_quit_are_never_confused_with_other_requests() {
-        for text in ["Para tudo", "Jarvis, pare tudo!", "Parar tudo", "pare o que você está fazendo", "Cancela tudo", "Pare.", "para tudo agora", "Cancele"] {
+        for text in ["Para tudo", "Jarvis, pare tudo!", "Parar tudo", "pare o que você está fazendo", "Cancela tudo", "Pare.", "para tudo agora", "Cancele",
+            "Para.", "Para!", "Chega", "Já chega.", "Para com isso", "Pare de fechar as abas", "Para de fechar as abas.", "pare de fechar", "Jarvis, para de fechar os sites",
+            "Não feche mais nenhuma aba", "Não é pra fechar as outras abas", "não precisa fechar mais nada", "Para de abrir aba"] {
             assert!(is_stop_all(text), "{text}");
         }
-        for text in ["Para", "para o João", "para de tocar a música", "cancela a assinatura", "pare o vídeo", "para tudo ficar bonito, pinte"] {
+        for text in ["para o João", "Não feche, minimize", "não, feche a outra aba", "Pare de seguir esse perfil", "Feche essa e não feche mais nada", "para fechar a conta, clique aqui", "para de tocar a música", "cancela a assinatura", "pare o vídeo", "para tudo ficar bonito, pinte"] {
             assert!(!is_stop_all(text), "{text}");
         }
         for text in ["Feche o BUA Dive", "Você pode fechar o Boa Dor ve, por favor?", "fecha o Jarvis", "Harness, pode se fechar", "encerra o programa BUA Dive", "Jarvis, feche você mesmo", "sai do bua dive"] {
@@ -358,6 +458,28 @@ mod tests {
         for text in ["feche o Brave", "feche o bloco de notas", "feche a página do BUA Dive no GitHub", "fecha tudo", "abra o BUA Dive"] {
             assert!(!is_quit(text), "{text}");
         }
+    }
+
+    #[test]
+    fn each_request_closes_only_as_much_as_it_says() {
+        let of = |t: &str| closing(t).map(|c| (c.at_most, c.only, c.what));
+        // From the session in which every tab was closed.
+        assert_eq!(of("Feche esse site."), Some((Some(1), true, Closed::Page)));
+        assert_eq!(of("Feche o site"), Some((Some(1), true, Closed::Page)));
+        assert_eq!(of("Fecha isso também?"), Some((Some(1), true, Closed::This)));
+        assert_eq!(of("Feche mais, aí pode deixar esse aberto."), Some((Some(1), true, Closed::This)));
+        for other in ["Abra as duas últimas páginas que você fechou.", "Isso, esse não precisava abrir mais nenhum.", "Você vê?", "Você fechou o WhatsApp o Twitter abra de novo.", "Volta à página do X", "Pare de fechar as abas", "Não feche mais nada"] {
+            assert_eq!(of(other), None, "{other}");
+        }
+        assert_eq!(of("Feche a aba do YouTube"), Some((Some(1), true, Closed::Named)));
+        assert_eq!(of("Feche mais duas abas").unwrap().0, Some(2));
+        assert_eq!(of("Feche o WhatsApp e o Twitter"), Some((Some(2), true, Closed::Named)));
+        assert_eq!(of("Feche o bloco de notas e não salve"), Some((Some(1), true, Closed::Named)));
+        assert_eq!(of("Feche todas as abas do YouTube").unwrap().0, None);
+        assert_eq!(of("Fecha as outras abas").unwrap().0, None);
+        let (n, only, _) = of("Fecha essa aba e abre o Discord").unwrap();
+        assert!(n == Some(1) && !only);
+        assert_eq!(of("close this tab"), Some((Some(1), true, Closed::Page)));
     }
 
     #[test]

@@ -11,6 +11,8 @@ const MAX_BYOK_HISTORY_TURNS: usize = 10;
 
 #[derive(Debug, Clone, Default)]
 struct ByokSession {
+    /// Names this conversation to OpenCode Go. A new conversation gets a new one.
+    id: String,
     model: String,
     system_prompt: String,
     /// Multi-turn `(user_text, assistant_text)` history (prior images omitted to keep payloads fast
@@ -79,9 +81,10 @@ impl WarmByokClient {
         };
         let empty: Vec<(String, String)> = Vec::new();
         let (raw_text, _) = match kind {
-            ProviderKind::OpenAiByok => self.send_openai(byok, &req, &empty, None).await?,
+            ProviderKind::OpenAiByok => self.send_openai(byok, &new_id(), &req, &empty, None).await?,
             ProviderKind::AnthropicByok => self.send_anthropic(byok, &req, &empty, None).await?,
             ProviderKind::GeminiByok => self.send_gemini(byok, &req, &empty, None).await?,
+            ProviderKind::OpenCodeGo => self.send_openai_to(crate::opencode_go::BASE, crate::opencode_go::key(byok)?, &new_id(), &req, &empty, None).await?,
             _ => return Err(anyhow!("not a BYOK provider")),
         };
         Ok(raw_text.trim().to_string())
@@ -95,7 +98,7 @@ impl WarmByokClient {
         delta_tx: Option<mpsc::UnboundedSender<TurnDelta>>,
     ) -> Result<TurnResponse> {
         let started = Instant::now();
-        let history = {
+        let (history, session) = {
             let mut guard = self.sessions.lock().await;
             let entry = guard.entry(kind.clone()).or_default();
             if req.new_session
@@ -105,14 +108,18 @@ impl WarmByokClient {
                 entry.model = req.model.clone();
                 entry.system_prompt = req.system_prompt.clone();
                 entry.turns.clear();
+                entry.id = new_id();
             }
-            entry.turns.clone()
+            (entry.turns.clone(), entry.id.clone())
         };
 
         let fut = async {
             match kind {
                 ProviderKind::OpenAiByok => {
-                    self.send_openai(byok, req, &history, delta_tx.as_ref()).await
+                    self.send_openai(byok, &session, req, &history, delta_tx.as_ref()).await
+                }
+                ProviderKind::OpenCodeGo => {
+                    self.send_openai_to(crate::opencode_go::BASE, crate::opencode_go::key(byok)?, &session, req, &history, delta_tx.as_ref()).await
                 }
                 ProviderKind::AnthropicByok => {
                     self.send_anthropic(byok, req, &history, delta_tx.as_ref()).await
@@ -157,6 +164,7 @@ impl WarmByokClient {
     async fn send_openai(
         &self,
         byok: &ByokConfig,
+        session: &str,
         req: &TurnRequest,
         history: &[(String, String)],
         delta_tx: Option<&mpsc::UnboundedSender<TurnDelta>>,
@@ -170,6 +178,33 @@ impl WarmByokClient {
         } else {
             byok.openai_base_url.trim_end_matches('/')
         };
+        self.send_openai_to(base, key, session, req, history, delta_tx).await
+    }
+
+    /// OpenAI's format at any address. OpenCode Go is told apart by its address, so a setup
+    /// made under OpenAI works too.
+    async fn send_openai_to(
+        &self,
+        base: &str,
+        key: &str,
+        session: &str,
+        req: &TurnRequest,
+        history: &[(String, String)],
+        delta_tx: Option<&mpsc::UnboundedSender<TurnDelta>>,
+    ) -> Result<(String, String)> {
+        self.send_chat(base, key, buadive_core::config::is_opencode_url(base).then_some(session), req, history, delta_tx).await
+    }
+
+    async fn send_chat(
+        &self,
+        base: &str,
+        key: &str,
+        go_session: Option<&str>,
+        req: &TurnRequest,
+        history: &[(String, String)],
+        delta_tx: Option<&mpsc::UnboundedSender<TurnDelta>>,
+    ) -> Result<(String, String)> {
+        let blind = go_session.is_some() && !crate::opencode_go::sees_pictures(&req.model);
 
         let mut messages: Vec<Value> = Vec::with_capacity(history.len() * 2 + 2);
         if !req.system_prompt.is_empty() {
@@ -179,7 +214,9 @@ impl WarmByokClient {
             messages.push(json!({ "role": "user", "content": u }));
             messages.push(json!({ "role": "assistant", "content": a }));
         }
-        if req.images.is_empty() {
+        if blind && !req.images.is_empty() {
+            messages.push(json!({ "role": "user", "content": format!("{}\n[NO PICTURE]: this model only reads text, so the picture was left out. Go by the UI list and never guess coordinates.", req.prompt) }));
+        } else if req.images.is_empty() {
             messages.push(json!({ "role": "user", "content": req.prompt }));
         } else {
             let mut user_parts = vec![json!({ "type": "text", "text": req.prompt })];
@@ -201,20 +238,21 @@ impl WarmByokClient {
             "messages": messages,
             "stream": true
         });
-        if is_openai_reasoning_model(&req.model) {
+        if go_session.is_some() {
+            if let Some(effort) = crate::opencode_go::effort(&req.model, req.effort) {
+                body["reasoning_effort"] = json!(effort);
+            }
+        } else if is_openai_reasoning_model(&req.model) {
             body["reasoning_effort"] = json!(req.effort.as_str());
         } else {
             body["temperature"] = json!(0.1);
         }
 
-        let resp = self
-            .http
-            .post(format!("{}/chat/completions", base))
-            .bearer_auth(key)
-            .json(&body)
-            .send()
-            .await?
-            .error_for_status()?;
+        let mut request = self.http.post(format!("{}/chat/completions", base)).bearer_auth(key).json(&body);
+        if let Some(session) = go_session {
+            request = crate::opencode_go::identify(request, session);
+        }
+        let resp = crate::opencode_go::accepted(request.send().await?).await?;
 
         read_sse_or_json(resp, SseVendor::OpenAi, delta_tx).await
     }
@@ -516,6 +554,10 @@ fn extract_non_stream_text(resp: &Value, vendor: SseVendor) -> String {
     }
 }
 
+fn new_id() -> String {
+    buadive_core::Uuid::new_v4().to_string()
+}
+
 fn is_openai_reasoning_model(model: &str) -> bool {
     let m = model.trim().to_ascii_lowercase();
     m.starts_with("o1")
@@ -656,6 +698,47 @@ mod tests {
         assert!(reqs[1].contains("First turn"));
         assert!(reqs[1].contains("step1"));
         assert!(reqs[1].contains("Second turn"));
+    }
+
+    #[tokio::test]
+    async fn opencode_go_gets_a_steady_session_and_text_models_get_no_picture() {
+        let sse = || ("text/event-stream", "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n".to_string());
+        let (base, srv) = spawn_mock_http(vec![sse(), sse(), sse()]).await;
+        let client = WarmByokClient::new();
+        let ask = |model: &str| TurnRequest {
+            system_prompt: "SYS".into(),
+            prompt: "Look".into(),
+            images: vec![ChatImage { mime_type: "image/jpeg".into(), base64_data: "BASE64DATA".into() }],
+            model: model.into(),
+            effort: ReasoningEffort::Low,
+            new_session: false,
+        };
+        for (model, session) in [("mimo-v2.6-flash", Some("abc-1")), ("beam-contributor", Some("abc-1")), ("scripted", None)] {
+            assert_eq!(client.send_chat(&base, "oc-test", session, &ask(model), &[], None).await.unwrap().0, "ok");
+        }
+        let reqs = srv.await.unwrap();
+        for r in &reqs[..2] {
+            let head = r.to_ascii_lowercase();
+            assert!(head.contains("x-opencode-session: abc-1") && head.contains("user-agent: buadive/") && head.contains("bearer oc-test"));
+            assert!(!r.contains("temperature"));
+        }
+        assert!(reqs[0].contains("BASE64DATA") && !reqs[0].contains("reasoning_effort"));
+        assert!(!reqs[1].contains("BASE64DATA") && reqs[1].contains("NO PICTURE") && reqs[1].contains("\"reasoning_effort\":\"low\""));
+        assert!(!reqs[2].to_ascii_lowercase().contains("x-opencode-session"), "nobody else gets it");
+    }
+
+    #[tokio::test]
+    async fn a_conversation_keeps_its_id_and_the_next_one_gets_another() {
+        let client = WarmByokClient::new();
+        let ask = |new_session| TurnRequest { system_prompt: "S".into(), prompt: "p".into(), images: vec![], model: "m".into(), effort: ReasoningEffort::Low, new_session };
+        let mut ids = Vec::new();
+        for new_session in [true, false, true] {
+            // Without a key nothing is sent, but the conversation is opened.
+            let err = client.send_turn(&ProviderKind::OpenCodeGo, &ByokConfig::default(), &ask(new_session), None).await.unwrap_err();
+            assert!(err.to_string().contains("OpenCode Go API key is empty"));
+            ids.push(client.sessions.lock().await[&ProviderKind::OpenCodeGo].id.clone());
+        }
+        assert!(!ids[0].is_empty() && ids[0] == ids[1] && ids[1] != ids[2]);
     }
 
     #[tokio::test]

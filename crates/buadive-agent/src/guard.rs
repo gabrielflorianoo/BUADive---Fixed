@@ -1,7 +1,7 @@
 //! Keeps a misheard sentence from destroying something. While the user still speaks, closing,
 //! deleting and buying wait for the end, unless the words leave no doubt. After the end, the
 //! request must still ask for it and name the window.
-use buadive_core::speech::{asks_for, closes_without_doubt, names_window, Risk};
+use buadive_core::speech::{asks_for, closes_without_doubt, closing, names_window, Closed, Risk};
 use buadive_uia::WindowInfo;
 use serde_json::Value;
 use std::sync::Mutex;
@@ -16,8 +16,8 @@ pub(crate) enum Verdict {
     Ask(String),
 }
 
-/// The last question, so that "sim, pode" is enough.
-static ASKED: Mutex<Option<(Risk, Instant)>> = Mutex::new(None);
+/// The last question and the request it was about, so that "sim, pode" is enough.
+static ASKED: Mutex<Option<(Risk, Instant, String)>> = Mutex::new(None);
 
 fn keys(args: &Value) -> String {
     args["keys"].as_str().or_else(|| args["key"].as_str()).unwrap_or("").replace(' ', "").to_ascii_lowercase()
@@ -29,8 +29,8 @@ fn risk(tool: &str, args: &Value, front: Option<&WindowInfo>) -> Option<(Risk, b
     match tool {
         "window_control" if args["action"].as_str().is_some_and(|a| a.eq_ignore_ascii_case("close")) => Some((Risk::Close, true)),
         "hotkey" | "press" | "press_key" | "keypress" | "key" => match keys(args).as_str() {
-            "alt+f4" | "ctrl+q" => Some((Risk::Close, true)),
-            "ctrl+w" | "ctrl+f4" | "ctrl+shift+w" => Some((Risk::Close, false)),
+            "alt+f4" | "ctrl+q" | "ctrl+shift+w" => Some((Risk::Close, true)),
+            "ctrl+w" | "ctrl+f4" => Some((Risk::Close, false)),
             "shift+delete" => Some((Risk::Erase, true)),
             "delete" if is("explorer") => Some((Risk::Erase, true)),
             "ctrl+enter" => Some((Risk::Send, false)),
@@ -65,9 +65,30 @@ fn risk(tool: &str, args: &Value, front: Option<&WindowInfo>) -> Option<(Risk, b
     }
 }
 
+/// How many tabs an action closes. A click on "Close" counts only when closing was asked for,
+/// because the same word also dismisses notices.
+pub(crate) fn tabs_closed(tool: &str, args: &Value, asked: bool) -> usize {
+    match tool {
+        // The executor ignores "times" for this key.
+        "hotkey" | "press" | "press_key" | "keypress" | "key" if matches!(keys(args).as_str(), "ctrl+w" | "ctrl+f4") => 1,
+        "click" if asked && clicks_close(args) => 1,
+        _ => 0,
+    }
+}
+
+pub(crate) fn clicks_close(args: &Value) -> bool {
+    let name = args["name"].as_str().unwrap_or("").trim().to_lowercase();
+    matches!(name.as_str(), "close" | "fechar" | "close tab" | "fechar aba" | "fechar guia")
+}
+
 /// `said` is what the user asked: the part being done, or the whole request once `ended`.
 pub(crate) fn check(tool: &str, args: &Value, said: &str, ended: bool, front: Option<&WindowInfo>) -> Verdict {
     let Some((risk, whole)) = risk(tool, args, front) else { return Verdict::Go };
+    if risk == Risk::Close && whole && tool != "click" && front.is_some_and(|w| buadive_uia::is_browser_process(&w.process_name))
+        && closing(said).is_some_and(|c| c.what == Closed::Page)
+    {
+        return Verdict::Ask("[NOT DONE] That closes the whole browser with every tab. The user asked for one page only. Press ctrl+w once instead.".into());
+    }
     let asked = asks_for(said, risk);
     let named = || {
         let title = args["title"].as_str().unwrap_or("");
@@ -81,15 +102,16 @@ pub(crate) fn check(tool: &str, args: &Value, said: &str, ended: bool, front: Op
         };
     }
     let fine = match risk {
-        // Sending keeps its own checks, and a closed tab can be opened again.
+        // Sending keeps its own checks.
         Risk::Send => true,
-        Risk::Close => !whole || asked && (tool == "click" || named()),
+        Risk::Close if !whole => asked || asks_for(said, Risk::Erase),
+        Risk::Close => asked && (tool == "click" || named()),
         Risk::Erase | Risk::Buy => asked,
     };
     if fine || confirmed(said, risk) {
         return Verdict::Go;
     }
-    *ASKED.lock().unwrap_or_else(|e| e.into_inner()) = Some((risk, Instant::now()));
+    *ASKED.lock().unwrap_or_else(|e| e.into_inner()) = Some((risk, Instant::now(), said.to_string()));
     let what = front.map_or(String::new(), |w| format!(" (\"{}\")", w.title));
     Verdict::Ask(format!(
         "[NOT DONE] {tool}{what} would {} and the request \"{said}\" does not clearly ask for that. It may be a mishearing. Do nothing destructive. Reply with done and one short question in the user's language, naming the exact window or item.",
@@ -107,8 +129,11 @@ fn confirmed(said: &str, risk: Risk) -> bool {
     let first = said.trim().to_lowercase();
     let yes = ["sim", "pode", "isso", "confirmo", "claro", "com certeza", "ok", "yes", "aham", "exato"].iter()
         .any(|w| first.strip_prefix(w).is_some_and(|r| r.is_empty() || r.starts_with([',', '.', ' ', '!'])));
+    // "Isso, esse não precisava" agrees with something else.
+    let short = first.split_whitespace().count() <= 6 && !first.split(|c: char| !c.is_alphanumeric()).any(|w| matches!(w, "não" | "nao" | "nunca" | "no" | "not"));
     let mut last = ASKED.lock().unwrap_or_else(|e| e.into_inner());
-    let hit = yes && last.is_some_and(|(r, at)| r == risk && at.elapsed() < Duration::from_secs(120));
+    // One yes is for one thing. A question raised while carrying it out needs an answer of its own.
+    let hit = yes && short && last.as_ref().is_some_and(|(r, at, about)| *r == risk && about != said && at.elapsed() < Duration::from_secs(120));
     if hit {
         *last = None;
     }
@@ -143,12 +168,32 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_is_closed_only_if_asked_and_never_the_whole_browser_for_it() {
+        let brave = window("WhatsApp - Brave", "brave.exe");
+        let tab = |said: &str| check("hotkey", &json!({"keys": "ctrl+w"}), said, true, Some(&brave));
+        assert_eq!(tab("Feche esse site."), Verdict::Go);
+        for said in ["Você vê?", "Abra as duas últimas páginas que você fechou.", "Volta à página do X"] {
+            assert!(matches!(tab(said), Verdict::Ask(_)), "{said}");
+        }
+        for (tool, args) in [("window_control", json!({"action": "close"})), ("hotkey", json!({"keys": "alt+f4"})), ("hotkey", json!({"keys": "ctrl+shift+w"}))] {
+            assert!(matches!(check(tool, &args, "Feche esse site.", true, Some(&brave)), Verdict::Ask(r) if r.contains("whole browser")));
+        }
+        assert_eq!(check("window_control", &json!({"action": "close"}), "Feche o navegador", true, Some(&brave)), Verdict::Go);
+        assert_eq!(tabs_closed("hotkey", &json!({"keys": "Ctrl + W"}), false), 1);
+        assert_eq!((tabs_closed("click", &json!({"name": "Close"}), true), tabs_closed("click", &json!({"name": "Close"}), false)), (1, 0));
+    }
+
+    #[test]
     fn a_yes_after_the_question_is_enough() {
         let (delete, w) = (json!({"name": "Excluir"}), window("Fotos", "explorer.exe"));
         assert!(matches!(check("click", &delete, "organize as fotos", true, Some(&w)), Verdict::Ask(_)));
         assert!(matches!(check("click", &delete, "não", true, Some(&w)), Verdict::Ask(_)));
         assert_eq!(check("click", &delete, "Sim, pode.", true, Some(&w)), Verdict::Go);
         assert!(matches!(check("click", &delete, "sim", true, Some(&w)), Verdict::Ask(_)), "each deletion needs its own answer");
+        // The same "sim" can't delete the next one, however often the model tries.
+        assert!(matches!(check("click", &delete, "sim", true, Some(&w)), Verdict::Ask(_)));
+        // From a real session: this closed two more tabs.
+        assert!(matches!(check("click", &delete, "Isso, esse não precisava abrir mais nenhum.", true, Some(&w)), Verdict::Ask(_)));
         assert_eq!(check("click", &delete, "exclua essa foto", true, Some(&w)), Verdict::Go);
         assert_eq!(check("click", &delete, "exclua essa foto", false, Some(&w)), Verdict::Wait);
     }

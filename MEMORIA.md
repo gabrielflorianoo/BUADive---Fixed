@@ -107,6 +107,19 @@ O teste ignorado exige o pacote português instalado e, se a variável estiver d
 - Testes: `while_speaking` e os ignorados de `dive2_loopback` abrem o Bloco de Notas. Rode com `--test-threads=1`. Os de fechar exigem que não haja outro Bloco de Notas aberto, e os de rolagem exigem um aberto.
 - No programa completo em Wine, com áudio artificial no microfone, "Feche o BUA Dive" encerrou o aplicativo em cerca de 1 s.
 
+## Fechar abas, "pare" e OpenCode Go (28/12/2026, tarde)
+
+- Sessão real: "Feche esse site" e "Feche o site" deveriam fechar duas abas, e foram enviados 11 comandos de fechar. A IA recebia o mesmo pedido com a tela nova e entendia "esse site" como a aba seguinte. O pedido pausado voltava depois de cada fala.
+- Regra do usuário: cada pedido fecha uma aba e acaba. Dois pedidos fecham duas. `speech::closing` diz quantas (`None` para "todas as abas"), e `harness.rs` conta em `closed` antes de apertar a tecla, porque uma interrupção descarta o resultado.
+- Pedido que só fecha nunca é pausado para voltar (`Change::Interrupt`). Outro pedido de fechar que chega durante o primeiro espera em `Ears::more` e é feito em seguida.
+- "Feche esse site", "a página" e "essa aba" rodam sem modelo. `face_page` traz o navegador para a frente antes, se outra janela estiver na frente. Ctrl+W sem pedido de fechar vira pergunta, e um pedido de uma página nunca fecha o navegador inteiro (`guard.rs`).
+- "Isso, esse não precisava…" contava como "sim" para fechar. Agora o sim precisa ser curto, sem "não", e vale para uma ação só.
+- `is_stop_all` aceita "Para", "Chega", "Pare de fechar…" e "Não feche mais…". "Para de tocar a música" continua indo para o player.
+- Teste: `closing_tabs.rs` repete a sessão com um modelo que sempre responde Ctrl+W e um navegador de mentira. Rodar com `--ignored --test-threads=1 --skip stand_in`. No código anterior, as seis abas do teste fechavam. Não testado no Brave real nem com a voz do usuário.
+- `ProviderKind::OpenCodeGo` usa a assinatura Go por HTTP, sem o CLI, que exige SSE4.2. O servidor recusa com 400 `MissingSessionID` toda conversa sem o cabeçalho `x-opencode-session`, embora liste os modelos sem ele. Por isso "Test API" agora manda uma mensagem de verdade. Regras de cada modelo em `opencode_go.rs`: esforço aceito e quem não lê imagem (Beam e Iceman).
+- Uma chave do Go salva em OpenAI com o endereço `opencode.ai` é copiada para o provedor novo ao abrir o app. Essa configuração antiga também passou a funcionar.
+- Mensagens de recusa mostram o motivo dado pelo servidor. Não testado com uma chave real: este ambiente não alcança opencode.ai.
+
 ## Compilação no Windows
 
 O fluxo normal do projeto usa Rust MSVC e Windows SDK, conforme `README.md`. O ambiente desta sessão usa Rust GNU portátil 1.99.1 em `target/rust`, MinGW em `target/mingw64` e cache Cargo em `target/cargo-home`. Neste computador, usar `cmd.exe` para os comandos de compilação, pois PowerShell falhou na CPU. As opções de release abaixo reduzem o custo de compilação nesta máquina. Executar somente com essas ferramentas já presentes.

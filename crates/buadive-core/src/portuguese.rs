@@ -311,6 +311,9 @@ pub fn canonical(text: &str) -> Option<String> {
     if let Some(fixed) = shortcut(&plain) {
         return Some(fixed.into());
     }
+    if crate::speech::closes_this_page(&words) {
+        return Some("close tab".into());
+    }
     if let Some(command) = move_bar(&plain) {
         return Some(command);
     }
@@ -780,6 +783,10 @@ mod tests {
             ("Desce mais um pouco", "scroll down a bit"),
             ("Sobe até o topo", "scroll to top"),
             ("Fecha a aba atual", "close tab"),
+            ("Feche esse site.", "close tab"),
+            ("Feche o site", "close tab"),
+            ("Você pode fechar essa página, por favor?", "close tab"),
+            ("Fecha esse site também", "close tab"),
             ("Volta para a aba anterior", "previous tab"),
             ("Volta pro WhatsApp", "go back to whatsapp"),
             ("Aumenta o volume", "raise the volume"),

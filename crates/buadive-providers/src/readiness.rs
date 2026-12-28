@@ -58,6 +58,7 @@ fn endpoint_fingerprint(kind: &ProviderKind, byok: &ByokConfig) -> u64 {
             byok.gemini_base_url.trim().hash(&mut h);
             byok.gemini_api_key.trim().hash(&mut h);
         }
+        ProviderKind::OpenCodeGo => byok.opencode_go_api_key.trim().hash(&mut h),
         _ => {}
     }
     h.finish()

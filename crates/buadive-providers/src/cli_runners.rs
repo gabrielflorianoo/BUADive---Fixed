@@ -450,6 +450,7 @@ pub async fn test_byok_connection(
         .build()?;
 
     match kind {
+        ProviderKind::OpenCodeGo => crate::opencode_go::test(&http, crate::opencode_go::BASE, crate::opencode_go::key(byok)?, model).await,
         ProviderKind::OpenAiByok => {
             let key = byok.openai_api_key.trim();
             if key.is_empty() {
@@ -460,6 +461,9 @@ pub async fn test_byok_connection(
             } else {
                 byok.openai_base_url.trim_end_matches('/')
             };
+            if buadive_core::config::is_opencode_url(base) {
+                return crate::opencode_go::test(&http, base, key, model).await;
+            }
             let resp = http
                 .get(format!("{}/models", base))
                 .bearer_auth(key)
