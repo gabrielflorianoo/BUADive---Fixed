@@ -2223,6 +2223,7 @@ impl AgentHarness {
             let mut unseen = false;
             let mut opened_here = false;
             let mut owed: Option<String> = None;
+            let mut just_opened: Option<(String, serde_json::Value, isize)> = None;
             let whole_request = input.is_final && thinking.is_none() && !continuous_mode && closing(&input.text).is_none()
                 && last_snap.as_ref().is_some_and(|s| !is_canvas_app_snap(s) && !is_chess_snap(s));
             let provider_started = Instant::now();
@@ -2345,6 +2346,7 @@ impl AgentHarness {
                                 )
                                 .with_tool(&s_act.step.tool, s_act.step.args.clone()),
                             );
+                            let front_before = buadive_cursor::front_app_window().unwrap_or(0);
                             let ran = self
                                 .executor
                                 .execute_observed(
@@ -2358,7 +2360,7 @@ impl AgentHarness {
                                 .await;
                             if let Err(e) = &ran {
                                 // It counts as run, so the rest of the plan must not go on without it.
-                                (stream_waits, stream_failed) = (true, true);
+                                (stream_waits, stream_failed, trouble) = (true, true, true);
                                 trail.failed();
                                 streamed_batch_reports.push(format!("- {} ERROR: {e:#}", s_act.step.tool));
                                 self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::Error, "Tool Error", format!("Error in {}: {e:#}", s_act.step.tool)));
@@ -2366,7 +2368,9 @@ impl AgentHarness {
                             if let Ok(exec) = ran {
                                 owed = crate::pace::expected(&s_act.step.args);
                                 unseen = !going;
-                                opened_here |= crate::pace::opens(&s_act.step.tool);
+                                let opened = crate::pace::opens(&s_act.step.tool);
+                                opened_here |= opened;
+                                just_opened = opened.then(|| (s_act.step.tool.clone(), s_act.step.args.clone(), front_before));
                                 if exec.aborted_by_user { stream_failed = true; stream_waits = true; }
                                 exec_total_ms += exec.duration_ms;
                                 if !first_effect_recorded {
@@ -2909,10 +2913,9 @@ impl AgentHarness {
                         crate::shapes::native(steps, &input.text)
                     } else {steps};
                     let batch_len = batch_steps.len();
-                    let mut just_opened: Option<(String, serde_json::Value, isize)> = None;
                     let mut part_done: Option<String> = None;
                     let mut part_held = false;
-                    let mut batch_failed = false;
+                    let mut batch_failed = stream_failed;
                     let mut closed_title = String::new();
                     // The computer needs a while for these steps. Meanwhile the second AI plans what follows.
                     if let Some(i) = thinking {
@@ -2999,7 +3002,7 @@ impl AgentHarness {
                     // Do NOT wrap the whole batch in BatchCursorScope: each atomic click (<2ms),
                     // scroll (<0.1ms), and Blender hotkey (~25ms) saves & restores the user's
                     // physical cursor immediately so the user keeps full independent cursor control!
-                    for (idx, mut planned) in batch_steps.into_iter().enumerate() {
+                    'steps: for (idx, mut planned) in batch_steps.into_iter().enumerate() {
                         // Never replay an action that already executed incrementally during streaming!
                         let step_seq = (idx + 1) as u64;
                         let step_key = ActionKey {
@@ -3018,9 +3021,16 @@ impl AgentHarness {
                         }
                         // What the step before promised, or a target that has to show up first. The
                         // program waits for it, so the model is asked only if it never comes.
-                        let aim = crate::pace::aims_at(&planned).map(str::to_owned).filter(|_| pinned_hwnd.is_none() && planned.args.get("one_of").is_none());
+                        let by_id = planned.args["id"].as_str().filter(|_| idx > 0)
+                            .and_then(|id| pre_batch_snap.as_ref()?.find_node(Some(id), None)).map(|n| n.name.trim().to_string()).filter(|n| !n.is_empty());
+                        let aim = crate::pace::aims_at(&planned).map(str::to_owned).or(by_id)
+                            .filter(|_| pinned_hwnd.is_none() && planned.args.get("one_of").is_none());
+                        if unseen && aim.is_none() && planned.args["id"].is_string() {
+                            if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await { last_snap = Some(fresh); }
+                            unseen = false;
+                        }
                         let promise = owed.take();
-                        if promise.is_some() || aim.is_some() {
+                        while promise.is_some() || aim.is_some() {
                             match self.wait_for(steer_rx, promise.as_deref(), aim.as_deref(), opened_here, unseen, last_snap.as_ref()).await {
                                 Watched::Seen(fresh) => {
                                     if let Some(fresh) = fresh {
@@ -3028,6 +3038,7 @@ impl AgentHarness {
                                         exec_gate.note_dom_refreshed();
                                     }
                                     unseen = false;
+                                    break;
                                 }
                                 Watched::Missing(what, fresh) => {
                                     self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision,
@@ -3039,22 +3050,28 @@ impl AgentHarness {
                                     batch_failed = true;
                                     trouble = true;
                                     if from_memory { self.recipes.forget(asked_for.as_deref()); }
-                                    break;
+                                    break 'steps;
                                 }
                                 Watched::Spoken(ev) => {
                                     if let Some(change) = agenda::route(&input, &ev) {
                                         transition = Some(change);
                                         continue 'planning;
                                     }
+                                    let redirected = is_explicit_correction(&ev.text);
                                     self.apply_steer_event(&run_id, step, &ev, &mut input, &mut committed_prefix, &mut steer_notes);
-                                    last_action_report = batch_reports.join("\n");
-                                    last_snap = None;
-                                    continue 'planning;
+                                    if redirected {
+                                        recovery_note = format!("User redirected mid-action to: \"{}\". Act immediately on this updated goal.", input.text);
+                                        last_action_report = batch_reports.join("\n");
+                                        last_snap = None;
+                                        continue 'planning;
+                                    }
+                                    // More words of the same request: this plan goes on, as while a step runs.
+                                    if thinking.is_none() { interrupted_by_steer = Some(input.clone()); }
                                 }
                                 Watched::Cancelled => {
                                     aborted = true;
                                     final_summary = "Cancelled by user.".into();
-                                    break;
+                                    break 'steps;
                                 }
                             }
                         }
@@ -3782,7 +3799,8 @@ impl AgentHarness {
                         last_action_report = batch_reports.join("\n");
                     }
                     // The last step ran while the reply was being written, so nobody looked yet.
-                    if unseen && !aborted { last_snap = None; }
+                    // After a failure the screen may have moved on since it was last read.
+                    if (unseen || batch_failed) && !aborted && pinned_hwnd.is_none() { last_snap = None; }
                     if aborted {
                         break;
                     }

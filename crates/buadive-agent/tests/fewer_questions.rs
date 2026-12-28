@@ -8,7 +8,7 @@ use buadive_core::memory::MemoryStore;
 use buadive_core::{AppConfig, ProviderKind, SteerEvent, SteeringHub, TraceStore};
 use buadive_cursor::AppCatalog;
 use buadive_providers::ProviderEngine;
-use buadive_uia::UiaEngine;
+use buadive_uia::{UiaEngine, UiaEventWatcher};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -81,6 +81,7 @@ struct Desk {
     traces: TraceStore,
     cfg: AppConfig,
     program: std::process::Child,
+    _watcher: Option<UiaEventWatcher>,
     dir: PathBuf,
     /// Every request to the model.
     asked: Arc<Mutex<Vec<Value>>>,
@@ -154,9 +155,13 @@ async fn desk(name: &str, stops_at: usize, plan: impl Fn(&[String], &str) -> Str
     let mut executor = ToolExecutor::new(uia(), None, AppCatalog::default());
     executor.memory = MemoryStore::in_dir(dir.join("memory"));
     let (hub, traces) = (SteeringHub::new(), TraceStore::new());
-    let harness = AgentHarness::new(ProviderEngine::new(), executor, traces.clone(), hub.clone());
     let mut cfg = AppConfig::default();
-    (cfg.provider, cfg.model) = (ProviderKind::OpenAiByok, "scripted".into());
+    // As in the app: a change on the screen reaches the harness by itself.
+    let watcher = UiaEventWatcher::start(uia(), hub.clone(), cfg.dom_debounce_ms, tokio::runtime::Handle::current()).ok();
+    if let Some(w) = &watcher { executor = executor.with_uia_signal(w.change_signal()); }
+    let mut harness = AgentHarness::new(ProviderEngine::new(), executor, traces.clone(), hub.clone());
+    if let Some(w) = &watcher { harness = harness.with_dom_watch_flag(w.active_flag()); }
+    (cfg.provider, cfg.model) = (ProviderKind::OpenAiByok, "gpt-6-luna".into());
     (cfg.byok.openai_base_url, cfg.byok.openai_api_key) = (url, "test-key".into());
     (cfg.animate_cursor, cfg.network_health_monitoring, cfg.screen_watcher, cfg.think_ahead, cfg.reply_bubble) = (false, false, false, false, false);
     let program = std::process::Command::new(&exe).args(["--ignored", "--exact", "stand_in_program"]).env(FILE, &pressed).env(STOPS_AT, stops_at.to_string()).spawn().unwrap();
@@ -164,7 +169,7 @@ async fn desk(name: &str, stops_at: usize, plan: impl Fn(&[String], &str) -> Str
         tokio::time::sleep(Duration::from_millis(100)).await;
         if uia().list_windows().await.unwrap_or_default().iter().any(|w| w.is_foreground && w.title.contains("Loja")) {
             tokio::time::sleep(Duration::from_millis(300)).await;
-            return Desk { harness, hub, traces, cfg, program, dir, asked };
+            return Desk { harness, hub, traces, cfg, program, _watcher: watcher, dir, asked };
         }
     }
     panic!("the program did not open");
@@ -197,6 +202,19 @@ async fn one_plan_does_a_request_across_screens_that_load() {
     assert!(out.success);
     assert_eq!(desk.pressed(), BUTTONS.map(|b| b.0), "each once, in order");
     assert_eq!(desk.asked.lock().unwrap().len(), 1);
+}
+
+/// The same with a model that looks after each step, to compare the time.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens a stand-in program"]
+async fn one_step_per_answer_takes_a_question_for_each() {
+    let desk = desk("steps", BUTTONS.len(), |done, _| match BUTTONS.get(done.len()) {
+        Some((button, _)) => json!({"thought": format!("Vou clicar em {button}."), "tool": "click", "args": {"name": button}}).to_string(),
+        None => "{\"done\":\"Exportei os pedidos pendentes.\"}".into(),
+    }).await;
+    desk.ask("Entra nos pedidos e exporta os pendentes").await;
+    assert_eq!(desk.pressed(), BUTTONS.map(|b| b.0));
+    assert_eq!(desk.asked.lock().unwrap().len(), BUTTONS.len() + 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
