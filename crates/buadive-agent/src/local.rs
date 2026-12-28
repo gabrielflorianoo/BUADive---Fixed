@@ -515,6 +515,9 @@ fn instant_scroll(cmd: &str) -> Option<(&'static str, Value)> {
 /// Instant <20ms local fast-path for standard browser/desktop navigation, editing, zoom,
 /// window, and volume/media hotkeys.
 fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
+    if let Some(to) = cmd.strip_prefix("move your text to ") {
+        return Some(("move_reply", json!({"to": to.replace(' ', "-"), "keep": true})));
+    }
     if let Some(to) = cmd.strip_prefix("move your bar to ") {
         let to = to.strip_prefix("the ").unwrap_or(to).replace(' ', "-");
         return buadive_cursor::notch::SPOTS.iter().any(|(spot, _)| *spot == to)

@@ -56,7 +56,7 @@ If the model is slow, the notch reports the wait after six seconds. A connection
 
 ## How it works
 
-BUA Dive saves time by deciding which work Windows can do locally and which decisions need a model. A finished one-step command, such as "abra a calculadora" or "scroll down", runs at once without the model. In a spoken request, the parts that open or search something run while you are still talking, and the model gets everything left in one turn. Before the first local action of a longer request, the selected model must answer a short readiness check. This request can add latency and count against your provider quota. A model-planned run uses its first valid plan as the check. A drawing can take a whole sequence of actions before the agent checks its work.
+BUA Dive saves time by deciding which work Windows can do locally and which decisions need a model. A finished one-step command, such as "abra a calculadora" or "scroll down", runs at once without the model. In a spoken request, each part starts as soon as it is complete, even while you keep talking. Before the first local action of a longer request, the selected model must answer a short readiness check. This request can add latency and count against your provider quota. A model-planned run uses its first valid plan as the check. A drawing can take a whole sequence of actions before the agent checks its work.
 
 | What you ask for | What runs under the hood |
 | --- | --- |
@@ -67,7 +67,20 @@ BUA Dive saves time by deciding which work Windows can do locally and which deci
 
 ### Live speech recognition
 
-Portuguese speech recognition runs on the CPU in two passes. Vosk shows tentative words while you speak. When you pause, a FastConformer model transcribes the whole phrase again and favors command verbs, installed apps and visible controls. The same model also keeps reading the unfinished sentence while you talk, so an app or site opens as soon as its name is heard: in "open Brave and go to Wikipedia", Brave comes forward at "Brave" and the page loads at "Wikipedia". Everything else waits for the end of the sentence. The final phrase passes through the speaker and echo checks before dispatch. Short stop commands can interrupt a running task. The [voice steerer](crates/buadive-voice/src/steerer.rs) retains live three-word steering for the legacy English models.
+Portuguese speech recognition runs on the CPU in two passes. Vosk shows tentative words while you speak. When you pause, a FastConformer model transcribes the whole phrase again and favors command verbs, installed apps and visible controls. The same model also keeps reading the unfinished sentence while you talk, so an app or site opens as soon as its name is heard: in "open Brave and go to Wikipedia", Brave comes forward at "Brave" and the page loads at "Wikipedia". The final phrase passes through the speaker and echo checks before dispatch. Short stop commands can interrupt a running task. The [voice steerer](crates/buadive-voice/src/steerer.rs) retains live three-word steering for the legacy English models.
+
+### Works while you talk
+
+Any part of a request starts once it is complete, not only the ones that open or search something. "Abra o Paint, desenhe uma flor e pinte ela" opens Paint at "Paint" and has the model working on the drawing before you say how to paint it. A question followed by a story is answered during the story.
+
+- **Safety lock.** Closing, deleting, sending, buying and similar steps wait for the whole request. Words that leave no doubt, such as "feche o bloco de notas e não salve", release the lock at once. When what was heard matches no open window, nothing is closed and the agent asks.
+- **Thinking ahead.** While the acting model waits for the computer, a second and cheaper one from the same subscription prepares the next part. Turn it off in **Settings → Controls → Think ahead** to save quota.
+- **Recipes.** Steps that worked are kept in `recipes.json` in the memory folder. The same request on the same kind of window then runs without a model, and similar requests get the old steps as a hint. A recipe that fails is forgotten. Destructive steps are never replayed.
+- **"Parar tudo"** stops the run and everything waiting. **"Feche o BUA Dive"** closes the program. The voice model knows the names "BUA Dive" and "Jarvis".
+
+### Text on the screen
+
+Replies appear as text over the screen, with the next step in small letters above the result. The text keeps clear of the caret, the pointer and the window area in use, the agent can move it before writing, and "escreve lá em cima" or **Reply position** picks the place.
 
 ### Interrupt a task and come back to it
 

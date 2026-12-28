@@ -1,0 +1,269 @@
+//! A sentence that is still being spoken, part by part. Each part is done as soon as the user
+//! moves on to the next one, and the end of the sentence only adds what is missing.
+use crate::local::{follow_up, LocalLaunch};
+use buadive_core::{portuguese, speech, SteerEvent, SteerSignal};
+use buadive_cursor::AppCatalog;
+use serde_json::Value;
+use tokio::sync::broadcast::{error::RecvError, error::TryRecvError, Receiver};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum State {
+    New,
+    /// Finished, with what came out of it.
+    Done(String),
+    /// Must wait for the end of the sentence: it destroys something, or words are missing.
+    Held,
+}
+
+#[derive(Debug, Clone)]
+struct Part {
+    text: String,
+    so_far: String,
+    asks: bool,
+    state: State,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Next {
+    /// Runs without the model.
+    Local(String),
+    /// Number of the part that the model has to do.
+    Think(usize),
+    Nothing,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Live {
+    parts: Vec<Part>,
+    /// The model did at least one part, so the end needs a comparison.
+    pub thought: bool,
+}
+
+/// What is left once the sentence is complete.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Rest {
+    pub todo: Vec<String>,
+    /// Told without asking for anything. The agent should know it later.
+    pub told: String,
+}
+
+impl Live {
+    pub(crate) fn hear(&mut self, ev: &SteerEvent) {
+        let index = ev.revision as usize;
+        // Parts from before the agent listened ask for nothing it could still do.
+        while self.parts.len() < index {
+            self.parts.push(Part { text: String::new(), so_far: String::new(), asks: false, state: State::New });
+        }
+        let asks = speech::parts(&ev.text).iter().any(|p| p.asks);
+        let part = Part { text: ev.text.clone(), so_far: ev.stable_prefix.clone(), asks, state: State::New };
+        match self.parts.get_mut(index) {
+            Some(old) if old.state == State::New => *old = part,
+            Some(_) => {}
+            None => self.parts.push(part),
+        }
+    }
+
+    pub(crate) fn text(&self, i: usize) -> &str {
+        self.parts.get(i).map_or("", |p| &p.text)
+    }
+
+    pub(crate) fn so_far(&self, i: usize) -> &str {
+        self.parts.get(i).map_or("", |p| &p.so_far)
+    }
+
+    /// The first part that is not done yet. `ran` are the local actions taken so far.
+    pub(crate) fn next(&mut self, ran: &[(&'static str, Value)], apps: Option<&AppCatalog>) -> Next {
+        for i in 0..self.parts.len() {
+            if self.parts[i].state != State::New || !self.parts[i].asks {
+                continue;
+            }
+            match self.local(i, apps) {
+                Some((_, l)) if ran.iter().any(|(tool, args)| *tool == l.tool && *args == l.args) => {
+                    self.parts[i].state = State::Done("done".into());
+                }
+                Some((step, l)) => {
+                    if crate::guard::check(l.tool, &l.args, &self.parts[i].text, false, None) == crate::guard::Verdict::Go {
+                        self.parts[i].state = State::Done("done".into());
+                        return Next::Local(step);
+                    }
+                    self.parts[i].state = State::Held;
+                }
+                None => return Next::Think(i),
+            }
+        }
+        Next::Nothing
+    }
+
+    /// Whether another part waits after this one, for the second AI to prepare.
+    pub(crate) fn after(&self, i: usize, apps: Option<&AppCatalog>) -> Option<usize> {
+        (i + 1..self.parts.len()).find(|&n| self.parts[n].asks && self.parts[n].state == State::New && self.local(n, apps).is_none())
+    }
+
+    pub(crate) fn waiting(&self) -> bool {
+        self.parts.iter().any(|p| p.asks && p.state == State::New)
+    }
+
+    /// The local action for a part. "Pesquisa gatos" means the site that was opened before it.
+    fn local(&self, i: usize, apps: Option<&AppCatalog>) -> Option<(String, LocalLaunch)> {
+        let part = &self.parts[i];
+        let in_context = portuguese::steps(&part.so_far).pop();
+        in_context.into_iter().chain([part.text.clone()]).find_map(|step| follow_up(&step, true, apps).map(|l| (step, l)))
+    }
+
+    pub(crate) fn done(&mut self, i: usize, result: &str) {
+        self.thought = true;
+        if let Some(part) = self.parts.get_mut(i) {
+            part.state = State::Done(result.chars().take(200).collect());
+        }
+    }
+
+    pub(crate) fn hold(&mut self, i: usize) {
+        self.thought = true;
+        if let Some(part) = self.parts.get_mut(i) {
+            part.state = State::Held;
+        }
+    }
+
+    /// Compares the finished sentence with what was done while it was spoken.
+    pub(crate) fn finish(&self, sentence: &str, ran: &[(&'static str, Value)], apps: Option<&AppCatalog>) -> Rest {
+        let mut used = vec![false; self.parts.len()];
+        let (mut rest, mut so_far) = (Rest::default(), String::new());
+        for part in speech::parts(sentence) {
+            so_far = speech::join_parts([so_far.as_str(), &part.text]);
+            let handled = (0..self.parts.len()).find(|&i| {
+                !used[i] && matches!(self.parts[i].state, State::Done(_)) && speech::same_part(&self.parts[i].text, &part.text)
+            });
+            if let Some(i) = handled {
+                used[i] = true;
+                continue;
+            }
+            let step = portuguese::steps(&so_far).pop().unwrap_or_default();
+            if [step.as_str(), &part.text].iter().any(|s| follow_up(s, true, apps).is_some_and(|l| ran.iter().any(|(t, a)| *t == l.tool && *a == l.args))) {
+                continue;
+            }
+            if part.asks {
+                rest.todo.push(part.text);
+            } else if rest.todo.is_empty() {
+                rest.told = format!("{} {}", rest.told, part.text).trim().to_string();
+            } else {
+                // It may be what the request before it is about, such as a story to write down.
+                rest.todo.push(part.text);
+            }
+        }
+        // A held request like "escreva essa história" needs the story that followed it.
+        rest
+    }
+
+    /// For the model: what is already done.
+    pub(crate) fn note(&self) -> String {
+        let done: Vec<String> = self.parts.iter().filter_map(|p| match &p.state {
+            State::Done(result) => Some(format!("\"{}\" ({result})", p.text)),
+            _ => None,
+        }).collect();
+        if done.is_empty() { String::new() } else { format!("Already done while the user spoke, never repeat: {}.", done.join("; ")) }
+    }
+}
+
+/// The user's events, with the parts of a spoken sentence set aside so that none gets lost
+/// while the agent is busy with an earlier one.
+pub(crate) struct Ears<'a> {
+    rx: &'a mut Receiver<SteerEvent>,
+    parts: Vec<SteerEvent>,
+    /// The sentence that the agent works on.
+    utterance: Option<u64>,
+    /// Other sentences that ask for nothing. They don't interrupt the work.
+    pub told: Vec<String>,
+}
+
+impl<'a> Ears<'a> {
+    pub(crate) fn new(rx: &'a mut Receiver<SteerEvent>, utterance: Option<u64>) -> Self {
+        Self { rx, parts: Vec::new(), utterance, told: Vec::new() }
+    }
+
+    fn keep(&mut self, mut ev: SteerEvent) -> SteerEvent {
+        if ev.signal == SteerSignal::Part {
+            self.parts.push(ev.clone());
+        } else if ev.is_user_intent() && ev.is_final && ev.utterance.is_some() && ev.utterance != self.utterance && speech::is_story(&ev.text) {
+            self.told.push(ev.text.clone());
+            ev.source = buadive_core::SteerSource::SystemRecovery;
+        }
+        ev
+    }
+
+    pub(crate) async fn recv(&mut self) -> Result<SteerEvent, RecvError> {
+        let ev = self.rx.recv().await?;
+        Ok(self.keep(ev))
+    }
+
+    pub(crate) fn try_recv(&mut self) -> Result<SteerEvent, TryRecvError> {
+        let ev = self.rx.try_recv()?;
+        Ok(self.keep(ev))
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.rx.is_empty()
+    }
+
+    /// Hands the parts of this utterance over to `live`.
+    pub(crate) fn tell(&mut self, live: &mut Live, utterance: Option<u64>) {
+        self.utterance = utterance;
+        for ev in self.parts.drain(..).filter(|ev| ev.utterance == utterance) {
+            live.hear(&ev);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn heard(sentence: &str) -> Live {
+        let (mut live, mut so_far) = (Live::default(), String::new());
+        for (i, p) in speech::parts(sentence).into_iter().enumerate() {
+            so_far = speech::join_parts([so_far.as_str(), &p.text]);
+            live.hear(&SteerEvent::part(p.text, so_far.clone(), i));
+        }
+        live
+    }
+
+    #[test]
+    fn the_flower_is_drawn_and_painted_during_the_sentence() {
+        let ran = [("open_app", json!({"app": "paint"}))];
+        let mut live = heard("Abra o Paint e desenhe uma flor e");
+        assert_eq!(live.next(&ran, None), Next::Think(1), "Paint is already open");
+        assert_eq!(live.text(1), "desenhe uma flor");
+        live.done(1, "Flor desenhada");
+        assert_eq!(live.next(&ran, None), Next::Nothing);
+        // The sentence ended. Only painting is left.
+        let rest = live.finish("Abra o Paint e desenhe uma flor e pinte ela de rosa.", &ran, None);
+        assert_eq!(rest.todo, ["pinte ela de rosa."]);
+        assert!(live.note().contains("Flor desenhada"));
+        assert!(live.finish("Abra o Paint e desenhe uma flor.", &ran, None).todo.is_empty());
+    }
+
+    #[test]
+    fn a_question_is_answered_while_a_story_follows() {
+        let mut live = heard("Qual é o meu estilo de música favorito? Ontem eu fui na casa da minha avó. Ela fez um bolo.");
+        assert_eq!(live.next(&[], None), Next::Think(0));
+        live.done(0, "Sertanejo");
+        assert_eq!(live.next(&[], None), Next::Nothing, "a story asks for nothing");
+        let rest = live.finish("Qual é o meu estilo de música favorito? Ontem eu fui na casa da minha avó. Ela fez um bolo.", &[], None);
+        assert!(rest.todo.is_empty() && rest.told.contains("avó"));
+    }
+
+    #[test]
+    fn a_search_runs_locally_and_a_close_waits_for_the_end() {
+        let mut live = heard("Abra a Wikipédia e pesquise sobre cachorros e me conte o que achou");
+        let ran = [("open_url", json!({"url": "https://pt.wikipedia.org/"}))];
+        assert_eq!(live.next(&ran, None), Next::Local("pesquise sobre cachorros no wikipedia".into()));
+        assert_eq!(live.next(&ran, None), Next::Think(2));
+        assert_eq!(heard("Fecha a aba e abre o Discord").next(&[], None), Next::Local("abre o discord".into()));
+
+        let mut live = heard("Escreva essa história no bloco de notas. Era uma vez um gato.");
+        assert_eq!(live.next(&[], None), Next::Think(0));
+        live.hold(0);
+        let rest = live.finish("Escreva essa história no bloco de notas. Era uma vez um gato.", &[], None);
+        assert_eq!(rest.todo.len(), 2, "the story belongs to the request: {rest:?}");
+    }
+}

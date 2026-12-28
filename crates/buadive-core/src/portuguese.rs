@@ -4,11 +4,11 @@
 //! Only whole commands with one clear meaning are rewritten. Anything else returns
 //! `None` and goes to the selected model as spoken.
 
-const FILLERS: &[&str] = &[
+pub(crate) const FILLERS: &[&str] = &[
     "por favor", "por gentileza", "eu quero que voce", "eu queria que voce", "quero que voce", "gostaria que voce", "eu gostaria que voce",
     "preciso que voce", "eu preciso que voce", "da pra voce", "da para voce", "da pra", "da para", "tem como voce", "tem como",
     "voce pode", "voce consegue", "sera que voce pode", "voce poderia", "pode", "poderia", "consegue",
-    "agora", "entao", "ai", "ei", "oi", "ok", "okay", "ta", "ta bom", "bom", "beleza", "certo", "hum", "ah", "e",
+    "jarvis", "bua dive", "agora", "entao", "ai", "ei", "olha so", "escuta", "oi", "ok", "okay", "ta", "ta bom", "bom", "beleza", "certo", "hum", "ah", "e",
 ];
 const TRAILERS: &[&str] = &["por favor", "por gentileza", "pra mim", "para mim", "ai", "agora", "aqui", "entao"];
 
@@ -24,7 +24,17 @@ const INFINITIVES: &[(&str, &str)] = &[
     ("minimizar", "minimiza"), ("maximizar", "maximiza"), ("dar", "da"), ("digitar", "digita"), ("escrever", "escreve"),
     ("mandar", "manda"), ("enviar", "envia"), ("ler", "le"), ("ver", "ve"), ("mostrar", "mostra"), ("resumir", "resume"),
     ("baixar", "baixa"), ("comprar", "compra"), ("curtir", "curte"), ("comentar", "comenta"), ("apagar", "apaga"),
-    ("excluir", "exclui"), ("focar", "foca"), ("criar", "cria"), ("fazer", "faz"), ("explicar", "explica"), ("traduzir", "traduz"),
+    ("excluir", "exclui"), ("focar", "foca"), ("desenhar", "desenha"), ("pintar", "pinta"), ("colorir", "colore"), ("responder", "responde"),
+    ("dizer", "diz"), ("falar", "fala"), ("calcular", "calcula"), ("somar", "some"), ("contar", "conte"), ("organizar", "organiza"), ("limpar", "limpa"),
+    ("mover", "move"), ("renomear", "renomeia"), ("instalar", "instala"), ("desinstalar", "desinstala"), ("configurar", "configura"), ("ligar", "liga"),
+    ("desligar", "desliga"), ("marcar", "marque"), ("agendar", "agende"), ("lembrar", "lembra"), ("verificar", "verifica"), ("conferir", "confere"),
+    ("analisar", "analisa"), ("comparar", "compara"), ("corrigir", "corrige"), ("melhorar", "melhora"), ("mudar", "muda"), ("trocar", "troca"),
+    ("adicionar", "adiciona"), ("remover", "remove"), ("inserir", "insere"), ("preencher", "preenche"), ("girar", "gira"), ("arrastar", "arrasta"),
+    ("jogar", "joga"), ("testar", "testa"), ("executar", "executa"), ("rodar", "roda"), ("compartilhar", "compartilha"), ("encerrar", "encerra"),
+    ("informar", "informa"), ("descobrir", "descobre"), ("achar", "acha"), ("encontrar", "encontra"), ("olhar", "olha"), ("ouvir", "ouve"),
+    ("assistir", "assiste"), ("montar", "monta"), ("gerar", "gera"), ("anotar", "anota"), ("listar", "liste"), ("avisar", "avisa"),
+    ("perguntar", "pergunta"), ("chamar", "chama"), ("publicar", "publica"), ("postar", "posta"), ("deletar", "deleta"), ("terminar", "termina"),
+    ("finalizar", "finaliza"), ("pagar", "paga"), ("escolher", "escolhe"), ("reescrever", "reescreve"), ("criar", "cria"), ("fazer", "faz"), ("explicar", "explica"), ("traduzir", "traduz"),
 ];
 
 const OPEN: &[&str] = &[
@@ -59,7 +69,7 @@ const STATE: &[&str] = &[
 const ARTICLES: &[&str] = &["o", "a", "os", "as", "um", "uma", "meu", "minha", "meus", "minhas", "no", "na", "do", "da", "em", "por"];
 
 /// Verbs that show a second instruction follows, so the phrase isn't one command.
-const NEXT_STEP: &[&str] = &[
+pub(crate) const NEXT_STEP: &[&str] = &[
     "abra", "abre", "clique", "clica", "toque", "toca", "coloque", "coloca", "escreva", "escreve", "digite", "digita",
     "mande", "manda", "envie", "envia", "feche", "fecha", "copie", "copia", "cole", "cola", "baixe", "baixa", "leia", "le",
     "resuma", "resume", "me", "depois", "pesquise", "pesquisa", "procure", "procura", "selecione", "seleciona", "entre", "entra",
@@ -69,7 +79,7 @@ const NEXT_STEP: &[&str] = &[
     "acesse", "acessa", "vai", "va", "inicie", "inicia", "aumente", "aumenta", "diminua", "diminui", "abaixe", "abaixa", "pause", "pausa", "aperte", "aperta", "atualize", "atualiza", "bote", "bota",
 ];
 
-const JOINERS: &[&str] = &["e", "depois", "entao", "ai", "ja", "tambem"];
+pub(crate) const JOINERS: &[&str] = &["e", "depois", "entao", "ai", "ja", "tambem"];
 
 const BARE_VERBS: &[&str] = &[
     "pesquise", "pesquisa", "procure", "busque", "clique", "clica", "escreva", "digite", "digita", "mande", "abra", "abre", "selecione", "entra", "acesse", "acessa",
@@ -88,13 +98,14 @@ const AMOUNTS: &[&str] = &[
     "quinhentos", "seiscentos", "setecentos", "oitocentos", "novecentos", "mil",
 ];
 
-struct Words {
-    spoken: Vec<String>,
-    plain: Vec<String>,
+#[derive(Clone)]
+pub(crate) struct Words {
+    pub(crate) spoken: Vec<String>,
+    pub(crate) plain: Vec<String>,
 }
 
 impl Words {
-    fn new(text: &str) -> Self {
+    pub(crate) fn new(text: &str) -> Self {
         // How recognizers write names said with a Brazilian accent.
         let heard = |w: String| match fold(&w).as_str() {
             "ibei" | "ibay" | "ibey" | "ebei" | "ebey" | "ib" | "ibe" => "ebay".to_owned(),
@@ -168,11 +179,11 @@ impl Words {
         })
     }
 
-    fn slice(&self, from: usize, to: usize) -> Self {
+    pub(crate) fn slice(&self, from: usize, to: usize) -> Self {
         Self { spoken: self.spoken[from..to].to_vec(), plain: self.plain[from..to].to_vec() }
     }
 
-    fn starts(&self, phrase: &str) -> Option<usize> {
+    pub(crate) fn starts(&self, phrase: &str) -> Option<usize> {
         let phrase: Vec<_> = phrase.split(' ').collect();
         (self.plain.len() >= phrase.len() && self.plain.iter().zip(&phrase).all(|(a, b)| a == b))
             .then_some(phrase.len())
@@ -242,7 +253,7 @@ impl Words {
         (thing, program)
     }
 
-    fn trimmed(mut self) -> Self {
+    pub(crate) fn trimmed(mut self) -> Self {
         loop {
             let before = self.plain.len();
             // Keep at least one word: "agora" alone is not a filler for nothing.
@@ -259,15 +270,15 @@ impl Words {
         }
     }
 
-    fn is_filler(&self) -> bool {
+    pub(crate) fn is_filler(&self) -> bool {
         self.plain.is_empty() || FILLERS.iter().filter_map(|p| self.starts(p)).any(|n| self.slice(n, self.plain.len()).is_filler())
     }
 
-    fn plain(&self) -> String {
+    pub(crate) fn plain(&self) -> String {
         self.plain.join(" ")
     }
 
-    fn spoken(&self) -> String {
+    pub(crate) fn spoken(&self) -> String {
         self.spoken.join(" ")
     }
 
@@ -276,7 +287,7 @@ impl Words {
     }
 }
 
-fn fold(word: &str) -> String {
+pub(crate) fn fold(word: &str) -> String {
     word.chars()
         .map(|c| match c {
             'á' | 'à' | 'â' | 'ã' => 'a',
@@ -379,6 +390,15 @@ pub fn settled_steps(partial: &str) -> Vec<String> {
 pub fn settled(partial: &str, started: bool) -> Vec<String> {
     let mut steps = split(partial);
     steps.pop();
+    runnable(partial, steps, started)
+}
+
+/// Like [`settled`] once the user paused, so the last step counts too.
+pub fn paused_steps(text: &str, started: bool) -> Vec<String> {
+    runnable(text, split(text), started)
+}
+
+fn runnable(partial: &str, mut steps: Vec<String>, started: bool) -> Vec<String> {
     // Keep only what may run mid-sentence: opening something and searching a site.
     let local = steps.iter().take_while(|s| canonical(s).is_some_and(|c| c.starts_with("open ") || c.starts_with("search "))).count();
     steps.truncate(local);
@@ -448,6 +468,10 @@ fn split(text: &str) -> Vec<String> {
             let (end, next) = rest.next_instruction().unwrap_or((rest.plain.len(), rest.plain.len()));
             let step = rest.slice(0, end);
             rest = rest.slice(next, rest.plain.len());
+            // "Jarvis," and "por favor" are no steps.
+            if step.is_filler() {
+                continue;
+            }
             let mut spoken = step.spoken();
             if let (Some(name), true) = (site, step.after(SEARCH).is_some() && searched_site(&spoken).is_none()) {
                 spoken = format!("{spoken} no {name}");
@@ -701,11 +725,25 @@ fn shortcut(plain: &str) -> Option<&'static str> {
 
 /// "move a barra para a direita", "tira a barrinha da frente": BUA Dive's own bar.
 fn move_bar(plain: &str) -> Option<String> {
+    // "Escreve lá em cima": only the place, nothing to write.
+    if let Some(spot) = ["escreve ", "escreva "].iter().find_map(|v| plain.strip_prefix(v)) {
+        let spot = spot.trim_start_matches("suas respostas ").trim_start_matches("a resposta ").trim_start_matches("as respostas ");
+        return match spot {
+            "em cima" | "la em cima" | "na parte de cima" | "no topo" => Some("move your text to top".into()),
+            "embaixo" | "em baixo" | "la embaixo" | "na parte de baixo" => Some("move your text to bottom".into()),
+            _ => None,
+        };
+    }
     let rest = ["move", "mova", "mover", "coloca", "coloque", "bota", "bote", "poe", "tira", "tire", "leva", "leve", "arrasta", "arraste"]
         .iter()
         .find_map(|verb| plain.strip_prefix(verb)?.strip_prefix(' '))?;
+    let text = ["o texto ", "seu texto ", "esse texto ", "a caixa de texto ", "essa caixa de texto ", "sua caixa de texto ", "a caixinha de texto ", "o balao ",
+        "a legenda ", "a resposta ", "as respostas ", "suas respostas ", "a sua resposta "].iter().find_map(|w| rest.strip_prefix(w));
     let rest = ["a ", "sua ", "essa ", "esta "].iter().find_map(|w| rest.strip_prefix(w)).unwrap_or(rest);
-    let rest = ["barrinha", "abinha", "barra"].iter().find_map(|name| rest.strip_prefix(name))?.trim_start();
+    let rest = match text {
+        Some(rest) => rest,
+        None => ["barrinha", "abinha", "barra"].iter().find_map(|name| rest.strip_prefix(name))?.trim_start(),
+    };
     let rest = ["do bua dive ", "do app ", "do aplicativo ", "de cima "]
         .iter()
         .find_map(|w| rest.strip_prefix(w))
@@ -715,11 +753,13 @@ fn move_bar(plain: &str) -> Option<String> {
         "para a esquerda" | "pra esquerda" | "na esquerda" | "para o lado esquerdo" | "pro lado esquerdo" | "do lado esquerdo" => "left",
         "para o canto direito" | "pro canto direito" | "no canto direito" => "top right",
         "para o canto esquerdo" | "pro canto esquerdo" | "no canto esquerdo" => "top left",
+        "para o canto de baixo" | "no canto de baixo" | "no canto inferior direito" | "para o canto inferior direito" => "bottom right",
+        "no canto inferior esquerdo" | "para o canto inferior esquerdo" => "bottom left",
         "para baixo" | "pra baixo" | "embaixo" | "em baixo" | "la embaixo" | "da frente" | "do caminho" | "dai" | "de cima" | "das abas" => "bottom",
         "para cima" | "pra cima" | "em cima" | "la em cima" | "para o meio" | "pro meio" | "no meio" | "para o centro" | "pro centro" => "top",
         _ => return None,
     };
-    Some(format!("move your bar to {spot}"))
+    Some(format!("move your {} to {spot}", if text.is_some() { "text" } else { "bar" }))
 }
 
 #[cfg(test)]
@@ -746,6 +786,9 @@ mod tests {
             ("Move a barra para a direita", "move your bar to right"),
             ("Tira essa abinha da frente", "move your bar to bottom"),
             ("Coloca a barrinha no canto esquerdo", "move your bar to top left"),
+            ("Coloca o texto em cima", "move your text to top"),
+            ("Jarvis, escreve lá em cima", "move your text to top"),
+            ("Move a caixa de texto para a direita", "move your text to right"),
             ("Pausa o vídeo.", "pause video"),
             ("Pesquisa receita de pão no YouTube", "search youtube for receita de pão"),
             ("Pesquise no Google como instalar mods", "search google for como instalar mods"),
@@ -824,6 +867,8 @@ mod tests {
         assert!(ready_steps("abre o youtube", false).is_empty());
         assert_eq!(growing_name("abre o brave e entra no youtube").as_deref(), Some("entra no youtube"));
         assert_eq!(growing_name("entra no youtube music"), None);
+        assert_eq!(ready_steps("Jarvis, abra a Wikipédia", false), ["abra a wikipédia"]);
+        assert_eq!(steps("Abra a calculadora, por favor"), ["abra a calculadora"]);
         let search = "abre o youtube e procura receita de bolo e clica no primeiro";
         assert_eq!(ready_steps(search, false), ["procura receita de bolo no youtube"]);
         assert_eq!(ready_steps(search, true), ["abre o youtube", "procura receita de bolo no youtube"]);

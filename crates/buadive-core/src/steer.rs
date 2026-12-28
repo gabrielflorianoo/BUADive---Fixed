@@ -31,6 +31,9 @@ pub enum SteerSignal {
     /// An app or site named in a sentence that is still being spoken. Only starts a new
     /// task. A running one ignores it and waits for the whole sentence.
     FirstStep,
+    /// A part of a sentence that is still being spoken, complete because the next one began.
+    /// `revision` counts the parts and `stable_prefix` holds the sentence up to its end.
+    Part,
     DirectLocal,
     AppendDependency,
     ParallelPrep,
@@ -192,6 +195,12 @@ impl SteerEvent {
         Self { signal: SteerSignal::FirstStep, ..Self::voice_partial(command.clone(), command, words) }
     }
 
+    pub fn part(text: impl Into<String>, so_far: impl Into<String>, index: usize) -> Self {
+        let text = text.into();
+        let words = text.split_whitespace().count();
+        Self { signal: SteerSignal::Part, stable_prefix: so_far.into(), revision: index as u64, ..Self::voice_partial(text.clone(), text, words) }
+    }
+
     pub fn speech_pause(heard: impl Into<String>) -> Self {
         Self { signal: SteerSignal::SpeechPause, ..Self::prepare_session(heard) }
     }
@@ -309,7 +318,7 @@ impl SteerEvent {
     }
 
     pub fn is_user_intent(&self) -> bool {
-        self.signal != SteerSignal::FirstStep && matches!(
+        !matches!(self.signal, SteerSignal::FirstStep | SteerSignal::Part) && matches!(
             self.source,
             SteerSource::VoicePartial
                 | SteerSource::VoiceFinal

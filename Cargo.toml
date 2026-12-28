@@ -36,9 +36,14 @@ cpal = "0.15"
 tiny-skia = "0.11"
 keyframe = "1.1"
 fontdue = "0.9"
-clap = { version = "4.5", features = ["derive"] }
+clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 arboard = "3.4"
-rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
+# Only what the companion window uses: no media player, spell checker, developer tools, web or Mac parts.
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = [
+    "accessibility", "autohint", "cpu-boot", "css-grid", "desktop-shell", "full-runtime", "icons", "json", "layer-effects",
+    "partial-damage", "png", "retained-paint", "svg-raster", "text-edit", "text-full", "tt-hinting", "uber-shaders",
+    "virtual-list", "wgsl-compiler",
+] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["shell-layout"] }
 rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", features = ["slim-web-icons"] }
 windows = { version = "0.58", features = [
@@ -69,8 +74,36 @@ buadive-providers = { path = "crates/buadive-providers" }
 buadive-voice = { path = "crates/buadive-voice" }
 buadive-agent = { path = "crates/buadive-agent" }
 
+# Small by default. What runs on every frame, sound or picture stays fast.
 [profile.release]
-opt-level = 3
-lto = "thin"
+opt-level = "s"
+lto = "fat"
 codegen-units = 1
 strip = "symbols"
+
+[profile.release.package.buadive-voice]
+opt-level = 3
+
+[profile.release.package.buadive-cursor]
+opt-level = 3
+
+[profile.release.package.tiny-skia]
+opt-level = 3
+
+[profile.release.package.tiny-skia-path]
+opt-level = 3
+
+[profile.release.package.fontdue]
+opt-level = 3
+
+[profile.release.package.zune-jpeg]
+opt-level = 3
+
+[profile.release.package.image]
+opt-level = 3
+
+[profile.release.package.rune-cpu-boot]
+opt-level = 3
+
+[profile.release.package.rune-text-raster]
+opt-level = 3

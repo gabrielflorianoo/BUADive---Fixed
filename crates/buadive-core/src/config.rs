@@ -474,6 +474,12 @@ pub struct AppConfig {
     /// Write the agent's replies in a text bubble instead of the notch.
     #[serde(default = "default_true")]
     pub reply_bubble: bool,
+    /// Also write what the agent is about to do, above the result.
+    #[serde(default = "default_true")]
+    pub reply_thoughts: bool,
+    /// The cheap model plans the next part while the current one is being done.
+    #[serde(default = "default_true")]
+    pub think_ahead: bool,
     /// A second, cheap model describes the screen after each change.
     #[serde(default = "default_true")]
     pub screen_watcher: bool,
@@ -506,6 +512,8 @@ impl Default for AppConfig {
             network_health_monitoring: true,
             screen_watcher: true,
             reply_bubble: true,
+            reply_thoughts: true,
+            think_ahead: true,
             notch_mode: NotchMode::Compact,
             hotkeys: HotkeyConfig::default(),
             voice: VoiceConfig::default(),

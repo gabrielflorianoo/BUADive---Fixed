@@ -171,7 +171,7 @@ struct NotchWindowState {
     scale: f32,
     last_screen_w: i32,
     wave: [f32; 16],
-    timer_running: bool,
+    pace_ms: u32,
     stop_flash_until: Option<Instant>,
     drag: Option<Drag>,
 }
@@ -196,7 +196,7 @@ fn state_slot() -> &'static Arc<parking_lot::Mutex<Option<NotchWindowState>>> {
 fn bua_logo_pixmap() -> &'static Pixmap {
     static LOGO: OnceLock<Pixmap> = OnceLock::new();
     LOGO.get_or_init(|| {
-        let raw = include_bytes!(concat!(env!("OUT_DIR"), "/logo.rgba"));
+        let raw = crate::LOGO_RGBA;
         let mut pix = Pixmap::new(256, 256).expect("256x256 logo pixmap");
         let dst = pix.data_mut();
         // Convert straight RGBA (from build.rs) -> premultiplied RGBA (required by tiny_skia!)
@@ -235,7 +235,7 @@ pub fn spawn_dynamic_notch(shared: Arc<NotchShared>) -> Result<()> {
         scale: 1.0,
         last_screen_w: 0,
         wave: [0.0; 16],
-        timer_running: false,
+        pace_ms: 0,
         stop_flash_until: None,
         drag: None,
     });
@@ -631,18 +631,38 @@ fn keep_notch_always_on_top(hwnd: HWND, force_redraw: bool) {
     }
 }
 
-fn ensure_timer(hwnd: HWND, st: &mut NotchWindowState, run: bool) {
-    if run && !st.timer_running {
-        unsafe {
-            let _ = SetTimer(hwnd, TIMER_ANIM_ID, 16, None);
-        }
-        st.timer_running = true;
-    } else if !run && st.timer_running {
-        unsafe {
-            let _ = KillTimer(hwnd, TIMER_ANIM_ID);
-        }
-        st.timer_running = false;
+/// How often the bar is drawn. Only a bar that changes size needs every frame: while it just
+/// listens to silence or waits for the model, fewer pictures look the same and leave the
+/// processor to the voice and to the other programs.
+const EVERY_FRAME_MS: u32 = 16;
+const LIVELY_MS: u32 = 33;
+const QUIET_MS: u32 = 100;
+
+fn frame_pace(settled: bool, lively: bool) -> u32 {
+    match (settled, lively) {
+        (false, _) => EVERY_FRAME_MS,
+        (true, true) => LIVELY_MS,
+        (true, false) => QUIET_MS,
     }
+}
+
+fn ensure_timer(hwnd: HWND, st: &mut NotchWindowState, run: bool) {
+    set_pace(hwnd, st, if run { EVERY_FRAME_MS } else { 0 });
+}
+
+/// Zero stops the timer.
+fn set_pace(hwnd: HWND, st: &mut NotchWindowState, pace_ms: u32) {
+    if st.pace_ms == pace_ms {
+        return;
+    }
+    unsafe {
+        if pace_ms == 0 {
+            let _ = KillTimer(hwnd, TIMER_ANIM_ID);
+        } else {
+            let _ = SetTimer(hwnd, TIMER_ANIM_ID, pace_ms, None);
+        }
+    }
+    st.pace_ms = pace_ms;
 }
 
 fn toggle_mic(hwnd: HWND) {
@@ -1108,7 +1128,12 @@ fn tick_notch_animation(hwnd: HWND) {
                 || (!pref_compact && detailed_output_fresh);
             if !st.expanded || !keep_ticking {
                 ensure_timer(hwnd, st, false);
+            } else {
+                let lively = speaking || live.running || cli_booting || mic_feedback || live.action_flash.is_some();
+                set_pace(hwnd, st, frame_pace(true, lively));
             }
+        } else {
+            set_pace(hwnd, st, frame_pace(false, true));
         }
     }
     render_and_present(hwnd);
@@ -2651,4 +2676,17 @@ pub fn preview(path: &str) -> Result<()> {
     .ok_or_else(|| anyhow!("Could not paint expanded notch"))?
     .save_png(&exp_path)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod pace_tests {
+    use super::*;
+
+    #[test]
+    fn a_still_bar_is_drawn_less_often() {
+        assert_eq!(frame_pace(false, false), EVERY_FRAME_MS);
+        assert_eq!(frame_pace(true, true), LIVELY_MS);
+        assert_eq!(frame_pace(true, false), QUIET_MS);
+        assert!(QUIET_MS <= 100, "a voice must show up on the bar at once");
+    }
 }

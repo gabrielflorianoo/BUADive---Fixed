@@ -607,14 +607,20 @@ fn run_continuous_listening(
             if let Some(worker) = precise.as_deref_mut().filter(|w| w.available()) {
                 if opening.checking {
                     // The precise model is reading the part of the sentence said so far.
-                    if let Some(text) = worker.peek().map(str::to_owned) {
+                    if let Some(text) = worker.peek().map(buadive_core::speech::fix_names) {
                         tracing::info!("Heard so far: {text:?}");
                         opening.answer(&text, phrase.len());
                         worker.cancel();
                     }
                 } else if quiet_frames >= COMMAND_PAUSE_FRAMES {
                     // "Abra a calculadora" needs no more words. Longer requests get the full pause.
-                    command_done = worker.peek().is_some_and(buadive_core::portuguese::is_complete_command);
+                    if let Some(text) = worker.peek().map(buadive_core::speech::fix_names) {
+                        command_done = buadive_core::portuguese::is_complete_command(&text);
+                        if !command_done {
+                            // Probably the end. Begin now, and let the full pause confirm it.
+                            opening.paused(&text);
+                        }
+                    }
                 }
                 if voiced && !opening.checking {
                     // Still talking: the early attempt is missing words.
@@ -728,13 +734,18 @@ fn run_continuous_listening(
                         }
                     }
                 }
+                let mut heard: Vec<SteerEvent> = Vec::new();
                 while let Some(command) = opening.next(&last_partial, voiced) {
+                    heard.push(SteerEvent::first_step(command));
+                }
+                heard.extend(opening.next_parts());
+                for event in heard {
                     if speech_epoch == hub.cancel_epoch()
-                        && !speech_guard.is_likely_self_echo(&command, false)
+                        && !speech_guard.is_likely_self_echo(&event.text, false)
                         && speaker_verifier.verify(&utterance_pcm, false).should_accept_for_capture()
                     {
-                        tracing::info!("Running while the user speaks: {command:?}");
-                        hub.send(SteerEvent::first_step(command).in_session(session).in_utterance(utterance));
+                        tracing::info!("Heard while the user speaks: {:?}", event.text);
+                        hub.send(event.in_session(session).in_utterance(utterance));
                     }
                 }
             }
@@ -774,7 +785,8 @@ fn run_continuous_listening(
                 };
 
                 if !chosen_raw.is_empty() && !is_filler_noise(&chosen_raw) {
-                    let is_stop = is_cancel_command(&chosen_raw);
+                    let chosen_raw = buadive_core::speech::fix_names(&chosen_raw);
+                    let is_stop = is_cancel_command(&chosen_raw) || buadive_core::speech::is_stop_all(&chosen_raw);
                     let spk = speaker_verifier.verify(&utterance_pcm, is_stop);
                     let echo = speech_guard.is_likely_self_echo(&chosen_raw, is_stop);
                     let corr = if contextual_correction {
@@ -786,7 +798,7 @@ fn run_continuous_listening(
                             applied_replacements: Vec::new(),
                         }
                     };
-                    let chosen = corr.corrected;
+                    let chosen = buadive_core::speech::fix_names(&corr.corrected);
                     tracing::info!(
                         "Voice utterance finalized: {:?} (speaker={:?}, echo={})",
                         chosen,
@@ -872,6 +884,13 @@ struct Opening {
     steps: Vec<String>,
     /// A name that may still grow, and how much audio the check that heard it covered.
     growing: Option<(String, usize)>,
+    /// Complete parts of any kind, for the agent to think about, and how many it already has.
+    parts: Vec<buadive_core::speech::Part>,
+    /// Parts in the check before, to send only what two checks heard alike.
+    before: Vec<String>,
+    parts_sent: usize,
+    /// Something in the sentence is an order or a question.
+    asked: bool,
 }
 
 impl Opening {
@@ -880,11 +899,11 @@ impl Opening {
     /// one takes, and stops early when the sentence asks for nothing that can run now.
     fn should_check(&mut self, live: &str, samples: usize) -> bool {
         const FIRST: usize = 14_400;
-        const MORE: usize = 5_120;
-        let dictation = self.checks >= 3 && self.sent == 0 && self.steps.is_empty() && self.growing.is_none()
-            && !buadive_core::portuguese::may_act_early(live);
-        if self.checking || self.checks >= 16 || dictation || samples < FIRST || live.split_whitespace().count() < 2
-            || samples < self.checked + MORE || samples < self.answered + self.cost / 2
+        // Long sentences take longer to read, so they are read less often.
+        let more = (samples / 10).max(5_120);
+        let dictation = self.checks >= 3 && self.sent == 0 && !self.asked && !buadive_core::portuguese::may_act_early(live);
+        if self.checking || self.checks >= 40 || dictation || samples < FIRST || live.split_whitespace().count() < 2
+            || samples < self.checked + more || samples < self.answered + self.cost / 2
         {
             return false;
         }
@@ -901,6 +920,14 @@ impl Opening {
         self.cost = samples.saturating_sub(self.checked);
         self.answered = samples;
         self.steps = ready_steps(text, self.sent > 0);
+        self.asked |= buadive_core::speech::parts(text).iter().any(|p| p.asks);
+        let bare = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+        let settled = buadive_core::speech::settled_parts(text);
+        let alike = settled.iter().zip(&self.before).take_while(|(p, before)| bare(&p.text) == **before).count();
+        self.before = settled.iter().map(|p| bare(&p.text)).collect();
+        if alike > self.parts_sent {
+            self.parts = settled[..alike].to_vec();
+        }
         // "YouTube" runs once 0.3 s more speech did not turn it into "YouTube Music".
         let name = growing_name(text);
         match (&self.growing, name) {
@@ -911,6 +938,28 @@ impl Opening {
             }
             (_, now) => self.growing = now.map(|n| (n, self.checked)),
         }
+    }
+
+    /// The user stopped for a moment and the whole recording was read.
+    fn paused(&mut self, text: &str) {
+        if buadive_core::portuguese::is_unfinished(text) {
+            return;
+        }
+        self.steps = buadive_core::portuguese::paused_steps(text, self.sent > 0);
+        self.parts = buadive_core::speech::parts(text);
+    }
+
+    /// Parts that the agent does not have yet, each with the sentence up to its end.
+    fn next_parts(&mut self) -> Vec<SteerEvent> {
+        if self.parts.len() <= self.parts_sent || !self.parts.iter().any(|p| p.asks) {
+            return Vec::new();
+        }
+        let new = (self.parts_sent..self.parts.len()).map(|i| {
+            let so_far = buadive_core::speech::join_parts(self.parts[..=i].iter().map(|p| p.text.as_str()));
+            SteerEvent::part(self.parts[i].text.clone(), so_far, i)
+        }).collect();
+        self.parts_sent = self.parts.len();
+        new
     }
 
     /// The next part to run. Live text is trusted only for the name of an app or site,
@@ -973,6 +1022,26 @@ fn names_run_as_soon_as_the_precise_model_hears_them() {
     o.answer("Abre o YouTube e procura receita de bolo e clica", 3 * second + 5000);
     assert_eq!(o.next("", true).as_deref(), Some("procura receita de bolo no youtube"));
 
+    // Anything else goes to the agent as soon as the next part begins, or at a pause.
+    let mut o = Opening::default();
+    assert!(o.should_check("abra o paint e", second));
+    o.answer("Abra o Paint te e desenhe uma flor e pinte", 2 * second);
+    assert!(o.next_parts().is_empty(), "heard only once");
+    o.answer("Abra o Paint e desenhe uma flor e pinte", 2 * second);
+    assert!(o.next_parts().is_empty());
+    o.answer("Abra o Paint e desenhe uma flor e pinte ela", 2 * second);
+    let parts: Vec<_> = o.next_parts().into_iter().map(|e| (e.text, e.stable_prefix, e.revision)).collect();
+    assert_eq!(parts, [("Abra o Paint".into(), "Abra o Paint".into(), 0), ("desenhe uma flor".to_string(), "Abra o Paint, desenhe uma flor".to_string(), 1)]);
+    assert!(o.next_parts().is_empty());
+    o.paused("Abra o Paint e desenhe uma flor e pinte de");
+    assert!(o.next_parts().is_empty(), "more words must follow");
+    o.paused("Abra o Paint e desenhe uma flor e pinte ela de rosa.");
+    assert_eq!(o.next_parts()[0].text, "pinte ela de rosa.");
+    // A search runs at the pause too.
+    let mut o = Opening::default();
+    o.paused("Abre a Wikipédia e pesquisa sobre cachorros.");
+    assert_eq!([o.next("", false).unwrap(), o.next("", false).unwrap()], ["abre a wikipédia", "pesquisa sobre cachorros no wikipedia"]);
+
     // Dictation and small talk stop costing processor time after three checks.
     let (mut o, mut checks) = (Opening::default(), 0);
     for i in 2..40 {
@@ -992,7 +1061,7 @@ fn is_cancel_command(text: &str) -> bool {
         .trim()
         .to_ascii_lowercase();
     matches!(clean.as_str(), "stop" | "cancel" | "abort" | "stop now" | "cancel that"
-        | "pare" | "pare agora" | "cancele" | "cancela" | "cancelar" | "abortar")
+        | "pare" | "pare agora" | "para tudo" | "pare tudo" | "parar tudo" | "cancela tudo" | "cancele tudo" | "cancele" | "cancela" | "cancelar" | "abortar")
 }
 
 fn same_transcript(a: &str, b: &str) -> bool {

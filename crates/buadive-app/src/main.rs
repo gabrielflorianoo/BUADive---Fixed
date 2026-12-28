@@ -26,6 +26,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// The logo that build.rs prepares, 256 by 256. Kept here once for the window and the bar.
+pub(crate) static LOGO_RGBA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/logo.rgba"));
+
 #[derive(Parser)]
 #[command(
     name = "buadive",
@@ -337,7 +340,16 @@ fn run_gui(rt: tokio::runtime::Runtime) -> Result<()> {
                     if runner.status().running || !runner.opens_something(&ev) { continue; }
                     ev
                 }
-                Ok(ev) if ev.is_user_intent() => ev,
+                // Any other complete part of a sentence starts the work too, if it asks for something.
+                Ok(ev) if ev.signal == SteerSignal::Part => {
+                    if runner.status().running || !buadive_core::speech::parts(&ev.text).iter().any(|p| p.asks) { continue; }
+                    ev
+                }
+                Ok(ev) if ev.is_user_intent() => {
+                    // Both are carried out by `obey_stop_and_quit`.
+                    if ev.is_final && (buadive_core::speech::is_quit(&ev.text) || buadive_core::speech::is_stop_all(&ev.text)) { continue; }
+                    ev
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 _ => continue,
             };
@@ -360,6 +372,8 @@ fn run_gui(rt: tokio::runtime::Runtime) -> Result<()> {
         }
     });
 
+    let quit = Arc::new(tokio::sync::Notify::new());
+    rt.spawn(obey_stop_and_quit(hub.clone(), harness.clone(), Arc::clone(&quit)));
     let mic = voice.clone();
     rt.spawn(harness.eye.clone().watch(harness.clone(), Arc::clone(&cfg), move || mic.is_listening()));
 
@@ -381,16 +395,58 @@ fn run_gui(rt: tokio::runtime::Runtime) -> Result<()> {
         runtime: rt.handle().clone(),
         open_companion_signal: open_companion,
         new_session_signal,
+        quit,
     });
 
+    let helpers = deps.harness.eye.clone();
     companion::run_rune_companion(deps);
 
     notch::release_shortcut();
     voice.shutdown();
-    rt.block_on(providers.shutdown_all());
+    rt.block_on(async { tokio::join!(providers.shutdown_all(), helpers.close_helper()) });
     let result = updates::finish();
     if let Err(e) = &result { package::report_error(e); }
     result
+}
+
+/// "Para tudo" drops the task and everything waiting. "Feche o BUA Dive" ends the program, after
+/// the rest of the sentence is done if it asked for more.
+async fn obey_stop_and_quit(hub: SteeringHub, harness: AgentHarness, quit: Arc<tokio::sync::Notify>) {
+    use buadive_core::speech::{is_quit, is_stop_all, parts};
+    let mut events = hub.subscribe();
+    loop {
+        let ev = match events.recv().await {
+            Ok(ev) if ev.is_user_intent() && ev.is_final => ev,
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            _ => continue,
+        };
+        if is_stop_all(&ev.text) {
+            hub.request_cancel();
+            harness.set_status_text("Stopped everything");
+            buadive_cursor::reply::say("Parei tudo.");
+            continue;
+        }
+        let alone = is_quit(&ev.text);
+        if !alone && !parts(&ev.text).iter().any(|p| is_quit(&p.text)) {
+            continue;
+        }
+        if alone {
+            hub.request_cancel();
+        } else {
+            // "Salva o arquivo e feche o BUA Dive": the file first.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let begun = std::time::Instant::now();
+            while harness.status().running && begun.elapsed() < Duration::from_secs(120) {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+        buadive_cursor::reply::say("Até logo!");
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        quit.notify_one();
+        // The window normally ends the program. This is for a window that hangs.
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        std::process::exit(0);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

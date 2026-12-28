@@ -90,7 +90,7 @@ fn text_dim() -> Color { Color::srgb(0x73737C) }
 fn logo(size: f32) -> El {
     static IMAGE: std::sync::OnceLock<rune::Pixels> = std::sync::OnceLock::new();
     let pixels = IMAGE.get_or_init(|| rune::Pixels::from_rgba(256, 256,
-        include_bytes!(concat!(env!("OUT_DIR"), "/logo.rgba")).to_vec()));
+        crate::LOGO_RGBA.to_vec()));
     el().size(size,size).pixels(pixels)
 }
 
@@ -111,6 +111,8 @@ pub struct AppDeps {
     pub config: Arc<RwLock<AppConfig>>,
     pub runtime: tokio::runtime::Handle,
     pub open_companion_signal: Arc<AtomicBool>,
+    /// The user said that BUA Dive should close.
+    pub quit: Arc<tokio::sync::Notify>,
     pub new_session_signal: Arc<AtomicBool>,
 }
 
@@ -2468,11 +2470,45 @@ fn build_models_pane(s: &CompanionState, k: &Kit) -> El {
             ))
             .child(toggle_row(
                 "Replies on screen",
-                "Write what the agent says in a text bubble above the taskbar instead of in the notch.",
+                "Write what the agent says as text on the screen instead of in the notch.",
                 s.cfg_snapshot.reply_bubble,
                 "sw-reply-bubble",
                 |s: &mut CompanionState| {
                     s.cfg_snapshot.reply_bubble = !s.cfg_snapshot.reply_bubble;
+                    s.commit_config(true);
+                },
+                k,
+            ))
+            .child(toggle_row(
+                "Show what it is about to do",
+                "Write the next step in small letters above the result.",
+                s.cfg_snapshot.reply_thoughts,
+                "sw-reply-thoughts",
+                |s: &mut CompanionState| {
+                    s.cfg_snapshot.reply_thoughts = !s.cfg_snapshot.reply_thoughts;
+                    s.commit_config(true);
+                },
+                k,
+            ))
+            .child(toggle_row(
+                &format!("Reply position: {}", buadive_cursor::reply::place_name()),
+                "\"auto\" keeps clear of where you or the agent work. Click for the next place, or just say \"escreve em cima\".",
+                buadive_cursor::reply::place_name() != "auto",
+                "sw-reply-place",
+                |s: &mut CompanionState| {
+                    buadive_cursor::reply::set_place(buadive_cursor::reply::next_place());
+                    buadive_cursor::reply::say("Vou escrever aqui.");
+                    s.commit_config(true);
+                },
+                k,
+            ))
+            .child(toggle_row(
+                "Think ahead",
+                "A cheap model of the same provider plans the next part of a request while the current one is being done.",
+                s.cfg_snapshot.think_ahead,
+                "sw-think-ahead",
+                |s: &mut CompanionState| {
+                    s.cfg_snapshot.think_ahead = !s.cfg_snapshot.think_ahead;
                     s.commit_config(true);
                 },
                 k,
@@ -3220,6 +3256,11 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
                     }
                 });
             }
+            let (closing, quit) = (ready_handle.clone(), Arc::clone(&ready_deps.quit));
+            ready_deps.runtime.spawn(async move {
+                quit.notified().await;
+                closing.quit();
+            });
             let updates = ready_handle.clone();
             ready_deps.runtime.spawn(async move {
                 loop {
@@ -3293,8 +3334,9 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
                 let mut was_running = false;
                 let mut voice_state = None;
                 loop {
-                    tokio::time::sleep(Duration::from_millis(120)).await;
-                    let running = pulse_deps.harness.status().running;
+                    // Nothing moves while the agent rests, so look less often.
+                    tokio::time::sleep(Duration::from_millis(if was_active || was_running { 120 } else { 300 })).await;
+                    let running = pulse_deps.harness.live_status.read().running;
                     let listening = pulse_deps.voice.is_listening();
                     let open_req = pulse_deps
                         .open_companion_signal

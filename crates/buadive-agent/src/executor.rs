@@ -7,7 +7,7 @@ use buadive_cursor::{
     focus_window_by_hwnd, foreground_window_rect, front_app_window, generate_arc_points, generate_ellipse_points,
     generate_star_points, hold_key, hover_point, manage_window_hwnd, mouse_click,
     mouse_drag_cancellable, mouse_scroll, relative_move, same_app_window, screen_area, screen_pixel, send_hotkey, shell_surface_at, stroke_path, show_screen_annotations,
-    type_unicode_text, wait_for_visual_transition, wait_for_visual_transition_cancellable, window_origin, window_title,
+    type_unicode_text, wait_for_visual_transition, wait_for_visual_transition_cancellable, window_origin, window_title, caret_area,
     AnnotationItem, AppCatalog, BatchCursorScope, ClipboardContent, CursorAnimator, DragOptions,
     EaseCurve, MouseButton, ScreenPrint, ScreenResolution, ScreenshotScope, WindowAction,
 };
@@ -79,6 +79,8 @@ pub(crate) fn action_label(tool: &str) -> &'static str {
         "annotate_screen" | "highlight" => "Highlighting",
         "clear_annotations" => "Clearing highlights",
         "move_notch" => "Moving my bar",
+        "move_reply" => "Moving my text",
+        "listen" => "Listening",
         "inspect" => "Reading controls",
         "wait" | "watch_dom" => "Watching for changes",
         "memory_save" => "Saving memory",
@@ -261,6 +263,10 @@ impl ToolExecutor {
         let mut uia_rev_rx = self.uia_signal.as_ref().map(|s| s.subscribe());
 
         let window = last_snap.map_or(0, |s| s.window.hwnd);
+        // The text on the screen steps aside before the agent works there.
+        if let Some(area) = working_area(tool, args, last_snap) {
+            buadive_cursor::reply::keep_clear(&[area]);
+        }
         let front_before = front_app_window();
         self.made().place(None);
         let mut drawn_area = None;
@@ -1685,6 +1691,16 @@ impl ToolExecutor {
                 output = format!("BUA Dive's bar is now at {to}. It no longer covers its old place.");
             }
 
+            "move_reply" => {
+                let to = args["to"].as_str().or_else(|| args["position"].as_str()).unwrap_or("");
+                let moved = if args["keep"] == true { buadive_cursor::reply::set_place(to) } else { buadive_cursor::reply::borrow_place(to) };
+                if !moved {
+                    return Err(anyhow!("move_reply needs 'to': top|bottom|left|right|top-left|top-right|bottom-left|bottom-right, or auto with keep:true"));
+                }
+                summary = "Moved my text".into();
+                output = format!("Your replies are now written at {to}.");
+            }
+
             "wait" | "watch_dom" => {
                 dom_watch_spec = parse_dom_watch_spec(args, last_snap);
                 wait_until_change = args
@@ -3076,6 +3092,33 @@ fn action_anchor(snap: Option<&UiSnapshot>) -> (i32, i32) {
 
 /// Computes a clean, chrome-free content/canvas crop region for Paint, Blender 3D Viewport,
 /// or browser web canvases (Excalidraw/Figma/whiteboards) without hardcoding screen sizes.
+/// The part of the screen that an action works in. A whole page is no reason to step aside.
+fn working_area(tool: &str, args: &Value, snap: Option<&UiSnapshot>) -> Option<(i32, i32, i32, i32)> {
+    let around = |x: i64, y: i64, by: i32| (x as i32 - by, y as i32 - by, x as i32 + by, y as i32 + by);
+    let small = |r: (i32, i32, i32, i32)| (r.3 - r.1 < 260 && r.2 > r.0).then_some(r);
+    let node = snap.and_then(|s| s.find_node(args["id"].as_str(), args["name"].as_str())).map(|n| (n.rect.left, n.rect.top, n.rect.right, n.rect.bottom));
+    match tool {
+        "click" | "toggle" | "select" | "expand" => args["x"].as_i64().zip(args["y"].as_i64()).map(|(x, y)| around(x, y, 60)).or(node),
+        "type_text" | "clipboard_write" => node.and_then(small).or_else(caret_area).or_else(|| snap.and_then(typing_area)),
+        "draw_strokes" => crate::drawing::bounds(parse_draw_strokes_args(args).ok()?.iter().flatten()),
+        "drag" | "drag_drop" => args["from_x"].as_i64().zip(args["from_y"].as_i64()).map(|(x, y)| around(x, y, 80)),
+        _ => None,
+    }
+}
+
+/// The field with the keyboard focus, unless it fills the window.
+fn typing_area(snap: &UiSnapshot) -> Option<(i32, i32, i32, i32)> {
+    snap.nodes.iter().find(|n| n.has_focus && matches!(n.role.as_str(), "edit" | "combo"))
+        .map(|n| (n.rect.left, n.rect.top, n.rect.right, n.rect.bottom)).filter(|r| r.3 - r.1 < 260)
+}
+
+/// Before writing a reply: keep clear of where the user or the agent types.
+pub(crate) fn clear_for_reply(snap: Option<&UiSnapshot>) {
+    if let Some(area) = caret_area().or_else(|| snap.and_then(typing_area)) {
+        buadive_cursor::reply::keep_clear(&[area]);
+    }
+}
+
 /// A full-size picture of part of the screen, for finding drawings again.
 fn look(left: i32, top: i32, width: i32, height: i32) -> Option<crate::drawing::Shot> {
     if width <= 0 || height <= 0 || i64::from(width) * i64::from(height) > 6_000_000 {

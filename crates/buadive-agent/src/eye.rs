@@ -38,7 +38,7 @@ const EYE_PROMPT: &str = "You are the eyes of another agent that controls this W
 
 /// Models to try, cheapest first. Empty means that this subscription has no session that can
 /// stay open cheaply, so only the local comparison runs.
-fn models(kind: &ProviderKind) -> &'static [&'static str] {
+pub(crate) fn models(kind: &ProviderKind) -> &'static [&'static str] {
     match kind {
         ProviderKind::Codex => &["gpt-6-luna", "gpt-5.6-luna"],
         ProviderKind::Claude => &["claude-haiku-5-5", "claude-haiku-4-5"],
@@ -181,9 +181,39 @@ pub(crate) fn picture_note(shot: &ScreenshotResult) -> String {
 pub struct ScreenEye {
     note: Arc<Mutex<Option<Note>>>,
     status: Arc<Mutex<String>>,
+    helper: Arc<Mutex<Option<Helper>>>,
+}
+
+/// One program of the provider for all helpers: describing the screen between tasks and
+/// planning ahead during them. Each has its own session in it.
+struct Helper {
+    engine: ProviderEngine,
+    provider: ProviderKind,
+    account: Option<uuid::Uuid>,
 }
 
 impl ScreenEye {
+    pub(crate) fn helper(&self, cfg: &AppConfig) -> ProviderEngine {
+        let account = cfg.account_id(&cfg.provider);
+        let mut helper = self.helper.lock();
+        if let Some(h) = helper.as_ref().filter(|h| h.provider == cfg.provider && h.account == account) {
+            return h.engine.clone();
+        }
+        let engine = ProviderEngine::default().for_account(account);
+        if let Some(old) = helper.replace(Helper { engine: engine.clone(), provider: cfg.provider.clone(), account }) {
+            tokio::spawn(async move { old.engine.shutdown_all().await });
+        }
+        engine
+    }
+
+    /// Ends the helpers' program, when BUA Dive closes or rests.
+    pub async fn close_helper(&self) {
+        let old = self.helper.lock().take();
+        if let Some(old) = old {
+            old.engine.shutdown_all().await;
+        }
+    }
+
     /// What the watcher is doing, for Settings.
     pub fn status(&self) -> String {
         self.status.lock().clone()
@@ -233,7 +263,8 @@ impl ScreenEye {
                     resting = true;
                 }
                 if looking.is_none() && (!on || used.elapsed() > REST_AFTER + CLOSE_AFTER || !mic && used.elapsed() > CLOSE_AFTER) {
-                    eye.close().await;
+                    eye.close();
+                    self.close_helper().await;
                 }
                 continue;
             }
@@ -267,7 +298,7 @@ impl ScreenEye {
                 watch.seen = None;
                 continue;
             }
-            if !eye.ready_for(&config).await {
+            if !eye.ready_for(&config) {
                 if models(&config.provider).is_empty() {
                     self.say("Watching locally. This provider has no cheap session");
                 }
@@ -276,9 +307,10 @@ impl ScreenEye {
             let (note, restless) = (Arc::clone(&self.note), watch.restless());
             let mut looker = std::mem::take(&mut eye);
             let dropped = Arc::new(AtomicBool::new(false));
-            asking = Some((looker.engine_for(&config), config.provider.clone(), dropped.clone()));
+            let engine = self.helper(&config);
+            asking = Some((engine.clone(), config.provider.clone(), dropped.clone()));
             looking = Some(tokio::spawn(async move {
-                let seen = looker.look(&config, front, &dropped).await;
+                let seen = looker.look(&engine, &config, front, &dropped).await;
                 let answered = seen.is_some() || dropped.load(Ordering::SeqCst);
                 if let Some((text, frame)) = seen {
                     *note.lock() = Some(Note { text, ignored: restless | under_bar(&frame), frame, taken: Instant::now() });
@@ -292,7 +324,6 @@ impl ScreenEye {
 /// The watcher's own session, never shared with the agent that acts.
 #[derive(Default)]
 struct Looker {
-    engine: Option<ProviderEngine>,
     provider: Option<(ProviderKind, Option<uuid::Uuid>)>,
     choice: usize,
     looks: usize,
@@ -305,29 +336,21 @@ impl Looker {
         self.provider.as_ref().and_then(|(kind, _)| models(kind).get(self.choice)).copied().unwrap_or("no model")
     }
 
-    async fn close(&mut self) {
-        if let Some(engine) = self.engine.take() {
-            engine.shutdown_all().await;
-        }
+    fn close(&mut self) {
         self.looks = 0;
     }
 
     /// Follows the provider chosen in Settings. False while it should not be asked.
-    async fn ready_for(&mut self, cfg: &AppConfig) -> bool {
+    fn ready_for(&mut self, cfg: &AppConfig) -> bool {
         let wanted = (cfg.provider.clone(), cfg.account_id(&cfg.provider));
         if self.provider.as_ref() != Some(&wanted) {
-            self.close().await;
             *self = Looker { provider: Some(wanted), ..Looker::default() };
         }
         self.choice < models(&cfg.provider).len() && self.wait_until.is_none_or(|t| Instant::now() >= t)
     }
 
-    fn engine_for(&mut self, cfg: &AppConfig) -> ProviderEngine {
-        self.engine.get_or_insert_with(|| ProviderEngine::default().for_account(cfg.account_id(&cfg.provider))).clone()
-    }
-
     /// `dropped` turns true when a task starts, which cancels the question.
-    async fn look(&mut self, cfg: &AppConfig, front: isize, dropped: &AtomicBool) -> Option<(String, ScreenPrint)> {
+    async fn look(&mut self, engine: &ProviderEngine, cfg: &AppConfig, front: isize, dropped: &AtomicBool) -> Option<(String, ScreenPrint)> {
         let (shot, frame) = tokio::task::spawn_blocking(move || {
             let shot = capture_screenshot(ScreenResolution::P480, ScreenshotScope::Window, &[]).ok()?;
             Some((shot, ScreenPrint::capture(front)?))
@@ -337,7 +360,6 @@ impl Looker {
         if dropped.load(Ordering::SeqCst) {
             return None;
         }
-        let engine = self.engine_for(cfg);
         let request = TurnRequest {
             system_prompt: EYE_PROMPT.into(),
             prompt: format!("Window title: {}\nDescribe this picture.", window_title(front)),

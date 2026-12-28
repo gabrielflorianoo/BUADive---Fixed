@@ -27,7 +27,7 @@ pub use input::{
     held_inputs_count, hold_key, hover_point, is_synthetic_escape_active, manage_window_hwnd,
     mouse_click, mouse_drag, mouse_drag_cancellable, mouse_drag_drop, mouse_drag_ext,
     mouse_draw_strokes, mouse_scroll, relative_move, same_app_window, screen_pixel, send_hotkey, shell_surface_at, stroke_path, subdivide_polyline,
-    type_unicode_text, window_origin, window_title, BatchCursorScope, DragOptions, EaseCurve, MouseButton, WindowAction,
+    type_unicode_text, caret_area, window_origin, window_title, BatchCursorScope, DragOptions, EaseCurve, MouseButton, WindowAction,
 };
 pub use lens::{
     classify_lens_stroke, DiveLensStore, LensGesture, LensMode, LensSelection, MonitorBinding,

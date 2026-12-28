@@ -1666,6 +1666,24 @@ pub fn window_origin(hwnd: isize) -> Option<(i32, i32)> {
     Some((r.left, r.top))
 }
 
+/// The line around the text cursor, where the program in front shows one.
+pub fn caret_area() -> Option<(i32, i32, i32, i32)> {
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::WindowsAndMessaging::{GetGUIThreadInfo, GUITHREADINFO};
+    unsafe {
+        let thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
+        let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        GetGUIThreadInfo(thread, &mut info).ok()?;
+        if info.hwndCaret.0.is_null() || info.rcCaret.bottom <= info.rcCaret.top {
+            return None;
+        }
+        let mut at = POINT { x: info.rcCaret.left, y: info.rcCaret.top };
+        let _ = ClientToScreen(info.hwndCaret, &mut at);
+        let tall = info.rcCaret.bottom - info.rcCaret.top;
+        Some((at.x - 300, at.y - tall, at.x + 300, at.y + 2 * tall))
+    }
+}
+
 /// Title of a window, empty when it has none.
 pub fn window_title(hwnd: isize) -> String {
     let mut buf = [0u16; 512];

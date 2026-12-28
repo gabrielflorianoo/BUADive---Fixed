@@ -32,20 +32,121 @@ const FADE: Duration = Duration::from_millis(220);
 /// One word at a time, fast enough not to hold up a quick reader.
 const PER_WORD: Duration = Duration::from_millis(45);
 
-static SENDER: Mutex<Option<mpsc::Sender<String>>> = Mutex::new(None);
+/// What the agent is about to do, smaller and dimmer above the result.
+const THOUGHT_FONT: i32 = 15;
+const THOUGHT_CHARS: usize = 180;
+const BETWEEN: i32 = 6;
+const FROM_SIDE: i32 = 24;
+/// A place in use a while ago is free again.
+const IN_USE: Duration = Duration::from_secs(20);
+/// A place chosen by the agent for one text, not by the user.
+const BORROWED: Duration = Duration::from_secs(120);
+
+type Area = (i32, i32, i32, i32);
+
+enum Message {
+    Thought(String),
+    Say(String),
+}
+
+struct Placing {
+    /// Chosen by the user. `None` keeps clear of what is being used.
+    spot: Option<Spot>,
+    /// Chosen by the agent for now.
+    borrowed: Option<(Spot, Instant)>,
+    in_use: Vec<Area>,
+    since: Instant,
+}
+
+/// Where the bubble rests, as a share of the free width and height.
+type Spot = (f32, f32);
+/// In the order in which they are tried.
+const SPOTS: [(&str, Spot); 8] = [
+    ("bottom", (0.5, 1.0)), ("top", (0.5, 0.0)), ("bottom-right", (1.0, 1.0)), ("top-right", (1.0, 0.0)),
+    ("bottom-left", (0.0, 1.0)), ("top-left", (0.0, 0.0)), ("right", (1.0, 0.5)), ("left", (0.0, 0.5)),
+];
+
+static SENDER: Mutex<Option<mpsc::Sender<Message>>> = Mutex::new(None);
+static PLACING: Mutex<Option<Placing>> = Mutex::new(None);
+
+fn placing<T>(body: impl FnOnce(&mut Placing) -> T) -> T {
+    let mut lock = PLACING.lock().unwrap_or_else(|e| e.into_inner());
+    body(lock.get_or_insert_with(|| Placing { spot: std::fs::read_to_string(file()).ok().and_then(|s| spot(&s)), borrowed: None, in_use: Vec::new(), since: Instant::now() }))
+}
+
+fn file() -> std::path::PathBuf {
+    buadive_core::AppConfig::config_path().with_file_name("reply-position.txt")
+}
+
+/// The place that the user chose, or "auto".
+pub fn place_name() -> &'static str {
+    let chosen = placing(|p| p.spot);
+    SPOTS.iter().find(|(_, s)| Some(*s) == chosen).map_or("auto", |(name, _)| name)
+}
+
+/// The next place in the list, for the button in Settings.
+pub fn next_place() -> &'static str {
+    let now = SPOTS.iter().position(|(n, _)| *n == place_name());
+    let next = now.map_or(0, |i| i + 1);
+    SPOTS.get(next).map_or("auto", |(name, _)| name)
+}
+
+fn spot(name: &str) -> Option<Spot> {
+    let name = name.trim().to_ascii_lowercase().replace([' ', '_'], "-");
+    SPOTS.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
+}
+
+/// Where the user wants the texts: a place such as "top-left", or "auto". False if unknown.
+pub fn set_place(name: &str) -> bool {
+    let auto = name.trim().eq_ignore_ascii_case("auto");
+    let to = spot(name);
+    if auto || to.is_some() {
+        placing(|p| (p.spot, p.borrowed) = (to, None));
+        let _ = std::fs::write(file(), place_name());
+    }
+    auto || to.is_some()
+}
+
+/// Where the agent wants its next texts, for as long as it is busy there.
+pub fn borrow_place(name: &str) -> bool {
+    let to = spot(name);
+    if let Some(to) = to {
+        placing(|p| p.borrowed = Some((to, Instant::now())));
+    }
+    to.is_some()
+}
+
+/// Areas (left, top, right, bottom) that the agent or the user works in right now.
+/// A bubble that covers one moves away.
+pub fn keep_clear(areas: &[Area]) {
+    placing(|p| (p.in_use, p.since) = (areas.to_vec(), Instant::now()));
+}
+
+/// Writes what the agent is about to do. The result later appears below it.
+pub fn think(text: &str) {
+    let text: String = tidy(text).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(THOUGHT_CHARS).collect();
+    send(Message::Thought(text));
+}
 
 /// Writes `text` on the screen. A newer text replaces it.
 pub fn say(text: &str) {
-    let text = tidy(text);
-    if text.is_empty() {
+    send(Message::Say(tidy(text)));
+}
+
+fn send(message: Message) {
+    if matches!(&message, Message::Thought(t) | Message::Say(t) if t.is_empty()) {
         return;
     }
     let mut sender = SENDER.lock().unwrap_or_else(|e| e.into_inner());
-    if sender.as_ref().is_some_and(|s| s.send(text.clone()).is_ok()) {
-        return;
-    }
+    let message = match sender.as_ref() {
+        Some(s) => match s.send(message) {
+            Ok(()) => return,
+            Err(mpsc::SendError(back)) => back,
+        },
+        None => message,
+    };
     let (tx, rx) = mpsc::channel();
-    let _ = tx.send(text);
+    let _ = tx.send(message);
     let started = std::thread::Builder::new().name("buadive-reply-bubble".into()).spawn(move || {
         if let Err(e) = run(rx) {
             tracing::warn!("Reply bubble closed: {e:#}");
@@ -101,29 +202,45 @@ fn create_window() -> Result<HWND> {
     }
 }
 
-fn run(rx: mpsc::Receiver<String>) -> Result<()> {
+fn run(rx: mpsc::Receiver<Message>) -> Result<()> {
     let hwnd = create_window()?;
     let mut next = rx.recv().ok();
-    while let Some(text) = next.take() {
+    let mut thought = String::new();
+    while let Some(message) = next.take() {
+        let text = match message {
+            Message::Thought(t) => {
+                thought = t;
+                String::new()
+            }
+            Message::Say(t) => t,
+        };
         let scale = (unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) } as f32 / 96.0).clamp(1.0, 3.0);
-        let bubble = Bubble::new(&text, scale)?;
-        let ends = word_ends(&text);
+        let bubble = Bubble::new(&thought, &text, scale)?;
+        // A thought is there at once. The result is written word by word.
+        let ends = if text.is_empty() { vec![0] } else { word_ends(&text) };
         let begin = Instant::now();
-        let written = PER_WORD * ends.len() as u32;
-        let end = written + reading_time(&text);
-        let mut shown = 0;
+        let written = if text.is_empty() { Duration::ZERO } else { PER_WORD * ends.len() as u32 };
+        let end = written + if text.is_empty() { Duration::from_secs(12) } else { reading_time(&text) };
+        let (mut shown, mut at) = (0, None);
+        let mut picture = None;
         while begin.elapsed() < end + FADE {
             let words = ((begin.elapsed().as_millis() / PER_WORD.as_millis()) as usize + 1).min(ends.len());
             let opacity = 1.0 - begin.elapsed().saturating_sub(end).as_secs_f32() / FADE.as_secs_f32();
-            if words != shown || opacity < 1.0 {
+            if words != shown || picture.is_none() {
                 shown = words;
-                let picture = bubble.paint(&text[..ends[words - 1]])?;
-                let (x, y) = place(picture.width() as i32, picture.height() as i32, scale);
-                crate::overlay::present_layered_pixmap(hwnd, x, y, &picture, opacity.clamp(0.0, 1.0));
-                let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+                picture = Some(bubble.paint(&thought, &text[..ends[words - 1]])?);
+                at = None;
+            }
+            if let Some(picture) = &picture {
+                let place = place(picture.width() as i32, picture.height() as i32, scale);
+                if at != Some(place) || opacity < 1.0 {
+                    at = Some(place);
+                    crate::overlay::present_layered_pixmap(hwnd, place.0, place.1, picture, opacity.clamp(0.0, 1.0));
+                    let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+                }
             }
             crate::overlay::pump_messages();
-            let nap = if shown < ends.len() || opacity < 1.0 { 25 } else { 100 };
+            let nap = if shown < ends.len() || opacity < 1.0 { 25 } else { 120 };
             match rx.recv_timeout(Duration::from_millis(nap)) {
                 Ok(newer) => {
                     next = Some(newer);
@@ -133,6 +250,9 @@ fn run(rx: mpsc::Receiver<String>) -> Result<()> {
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
             }
         }
+        if !text.is_empty() || next.is_none() {
+            thought.clear();
+        }
         if next.is_none() {
             let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
             next = rx.recv().ok();
@@ -141,41 +261,68 @@ fn run(rx: mpsc::Receiver<String>) -> Result<()> {
     Ok(())
 }
 
-/// Bottom center above the taskbar, and above BUA Dive's bar when that rests there.
 fn place(w: i32, h: i32, scale: f32) -> (i32, i32) {
     let area = crate::notch::screen();
-    let x = area.left + (area.right - area.left - w) / 2;
-    let mut bottom = area.bottom;
-    if let Some((left, top, right, _)) = crate::notch::rect().filter(|_| crate::notch::edge() == Some(crate::notch::Edge::Bottom)) {
-        if left < x + w && right > x {
-            bottom = top;
+    placing(|p| {
+        if p.since.elapsed() > IN_USE {
+            p.in_use.clear();
         }
-    }
-    (x, (bottom - h - (ABOVE_EDGE as f32 * scale) as i32).max(area.top))
+        p.borrowed = p.borrowed.filter(|(_, at)| at.elapsed() < BORROWED);
+        let fixed = p.borrowed.map(|(s, _)| s).or(p.spot);
+        choose((area.left, area.top, area.right, area.bottom), (w, h), scale, fixed, crate::notch::rect(), &p.in_use)
+    })
+}
+
+/// The chosen place, or the first one that covers nothing in use. BUA Dive's bar is never covered.
+fn choose(screen: Area, (w, h): (i32, i32), scale: f32, fixed: Option<Spot>, bar: Option<Area>, in_use: &[Area]) -> (i32, i32) {
+    let px = |v: i32| (v as f32 * scale) as i32;
+    let overlap = |a: Area, b: &Area| i64::from((a.2.min(b.2) - a.0.max(b.0)).max(0)) * i64::from((a.3.min(b.3) - a.1.max(b.1)).max(0));
+    let at = |(sx, sy): Spot| {
+        let (side, edge) = (px(FROM_SIDE), px(ABOVE_EDGE));
+        let x = screen.0 + side + ((screen.2 - screen.0 - w - 2 * side) as f32 * sx) as i32;
+        let mut y = screen.1 + edge + ((screen.3 - screen.1 - h - 2 * edge) as f32 * sy) as i32;
+        if let Some(bar) = bar.filter(|bar| overlap((x, y, x + w, y + h), bar) > 0) {
+            y = if sy > 0.5 { bar.1 - h - px(8) } else { bar.3 + px(8) };
+        }
+        (x.max(screen.0), y.clamp(screen.1, (screen.3 - h).max(screen.1)))
+    };
+    let covers = |s: Spot| {
+        let (x, y) = at(s);
+        in_use.iter().map(|a| overlap((x, y, x + w, y + h), a)).sum::<i64>()
+    };
+    let spot = fixed.unwrap_or_else(|| SPOTS.iter().map(|(_, s)| *s).min_by_key(|s| covers(*s)).unwrap_or((0.5, 1.0)));
+    at(spot)
 }
 
 struct Bubble {
-    text_size: (i32, i32),
+    /// Heights of the thought and of the result, and their common width.
+    thought: i32,
+    result: i32,
+    width: i32,
     padding: (i32, i32),
-    font_height: i32,
     scale: f32,
 }
 
 impl Bubble {
     /// Measures the whole text, so that the bubble keeps its size while it is written.
-    fn new(text: &str, scale: f32) -> Result<Self> {
+    fn new(thought: &str, text: &str, scale: f32) -> Result<Self> {
         let px = |v: i32| (v as f32 * scale).round() as i32;
-        let mut bubble = Self { text_size: (px(TEXT_WIDTH), 0), padding: (px(PADDING.0), px(PADDING.1)), font_height: px(FONT), scale };
-        bubble.text_size = bubble.with_dc(1, 1, |dc, _| {
-            let mut area = RECT { left: 0, top: 0, right: px(TEXT_WIDTH), bottom: 0 };
-            draw(dc, text, &mut area, DT_CALCRECT);
-            (area.right.min(px(TEXT_WIDTH)), area.bottom)
-        })?;
-        Ok(bubble)
+        let measure = |text: &str, font: i32| -> Result<(i32, i32)> {
+            if text.is_empty() {
+                return Ok((0, 0));
+            }
+            Self::with_dc(1, 1, px(font), |dc, _| {
+                let mut area = RECT { left: 0, top: 0, right: px(TEXT_WIDTH), bottom: 0 };
+                draw(dc, text, &mut area, DT_CALCRECT);
+                (area.right.min(px(TEXT_WIDTH)), area.bottom)
+            })
+        };
+        let (thought, result) = (measure(thought, THOUGHT_FONT)?, measure(text, FONT)?);
+        Ok(Self { thought: thought.1, result: result.1, width: thought.0.max(result.0).max(1), padding: (px(PADDING.0), px(PADDING.1)), scale })
     }
 
     /// Runs `body` with a memory picture of the given size and the bubble's font.
-    fn with_dc<T>(&self, w: i32, h: i32, body: impl FnOnce(windows::Win32::Graphics::Gdi::HDC, *const u8) -> T) -> Result<T> {
+    fn with_dc<T>(w: i32, h: i32, font_height: i32, body: impl FnOnce(windows::Win32::Graphics::Gdi::HDC, *const u8) -> T) -> Result<T> {
         unsafe {
             let dc = CreateCompatibleDC(None);
             if dc.is_invalid() {
@@ -202,7 +349,7 @@ impl Bubble {
                 }
             };
             let font = CreateFontW(
-                -self.font_height, 0, 0, 0, FW_NORMAL.0 as i32, 0, 0, 0, DEFAULT_CHARSET.0.into(), OUT_DEFAULT_PRECIS.0.into(),
+                -font_height, 0, 0, 0, FW_NORMAL.0 as i32, 0, 0, 0, DEFAULT_CHARSET.0.into(), OUT_DEFAULT_PRECIS.0.into(),
                 CLIP_DEFAULT_PRECIS.0.into(), ANTIALIASED_QUALITY.0.into(), 0, w!("Segoe UI"),
             );
             let (old_picture, old_font) = (SelectObject(dc, picture), SelectObject(dc, font));
@@ -218,21 +365,32 @@ impl Bubble {
         }
     }
 
-    fn paint(&self, text: &str) -> Result<Pixmap> {
-        let (tw, th) = (self.text_size.0.max(1), self.text_size.1.max(1));
-        let (w, h) = (tw + 2 * self.padding.0, th + 2 * self.padding.1);
-        let mut picture = Pixmap::new(w as u32, h as u32).ok_or_else(|| anyhow!("empty bubble"))?;
+    fn paint(&self, thought: &str, text: &str) -> Result<Pixmap> {
+        let gap = if self.thought > 0 && self.result > 0 { (BETWEEN as f32 * self.scale) as i32 } else { 0 };
+        let (w, h) = (self.width + 2 * self.padding.0, self.thought + gap + self.result + 2 * self.padding.1);
+        let mut picture = Pixmap::new(w as u32, h.max(1) as u32).ok_or_else(|| anyhow!("empty bubble"))?;
         let mut paint = Paint::default();
         paint.set_color(Color::from_rgba8(16, 17, 20, 238));
         paint.anti_alias = true;
         if let Some(shape) = rounded(w as f32, h as f32, 16.0 * self.scale) {
             picture.fill_path(&shape, &paint, FillRule::Winding, Transform::identity(), None);
         }
+        self.write(&mut picture, thought, THOUGHT_FONT, self.padding.1, self.thought, 158)?;
+        self.write(&mut picture, text, FONT, self.padding.1 + self.thought + gap, self.result, 244)?;
+        Ok(picture)
+    }
+
+    /// Writes one block in a shade of gray.
+    fn write(&self, picture: &mut Pixmap, text: &str, font: i32, top: i32, height: i32, shade: u32) -> Result<()> {
+        if text.is_empty() || height <= 0 {
+            return Ok(());
+        }
+        let (tw, w) = (self.width, picture.width() as i32);
         // White letters on black: their brightness is how much of each pixel they cover.
-        let letters = self.with_dc(tw, th, |dc, bits| {
-            let mut area = RECT { left: 0, top: 0, right: tw, bottom: th };
+        let letters = Self::with_dc(tw, height, (font as f32 * self.scale).round() as i32, |dc, bits| {
+            let mut area = RECT { left: 0, top: 0, right: tw, bottom: height };
             draw(dc, text, &mut area, DRAW_TEXT_FORMAT(0));
-            unsafe { std::slice::from_raw_parts(bits, (tw * th * 4) as usize) }.to_vec()
+            unsafe { std::slice::from_raw_parts(bits, (tw * height * 4) as usize) }.to_vec()
         })?;
         let pixels = picture.pixels_mut();
         for (i, letter) in letters.chunks_exact(4).enumerate() {
@@ -240,15 +398,15 @@ impl Bubble {
             if cover == 0 {
                 continue;
             }
-            let (x, y) = (i as i32 % tw + self.padding.0, i as i32 / tw + self.padding.1);
+            let (x, y) = (i as i32 % tw + self.padding.0, i as i32 / tw + top);
             let under = &mut pixels[(y * w + x) as usize];
-            let mix = |a: u8| ((u32::from(a) * (255 - cover) + 244 * cover) / 255) as u8;
+            let mix = |a: u8| ((u32::from(a) * (255 - cover) + shade * cover) / 255) as u8;
             let alpha = ((u32::from(under.alpha()) * (255 - cover) + 255 * cover) / 255) as u8;
             if let Some(color) = PremultipliedColorU8::from_rgba(mix(under.red()).min(alpha), mix(under.green()).min(alpha), mix(under.blue()).min(alpha), alpha) {
                 *under = color;
             }
         }
-        Ok(picture)
+        Ok(())
     }
 }
 
@@ -276,7 +434,8 @@ fn rounded(w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
 /// Saves a finished bubble, to look at it.
 pub fn preview(path: &str) -> Result<()> {
     let text = "Encontrei o Komondor, um cachorro de aparência bem esquisita, com pelagem longa que forma cordões. Mandei a foto para トビアス no Discord 😄";
-    Bubble::new(text, 1.0)?.paint(text)?.save_png(path).map_err(Into::into)
+    let thought = "Vou procurar a foto na Wikipédia e mandar no Discord.";
+    Bubble::new(thought, text, 1.0)?.paint(thought, text)?.save_png(path).map_err(Into::into)
 }
 
 #[cfg(test)]
@@ -296,12 +455,40 @@ mod tests {
 
     #[test]
     fn bubble_grows_with_the_text_but_not_while_it_is_written() {
-        let short = Bubble::new("Pronto.", 1.0).unwrap();
-        let long = Bubble::new(&"uma resposta comprida ".repeat(12), 1.0).unwrap();
-        assert!(short.text_size.0 < long.text_size.0 && short.text_size.1 < long.text_size.1);
-        let (first, all) = (long.paint("uma").unwrap(), long.paint(&"uma resposta comprida ".repeat(12)).unwrap());
+        let long_text = "uma resposta comprida ".repeat(12);
+        let (short, long) = (Bubble::new("", "Pronto.", 1.0).unwrap(), Bubble::new("", &long_text, 1.0).unwrap());
+        assert!(short.width < long.width && short.result < long.result);
+        let (first, all) = (long.paint("", "uma").unwrap(), long.paint("", &long_text).unwrap());
         assert_eq!((first.width(), first.height()), (all.width(), all.height()));
         let lit = |p: &Pixmap| p.pixels().iter().filter(|c| c.red() > 150).count();
         assert!(lit(&first) > 0 && lit(&all) > lit(&first) * 5);
+        // The thought stands above the result and is dimmer.
+        let both = Bubble::new("Vou abrir o Paint.", "Pronto.", 1.0).unwrap().paint("Vou abrir o Paint.", "Pronto.").unwrap();
+        assert!(both.height() > short.paint("", "Pronto.").unwrap().height());
+        let brightest = |rows: std::ops::Range<u32>| rows.flat_map(|y| (0..both.width()).map(move |x| (x, y))).filter_map(|(x, y)| both.pixel(x, y)).map(|c| c.red()).max().unwrap();
+        assert!(brightest(0..both.height() / 2 - 2) < 200 && brightest(both.height() / 2..both.height()) > 200);
+    }
+
+    #[test]
+    fn it_moves_away_from_what_is_in_use() {
+        let (screen, size) = ((0, 0, 1366, 728), (400, 80));
+        let at = |fixed: Option<&str>, bar: Option<Area>, used: &[Area]| choose(screen, size, 1.0, fixed.and_then(spot), bar, used);
+        let hits = |(x, y): (i32, i32), a: Area| x < a.2 && x + size.0 > a.0 && y < a.3 && y + size.1 > a.1;
+        let normal = at(None, None, &[]);
+        assert_eq!(normal, (483, 620), "bottom center");
+        // The user types at the bottom, for example in a chat.
+        let chat = (300, 640, 1300, 700);
+        assert!(!hits(at(None, None, &[chat]), chat) && at(None, None, &[chat]).1 < 100);
+        // The top is in use as well.
+        let top = (300, 0, 1100, 120);
+        let corner = at(None, None, &[chat, top]);
+        assert!(!hits(corner, chat) && !hits(corner, top));
+        // A place that was asked for stays, but BUA Dive's bar is never covered.
+        assert_eq!(at(Some("top-left"), None, &[]), (24, 28));
+        let bar = (583, 0, 783, 40);
+        assert!(!hits(at(Some("top"), Some(bar), &[]), bar));
+        let below = (583, 688, 783, 728);
+        assert!(!hits(at(None, Some(below), &[]), below));
+        assert!(spot("Top Left").is_some() && spot("moon").is_none() && !borrow_place("moon"));
     }
 }

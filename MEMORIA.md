@@ -96,6 +96,17 @@ target\release\buadive.exe test-stt --wav target\sample0.wav
 
 O teste ignorado exige o pacote português instalado e, se a variável estiver definida, PCM válido com “calculadora”. O teste `test-stt` exige WAV compatível e o executável já compilado. Se os arquivos de teste não estiverem mais em `target/`, substitua os caminhos por amostras locais equivalentes. Para testar silêncio e reset sem PCM, deixe a variável ausente.
 
+## Fala, pensamento adiantado e tamanho (28/12/2026)
+
+- `buadive-core/src/speech.rs` divide a fala em partes (`parts`, `settled_parts`), separa história de pedido (`is_story`), corrige nomes (`fix_names`) e reconhece "parar tudo" e "fechar o BUA Dive". A voz manda `SteerSignal::Part` depois de duas leituras iguais ou de uma pausa.
+- `buadive-agent`: `live.rs` controla o que já foi ouvido e feito, `guard.rs` é a trava de ações destrutivas, `recipes.rs` guarda o que deu certo (`recipes.json` na pasta de memória) e `ahead.rs` é a segunda IA, que só prepara e nunca aperta Enter.
+- `buadive-cursor/src/reply.rs`: oito lugares na tela, mais o automático. A ferramenta do modelo é `move_reply`.
+- Tamanho: `Cargo.toml` liga só os recursos usados da `rune` e do `clap`, com `opt-level="s"` e LTO completo. Voz, cursor e desenho ficam em 3. No MinGW, 93,5 MB → 39,9 MB. Não usar `CARGO_PROFILE_RELEASE_*` no GitHub, pois isso anula o perfil.
+- A barra redesenha a 60 quadros só quando muda de tamanho. Trabalhando usa 30 e em silêncio usa 10.
+- O laço da janela gasta 50% a 70% de um núcleo no Wine por acordar sem mensagem. Isso existe nas duas versões e não serve para medir o Windows. Use a etapa "Measure at rest" do GitHub (`.github/scripts/idle-check.ps1`), que aceita `compare_run` para comparar com outra compilação.
+- Testes: `while_speaking` e os ignorados de `dive2_loopback` abrem o Bloco de Notas. Rode com `--test-threads=1`. Os de fechar exigem que não haja outro Bloco de Notas aberto, e os de rolagem exigem um aberto.
+- No programa completo em Wine, com áudio artificial no microfone, "Feche o BUA Dive" encerrou o aplicativo em cerca de 1 s.
+
 ## Compilação no Windows
 
 O fluxo normal do projeto usa Rust MSVC e Windows SDK, conforme `README.md`. O ambiente desta sessão usa Rust GNU portátil 1.99.1 em `target/rust`, MinGW em `target/mingw64` e cache Cargo em `target/cargo-home`. Neste computador, usar `cmd.exe` para os comandos de compilação, pois PowerShell falhou na CPU. As opções de release abaixo reduzem o custo de compilação nesta máquina. Executar somente com essas ferramentas já presentes.

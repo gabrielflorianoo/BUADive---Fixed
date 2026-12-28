@@ -499,6 +499,8 @@ pub fn is_allowed_tool(tool: &str) -> bool {
             | "highlight"
             | "clear_annotations"
             | "move_notch"
+            | "move_reply"
+            | "listen"
             | "wait"
             | "watch_dom"
             | "inspect"
