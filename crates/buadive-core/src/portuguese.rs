@@ -578,6 +578,10 @@ pub fn is_unfinished(text: &str) -> bool {
         "de", "do", "da", "dos", "das", "no", "na", "nos", "nas", "em", "com", "por", "pelo", "pela", "ao", "aos", "um", "uma", "uns",
         "umas", "o", "a", "os", "as", "meu", "minha", "seu", "sua", "que", "e", "ou", "mas", "pro", "pra", "sobre", "ate", "quando", "porque",
     ];
+    // "Para para para" is a stop, not the start of "para o João".
+    if crate::speech::is_stop_all(text) {
+        return false;
+    }
     let words = Words::new(text);
     let last = words.plain.last().map(String::as_str).unwrap_or_default();
     // "Para" alone means stop, so it counts only after a few words.

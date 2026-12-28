@@ -65,7 +65,7 @@ BUA Dive saves time by deciding which work Windows can do locally and which deci
 | “Open Downloads” | The [local command router](crates/buadive-agent/src/local.rs) recognizes a clear destination and opens it locally after the model check. |
 | “Select the Save button” | [Windows UI Automation](crates/buadive-uia/src/types.rs) gives the model a compact, DOM-like list of controls with short IDs, positions, state and supported actions. Rust can invoke the control directly. |
 | “Wait until Uploading disappears” | [Semantic waits](crates/buadive-agent/src/executor.rs) check a specific element, value or phrase locally. The model can move on as soon as the condition is observed, without spending turns asking if the screen changed. |
-| “Draw a house with a red roof” | The [agent loop](crates/buadive-agent/src/harness.rs) batches drawing commands, skips redundant checks between strokes, then sends a 360p verification frame so the model can spot and repair mistakes. |
+| “Draw a house with a red roof” | The [agent loop](crates/buadive-agent/src/harness.rs) makes the whole drawing in one plan, once. It is never erased or drawn again unless you ask. |
 
 ### Live speech recognition
 
@@ -87,13 +87,12 @@ Any part of a request starts once it is complete, not only the ones that open or
 
 Replies appear as text over the screen, with the next step in small letters above the result. The text keeps clear of the caret, the pointer and the window area in use, the agent can move it before writing, and "escreve lá em cima" or **Reply position** picks the place.
 
-### Interrupt a task and come back to it
+### One request, done once
 
-While BUA Dive is drawing a house, say **“Open Calculator.”** It pauses the drawing, handles the interruption, then checks the screen again before continuing the house. **“Make it red”** updates the drawing in place. The [task list](crates/buadive-agent/src/agenda.rs) lives in memory for the current session. Nested interruptions resume most recent first.
+A new request takes the place of the one before it, which never comes back by itself. **“Make it red”** or “e coloca uma chaminé” still changes the current one, and **“também abre o Discord”** waits until it is done.
 
-- **“Scratch that”** drops the active task and returns to the previous one.
-- **“Don’t do the previous task”** removes the most recently paused task while keeping the current one.
-- **Stop** or **Esc** cancels the run and clears paused work.
+- **Stop**, **Esc**, “pare”, “para de desenhar”, “não desenhe mais” or “eu já falei para você parar” end the task and everything waiting. BUA Dive answers “Parei.” and does not take it up again.
+- **“Scratch that”** drops the active task. **“Don’t do the previous task”** drops what waits and keeps the current one.
 
 ### Two ways to see change
 

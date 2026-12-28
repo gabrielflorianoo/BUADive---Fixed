@@ -416,6 +416,11 @@ async fn obey_stop_and_quit(hub: SteeringHub, harness: AgentHarness, quit: Arc<t
     let mut events = hub.subscribe();
     loop {
         let ev = match events.recv().await {
+            // Said right away, so nobody has to ask again to know that it was heard.
+            Ok(ev) if ev.signal == SteerSignal::Stop => {
+                if harness.status().running { buadive_cursor::reply::say("Parei."); }
+                continue;
+            }
             Ok(ev) if ev.is_user_intent() && ev.is_final => ev,
             Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
             _ => continue,
@@ -423,7 +428,7 @@ async fn obey_stop_and_quit(hub: SteeringHub, harness: AgentHarness, quit: Arc<t
         if is_stop_all(&ev.text) {
             hub.request_cancel();
             harness.set_status_text("Stopped everything");
-            buadive_cursor::reply::say("Parei tudo.");
+            buadive_cursor::reply::say("Parei.");
             continue;
         }
         let alone = is_quit(&ev.text);

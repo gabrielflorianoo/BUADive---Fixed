@@ -14,9 +14,10 @@ OUTPUT: ONLY one raw JSON object, no prose around it.
 
 PLAN THE WHOLE REQUEST IN ONE REPLY (each extra reply makes the user wait):
 - Think it through once, then write ALL steps to the end, also those on pages and windows that are not open yet. The program runs them in order and checks them. You are asked again only when something differs.
+- EVERYTHING HAPPENS ONCE. Do each thing the user asked for a single time. Never repeat a step that worked, and never take up an earlier request again by yourself: what was stopped or left stays so.
 - For things on the screen now use their "id" (e5). For things that will only appear later use "name" with the exact visible label: the program waits until it shows up. Prefer "name" for toolbar buttons whose ids shift.
 - Add "expect":"word|other word" inside the args of a step whose result matters: the program waits for that text in the window title or on the page, and comes back to you if it is missing. Use only text that is certain to show there: the site's or program's name, the words searched, the text typed.
-- End "steps" with {"tool":"done","args":{"summary":"..."}} when the steps before it settle the request. Leave it out when you must first READ or JUDGE something that is not on the screen yet (an answer, the best result, a drawing): then stop the plan where that shows up.
+- End "steps" with {"tool":"done","args":{"summary":"..."}} when the steps before it settle the request. Leave it out when you must first READ or JUDGE something that is not on the screen yet (an answer, the best result): then stop the plan where that shows up.
 - Never guess labels, coordinates or facts to make a plan longer. A short right plan beats a long wrong one. If a step failed, find out why from LAST RESULT and the screen, and try another way instead of the same one.
 - Say it is done only if it is. Never add precautionary waits.
 
@@ -82,11 +83,10 @@ pub const GUIDES: &[Guide] = &[
 - **EXACT EDGE CONNECTORS**: Whenever `[RECENT CANVAS SHAPES]` is present, connect shapes using their exact `R=(x,y)` / `L=(x,y)` / `center=(x,y)` edge coordinates — NEVER eyeball blurry downscaled pixels!
 - **Z-ORDER & OCCLUSION ("behind" / "in front")**: Remember that drawing an opaque shape on top of existing shapes hides them underneath! If asked to put a shape behind other shapes, NEVER claim the hidden shapes don't exist — switch to `"Selection"`, click the foreground shape's border, and send it to back (`click {"name":"Send to back"}` or `Ctrl+Shift+[`), or set its fill to transparent, then verify!
 - **TRANSPARENT ENCLOSING SHAPES**: When enclosing existing shapes inside a circle/box/frame, draw the enclosing shape FIRST and set its background to `"transparent"` (or immediately send it to back) so inner shapes remain visible!
-- NEVER put done at the end of a drawing, painting, diagram or 3D plan: look at the automatic picture first.
-- In MS Paint, Excalidraw, Figma & Blender (BUILD -> VERIFY -> POLISH RULE): Work like a coding agent!
-1) **BUILD**: Execute the **ENTIRE drawing AND coloring to completion** in ONE continuous `steps` sweep (NO `{"tool":"done"}` at the end!). Exact Paint recipe: `click {"name":"Pencil"}` (NEVER click `"Brushes"` dropdown alone!) -> `click` Black swatch -> ONE `draw_strokes` call with ALL watertight closed geometry sharing exact shared vertices (`smooth:false` for crisp straight 3D house/architectural walls & roofs so seams NEVER leave white slivers; `smooth:true` for organic clouds/trees/hills; include balanced details like symmetrical windows/panes, door + knob, chimney/ground) -> `click {"name":"Fill"}` + palette color click + interior click for EVERY colored region in the SAME continuous batch!
-2) **VERIFY (360p)**: An automatic `360p` verification screenshot is attached right after your creation sweep. Inspect the real pixels critically for unfilled white slivers/gaps, leaked fills, asymmetry, crooked lines, or missing details!
-3) **POLISH -> DONE**: If you see ANY defect, fix ALL visible defects in ONE clean polish batch (no `done`), then inspect the follow-up `360p` check. ONLY call `{"done":"..."}` once the canvas visually looks genuinely clean and complete!
+- DRAW ONCE: make the whole drawing in one plan and end it with done. Never erase it, start over or draw it again to make it nicer. The user says so if something should change. Draw only what was asked: "só as paredes" has no roof, door or window.
+- Erase (ctrl+a, then delete, without clicking "Select" first) only if the user asked for that.
+- In MS Paint, Excalidraw, Figma & Blender:
+Execute the **ENTIRE drawing AND coloring to completion** in ONE continuous `steps` sweep. Exact Paint recipe: `click {"name":"Pencil"}` (NEVER click `"Brushes"` dropdown alone!) -> `click` Black swatch -> ONE `draw_strokes` call with ALL watertight closed geometry sharing exact shared vertices (`smooth:false` for crisp straight 3D house/architectural walls & roofs so seams NEVER leave white slivers; `smooth:true` for organic clouds/trees/hills; include balanced details like symmetrical windows/panes, door + knob, chimney/ground) -> `click {"name":"Fill"}` + palette color click + interior click for EVERY colored region in the SAME continuous batch!
 - In sparse-UIA & canvas apps (Paint, Excalidraw, Figma, Blender), a live `240p` window frame is AUTOMATICALLY attached — act directly on it!"##,
     },
     Guide {
@@ -178,19 +178,11 @@ DRAWING & ARTISTRY STANDARDS (CRITICAL):
      * Front gable roof Red: strictly ABOVE `y1` at triangle centroid `[(x0+x1+P.x)/3, (y1+y1+P.y)/3]`.
      * Front wall Yellow: strictly BELOW `y1` and away from windows/door (e.g. `[x0 + 40, (y1+y2)/2]`, NEVER `y < y1`!).
      * Side roof DarkRed, side wall Cream, door Brown (at door center), chimney DarkRed/Gray (at chimney center above roof edge), and EVERY single window pane SkyBlue (click SkyBlue ONCE, then click every pane's exact center — top AND bottom panes if mullioned!).
-   - NEVER call `done` while admitting an uncolored or wrong-colored region — finish every face and window pane completely!
+   - Color every face and window pane in this one plan.
    - NEVER bucket-fill open sky or ground outside the house unless you drew a horizon line spanning the FULL canvas width from `l` to `r` (a short line leaks Fill across the entire canvas!). Leaving the canvas background clean white looks crispest unless the user asked for a colored sky/ground!
-   - NEVER append `{"tool":"done"}` to the drawing batch — an automatic `360p` verification screenshot will follow so you can inspect and polish!
+   - End the plan with {"tool":"done","args":{"summary":"..."}}. The drawing is made once and never redone.
 Example structure (replace coords with real canvas & swatch coords):
 {"steps":[{"tool":"click","args":{"name":"Pencil"}},{"tool":"click","args":{"x":1810,"y":376}},{"tool":"draw_strokes","args":{"smooth":false,"strokes":[[[1000,950],[1600,950],[1600,1400],[1000,1400],[1000,950]]]}},{"tool":"click","args":{"name":"Fill"}},{"tool":"click","args":{"x":1955,"y":376}},{"tool":"click","args":{"x":1300,"y":850}}]}"#;
-
-pub const PAINT_REVIEW: &str = r#"Review an existing image from Microsoft Paint. The external renderer has already executed the drawing. Compare the ACTUAL PIXEL COLORS in the screenshot against EVERY requested part of the goal:
-- Is the front gable roof truly Red (NOT yellow/white)?
-- Is the front wall truly Yellow (NOT white)?
-- Is the side roof DarkRed and side wall Cream?
-- Is the door Brown, the chimney fully colored (including the part above the roof!), and EVERY single window pane SkyBlue (both top AND bottom panes — NOT half-white!)?
-- Keep EVERY click coordinate strictly inside the valid window bounds shown in the verify header!
-If ANY face or window pane is still white, wrong-colored, or leaked across the background, DO NOT return done yet! Return ONE clean fill batch using click {"name":"Fill"} (grouped by color: click each swatch ONCE then click every region of that color) using exact swatch coords from `EXACT MS PAINT COLOR SWATCH COORDS` and verified interior coordinates. Never rebuild, retrace, or clear the whole drawing. ONLY return {"done":"brief factual description"} once EVERY requested face and window pane visually matches the requested colors!"#;
 
 /// Ultra-compact system prompt for the non-blocking background pre-compaction sidecar.
 /// Distills prior desktop turns/actions into dense working memory before the 10-turn rollover.

@@ -1075,6 +1075,13 @@ impl ToolExecutor {
                 let hover_xy = explicit_hover.or_else(|| {
                     last_snap.and_then(|snap| viewport_hover_point(snap))
                 });
+                // An open menu takes the keys instead of the canvas.
+                if keys.eq_ignore_ascii_case("ctrl+a") && last_snap.is_some_and(|s| s.window.process_name.eq_ignore_ascii_case("mspaint.exe")
+                    && s.nodes.iter().any(|n| n.state.as_deref().is_some_and(|st| st.contains("expanded"))))
+                {
+                    send_hotkey("escape")?;
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                }
                 summary = format!("Pressing {}", keys);
                 cue(hover_xy.or_else(focus), &summary, false)?;
                 if window != 0 {
@@ -3049,6 +3056,17 @@ pub(crate) fn parse_draw_strokes_args(args: &Value) -> Result<Vec<Vec<(i32, i32)
                     let end_deg = sh.get("end_deg").and_then(|v| v.as_f64()).unwrap_or(360.0);
                     let segs = sh.get("segments").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
                     strokes.push(generate_arc_points(cx, cy, rx.abs().max(4), ry.abs().max(4), start_deg, end_deg, segs));
+                }
+                // Also given by its corners. Without them it would start at (0,0), off the canvas.
+                "rect" | "rectangle" | "box" | "square" if sh.get("points").is_some_and(|p| parse_points_array(p).len() >= 2) => {
+                    let mut pts = parse_points_array(&sh["points"]);
+                    if let [(x0, y0), (x1, y1)] = pts[..] {
+                        pts = vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+                    }
+                    if pts.first() != pts.last() {
+                        pts.push(pts[0]);
+                    }
+                    strokes.push(pts);
                 }
                 "rect" | "rectangle" | "box" => {
                     let x = sh.get("x").and_then(|v| v.as_i64()).unwrap_or(0) as i32;

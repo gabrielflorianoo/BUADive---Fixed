@@ -111,7 +111,7 @@ O teste ignorado exige o pacote português instalado e, se a variável estiver d
 
 - Sessão real: "Feche esse site" e "Feche o site" deveriam fechar duas abas, e foram enviados 11 comandos de fechar. A IA recebia o mesmo pedido com a tela nova e entendia "esse site" como a aba seguinte. O pedido pausado voltava depois de cada fala.
 - Regra do usuário: cada pedido fecha uma aba e acaba. Dois pedidos fecham duas. `speech::closing` diz quantas (`None` para "todas as abas"), e `harness.rs` conta em `closed` antes de apertar a tecla, porque uma interrupção descarta o resultado.
-- Pedido que só fecha nunca é pausado para voltar (`Change::Interrupt`). Outro pedido de fechar que chega durante o primeiro espera em `Ears::more` e é feito em seguida.
+- Nenhum pedido volta sozinho (veja a seção "Uma vez só"). Outro pedido de fechar que chega durante o primeiro espera em `Ears::more` e é feito em seguida.
 - "Feche esse site", "a página" e "essa aba" rodam sem modelo. `face_page` traz o navegador para a frente antes, se outra janela estiver na frente. Ctrl+W sem pedido de fechar vira pergunta, e um pedido de uma página nunca fecha o navegador inteiro (`guard.rs`).
 - "Isso, esse não precisava…" contava como "sim" para fechar. Agora o sim precisa ser curto, sem "não", e vale para uma ação só.
 - `is_stop_all` aceita "Para", "Chega", "Pare de fechar…" e "Não feche mais…". "Para de tocar a música" continua indo para o player.
@@ -134,6 +134,18 @@ O teste ignorado exige o pacote português instalado e, se a variável estiver d
 - Sem IA: "vai para baixo", "tem mais para baixo", "abra as duas últimas páginas que você fechou", "volta à página do X", "mostra o Discord", "abre o X de novo", "vai para a primeira aba", "minimiza tudo", "abre o WhatsApp e o Twitter".
 - Medição no Windows do GitHub com um modelo simulado (0,9 s até a primeira palavra), pedido que passa por 4 telas: um passo por resposta, 5 perguntas e 6,8 s. Plano inteiro, 1 pergunta e 3,9 s. O código anterior parou no segundo botão nos dois casos. Teste: `fewer_questions.rs`, que precisa de Windows de verdade, pois o Wine não lista os botões.
 - Não testado com modelos reais, no PC do usuário nem no Brave. A queda real depende de o modelo planejar tudo de uma vez.
+
+## Uma vez só e "pare" (28/12/2026, noite)
+
+- Regra do usuário: cada ação acontece uma única vez, e "pare" encerra de vez. Nunca voltar a criar retomada automática nem revisão que refaz o desenho.
+- Sessão real das 15:20: "apague tudo e faça de novo" ficou em `pending_tasks` e voltou depois de "Apaga tudo?", "Feche o Paint", "Não quero salvar" e "Fecha o Paint", inclusive entre execuções. O Paint foi reaberto e a casa desenhada de novo.
+- `agenda.rs`: saíram `Paused`, `Change::Interrupt` e a retomada. Um pedido novo substitui o anterior (`Replace`), que entra no histórico como "não retomar". "Também abre…" espera em `Ears::more` e é feito depois, uma vez.
+- Saiu a "Visual Verify", que fotografava o desenho e mandava a IA corrigir. `drawn` lembra o pedido cujo desenho já está pronto, e `pace::redraws` barra desenhar, apagar ou desfazer nele. Pintar, salvar e enviar continuam valendo.
+- `speech::is_stop_all` lê cada trecho da frase (`tells_to_stop`). "Não, ignoro, eu já falei para você parar" contava como história (`is_story`) e era ignorada. Uma ordem na mesma frase ("Para, abre o Discord") é pedido novo.
+- A voz para em 0,4 s de silêncio quando a prévia já é um "pare" com duas palavras ou mais. "Para" sozinho espera o fim, porque pode ser "para o João". O app responde "Parei."
+- "Pente" e "Pythe" depois de "feche o"/"abra o" viram Paint. "Python" não, porque existe.
+- Paint: clicar em "Select" abria um menu que engolia o Ctrl+A, e nada era apagado. Retângulo dado por cantos era desenhado em (0,0) e falhava.
+- Teste: `drawing_once.rs` repete a sessão com uma IA que sempre quer redesenhar. No código anterior, um pedido desenhou 5 vezes e apagou 4.
 
 ## Compilação no Windows
 

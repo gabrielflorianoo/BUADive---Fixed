@@ -129,7 +129,7 @@ pub fn is_story(text: &str) -> bool {
     const COMMON: &[&str] = &["eu", "que", "um", "uma", "na", "no", "da", "do", "minha", "meu", "ela", "ele", "foi", "fui", "era", "estava", "muito", "mas", "com", "para", "e"];
     let words = Words::new(text);
     words.plain.len() >= 6 && words.plain.iter().filter(|w| COMMON.contains(&w.as_str())).count() >= 2
-        && parts(text).iter().all(|p| !p.asks) && !crate::portuguese::is_unfinished(text)
+        && parts(text).iter().all(|p| !p.asks) && !crate::portuguese::is_unfinished(text) && !is_stop_all(text)
 }
 
 /// True when both say the same request. Live text loses letters and words, so it may differ a bit.
@@ -156,6 +156,14 @@ fn own_name(compact: &str) -> Option<&'static str> {
     (DIVE.contains(&compact) || near || framed).then_some("BUA Dive")
 }
 
+/// "Feche o pente": Paint, as the recognizers write it after a verb that opens or closes.
+fn paint_heard(words: &[&str], i: usize) -> bool {
+    const HEARD: &[&str] = &["pente", "peinte", "peint", "penti", "painte", "paint", "pythe", "pinte", "paynt"];
+    const VERBS: &[&str] = &["abra", "abre", "abrir", "feche", "fecha", "fechar", "minimize", "minimiza", "reabra", "reabre", "mais"];
+    let word = |i: usize| fold(&words[i].to_lowercase()).trim_matches(|c: char| !c.is_alphanumeric()).to_owned();
+    i >= 2 && HEARD.contains(&word(i).as_str()) && word(i - 1) == "o" && VERBS.contains(&word(i - 2).as_str())
+}
+
 /// Writes BUA Dive's names the way they are spelled: "Harness, feche o Boa Dor ve".
 pub fn fix_names(text: &str) -> String {
     let words: Vec<&str> = text.split_whitespace().collect();
@@ -177,6 +185,11 @@ pub fn fix_names(text: &str) -> String {
                 out.push(format!("{name}{tail}"));
                 i += n;
             }
+            None if paint_heard(&words, i) => {
+                let tail: String = words[i].chars().skip_while(|c| c.is_alphanumeric()).collect();
+                out.push(format!("Paint{tail}"));
+                i += 1;
+            }
             None => {
                 out.push(words[i].to_string());
                 i += 1;
@@ -190,8 +203,67 @@ fn request(text: &str) -> Words {
     Words::new(&fix_names(text)).trimmed()
 }
 
-/// "Para tudo", "pare o que está fazendo": drop the task and everything waiting.
+/// "Para tudo", "não, eu já falei para você parar", "para de desenhar, por favor": drop the task and
+/// everything waiting. With another order in it, the sentence is a new request instead.
 pub fn is_stop_all(text: &str) -> bool {
+    if stops(text) {
+        return true;
+    }
+    let (stopping, rest): (Vec<&str>, Vec<&str>) = text.split(['.', ',', ';', '!', '?']).map(str::trim).filter(|c| c.chars().any(char::is_alphanumeric))
+        .partition(|c| stops(c) || tells_to_stop(c));
+    !stopping.is_empty() && rest.iter().all(|c| parts(c).iter().all(|p| !p.asks))
+}
+
+/// The ways people say it once "pare" was not enough.
+fn tells_to_stop(clause: &str) -> bool {
+    const FILLING: &[&str] = &["jarvis", "bua", "dive", "nao", "ja", "por", "favor", "agora", "ei", "ai", "olha", "mas", "e", "tudo", "logo", "eu", "ta", "bom"];
+    const STOP: &[&str] = &["para", "pare", "parar", "chega", "parou", "stop"];
+    const TOLD: &[&str] = &["falei", "disse", "mandei", "pedi", "falando", "dizendo", "mandando", "pedindo", "quero", "queria", "pode", "poderia", "consegue", "era", "e", "favor", "preciso", "tem", "da", "precisa"];
+    // What the agent does, as it is told not to.
+    const DONT: &[&str] = &[
+        "desenhe", "desenha", "desenhar", "abra", "abrir", "reabra", "reabrir", "faca", "fazer", "refaca", "refazer", "mexa", "mexer", "clique", "clicar", "pinte", "pintar",
+        "escreva", "escrever", "digite", "digitar", "continue", "continua", "continuar", "repita", "repetir", "apague", "apagar", "mande", "mandar", "envie", "enviar", "role", "rolar",
+    ];
+    const ENOUGH: &[&str] = &[
+        "esquece", "esqueca", "esquece isso", "esqueca isso", "deixa pra la", "deixa para la", "deixe pra la", "desiste", "desista", "ignora isso", "ignore isso",
+        "larga isso", "fica quieto", "fique quieto", "nao precisa mais", "nao precisa", "nao e pra fazer nada", "nao e para fazer nada",
+    ];
+    // The words as said: the plain ones turn "parar" into something else.
+    let said: Vec<String> = Words::new(&fix_names(clause)).spoken.iter().map(|w| fold(w)).collect();
+    let start = said.iter().take_while(|w| matches!(w.as_str(), "jarvis" | "bua" | "dive" | "ja" | "mas" | "por" | "favor" | "ei" | "olha" | "eu")).count();
+    let words: Vec<&str> = said[start.min(said.len())..].iter().map(String::as_str).collect();
+    let line = words.join(" ");
+    if words.is_empty() {
+        return false;
+    }
+    // "Para, para, para", "para agora".
+    if words.iter().any(|w| STOP.contains(w)) && words.iter().all(|w| STOP.contains(w) || FILLING.contains(w)) && words.len() <= 8 {
+        return true;
+    }
+    if ENOUGH.contains(&line.as_str()) {
+        return true;
+    }
+    // "Eu já falei para você parar", "é pra parar de desenhar", "eu quero que você pare".
+    if let Some(at) = words.iter().rposition(|w| matches!(*w, "pare" | "parar" | "parasse" | "pares")) {
+        let after = words[at + 1..].join(" ");
+        let ends = matches!(after.as_str(), "" | "agora" | "ja" | "tudo" | "isso" | "com isso" | "com tudo" | "por favor" | "de uma vez" | "logo")
+            || after.strip_prefix("de ").is_some_and(|d| is_stop_doing(&format!("pare de {d}")));
+        if ends && words[..at].iter().any(|w| TOLD.contains(w)) {
+            return true;
+        }
+    }
+    // "Não desenhe mais", "não abra mais o Paint", "não é pra fazer isso", "não quero que você desenhe".
+    if words[0] == "nao" {
+        const LEAD: &[&str] = &["nao", "e", "pra", "para", "quero", "que", "voce", "precisa", "pode", "era"];
+        let at = words.iter().take_while(|w| LEAD.contains(w)).count();
+        if words.get(at).is_some_and(|w| DONT.contains(w)) {
+            return matches!(words.get(at + 1).copied(), None | Some("mais" | "isso" | "nada" | "de" | "novamente" | "outra"));
+        }
+    }
+    false
+}
+
+fn stops(text: &str) -> bool {
     let plain = request(text).plain();
     let plain = plain.trim_start_matches("jarvis ").trim_start_matches("bua dive ");
     let rest = ["para", "pare", "parar", "cancela", "cancele", "cancelar", "interrompe", "interrompa", "chega"].iter()
@@ -437,7 +509,9 @@ mod tests {
         assert_eq!(fix_names("O BuaDive"), "O BUA Dive");
         assert_eq!(fix_names("feche o boa daive"), "feche o BUA Dive");
         assert_eq!(fix_names("fechar o Boa Doctor ve, por favor"), "fechar o BUA Dive, por favor");
-        for same in ["abre o Brave", "boa dose de café", "a boa de verdade", "boa noite", "boa tarde, abre o Discord", "ela é uma boa dica", "Boa ideia, vai"] {
+        assert_eq!(fix_names("Feche o pente"), "Feche o Paint");
+        assert_eq!(fix_names("Não abra mais o Pythe."), "Não abra mais o Paint.");
+        for same in ["pegue o pente", "compre o pente azul", "abre o Paint", "abre o Brave", "boa dose de café", "a boa de verdade", "boa noite", "boa tarde, abre o Discord", "ela é uma boa dica", "Boa ideia, vai"] {
             assert_eq!(fix_names(same), same);
         }
     }
@@ -446,10 +520,17 @@ mod tests {
     fn stop_and_quit_are_never_confused_with_other_requests() {
         for text in ["Para tudo", "Jarvis, pare tudo!", "Parar tudo", "pare o que você está fazendo", "Cancela tudo", "Pare.", "para tudo agora", "Cancele",
             "Para.", "Para!", "Chega", "Já chega.", "Para com isso", "Pare de fechar as abas", "Para de fechar as abas.", "pare de fechar", "Jarvis, para de fechar os sites",
-            "Não feche mais nenhuma aba", "Não é pra fechar as outras abas", "não precisa fechar mais nada", "Para de abrir aba"] {
-            assert!(is_stop_all(text), "{text}");
+            "Não feche mais nenhuma aba", "Não é pra fechar as outras abas", "não precisa fechar mais nada", "Para de abrir aba",
+            // Said to an agent that went on drawing.
+            "Não, ignoro, eu já falei para você parar.", "Eu já falei pra parar!", "Para, para, para", "Para para para", "Não. Para. Eu quero que você pare.", "Pode parar",
+            "Você pode parar, por favor?", "É pra parar de desenhar", "eu disse para parar de desenhar", "Para de desenhar!", "Não desenhe mais", "Não abra mais o Paint", "não abra mais o Pythe.",
+            "Não faça isso", "Não faça mais nada", "não quero que você desenhe", "Esquece", "Deixa pra lá", "Não precisa mais", "Jarvis, eu pedi pra você parar", "Pare, por favor"] {
+            assert!(is_stop_all(text) && !is_story(text), "{text}");
         }
-        for text in ["para o João", "Não feche, minimize", "não, feche a outra aba", "Pare de seguir esse perfil", "Feche essa e não feche mais nada", "para fechar a conta, clique aqui", "para de tocar a música", "cancela a assinatura", "pare o vídeo", "para tudo ficar bonito, pinte"] {
+        for text in ["para o João", "Não feche, minimize", "não, feche a outra aba", "Pare de seguir esse perfil", "Feche essa e não feche mais nada", "para fechar a conta, clique aqui", "para de tocar a música", "cancela a assinatura", "pare o vídeo", "para tudo ficar bonito, pinte",
+            "Para, abre o Discord", "não quero parar o vídeo", "pode parar o vídeo", "eu quero parar de tocar essa música", "Não salvar", "Não quero salvar.", "Não abra o Paint, abra o Word",
+            "Não faça o telhado, só as paredes", "eu falei para o João", "Você não apagou, apaga tudo.", "Por que você não parou?", "Desenha uma casa e não apague nada",
+            "ele falou que ia parar na padaria", "não", "Não precisa do telhado", "escreve que não precisa mais"] {
             assert!(!is_stop_all(text), "{text}");
         }
         for text in ["Feche o BUA Dive", "Você pode fechar o Boa Dor ve, por favor?", "fecha o Jarvis", "Harness, pode se fechar", "encerra o programa BUA Dive", "Jarvis, feche você mesmo", "sai do bua dive"] {

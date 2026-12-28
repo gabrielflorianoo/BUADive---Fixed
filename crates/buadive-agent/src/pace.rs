@@ -97,6 +97,12 @@ pub(crate) fn aims_at(step: &PlannedStep) -> Option<&str> {
     step.args["name"].as_str().map(str::trim).filter(|n| !n.is_empty())
 }
 
+/// Models also write "Don't save|Não salvar" as a name. The one that is on the screen counts.
+pub(crate) fn pick_name(snap: &UiSnapshot, name: &str) -> Option<String> {
+    let mut names = name.split('|').map(str::trim).filter(|n| !n.is_empty());
+    name.contains('|').then(|| names.find(|n| exact(snap, n).is_some() || snap.find_node(None, Some(n)).is_some()))?.map(str::to_owned)
+}
+
 /// The element with exactly this name. While a page loads, "Search" must not land on the
 /// address bar, whose name only contains the word.
 fn exact<'a>(snap: &'a UiSnapshot, name: &str) -> Option<&'a UiNode> {
@@ -106,7 +112,7 @@ fn exact<'a>(snap: &'a UiSnapshot, name: &str) -> Option<&'a UiNode> {
 
 /// Whether the element is there. `sure`: a similar name is not enough yet.
 pub(crate) fn is_there(snap: &UiSnapshot, name: &str, sure: bool) -> bool {
-    if sure { exact(snap, name).is_some() } else { snap.find_node(None, Some(name)).is_some() }
+    name.split('|').map(str::trim).filter(|n| !n.is_empty()).any(|n| if sure { exact(snap, n).is_some() } else { snap.find_node(None, Some(n)).is_some() })
 }
 
 pub(crate) fn patience(opened: bool) -> Duration {
@@ -135,6 +141,18 @@ pub(crate) fn landed(tool: &str, args: &Value, before: isize, front: isize, titl
 }
 
 // ---- Steps that start while the reply is being written ----
+
+/// Draws again or takes away what is drawn.
+pub(crate) fn redraws(step: &PlannedStep) -> bool {
+    let keys = step.args["keys"].as_str().unwrap_or("").to_ascii_lowercase();
+    let name = plain(step.args["name"].as_str().unwrap_or(""));
+    match step.tool.as_str() {
+        "draw_strokes" | "drag" => true,
+        "hotkey" => matches!(keys.as_str(), "delete" | "backspace" | "ctrl+n" | "ctrl+z" | "ctrl+x"),
+        "click" => matches!(name.as_str(), "eraser" | "borracha" | "undo" | "desfazer" | "reset the canvas" | "delete" | "excluir"),
+        _ => false,
+    }
+}
 
 pub(crate) fn is_tab_key(keys: &str) -> bool {
     let keys = keys.to_ascii_lowercase();
@@ -218,6 +236,8 @@ mod tests {
         snap.window.title = "Configurações".into();
         assert!(!is_there(&snap, "Search", true) && is_there(&snap, "Search", false));
         snap.nodes.push(node("e2", "edit", "Search"));
+        assert_eq!(pick_name(&snap, "Pesquisar|Search").as_deref(), Some("Search"));
+        assert!(is_there(&snap, "Pesquisar|Search", true) && pick_name(&snap, "Search").is_none() && pick_name(&snap, "Zeta|Yota").is_none());
         assert!(is_there(&snap, "search", true));
         assert!(shows(&snap, "Settings|configuracoes") && !shows(&snap, "Inbox") && !shows(&snap, " | "));
         assert_eq!(aims_at(&step("click", json!({"name": "Search"}))), Some("Search"));
@@ -240,6 +260,17 @@ mod tests {
             ("clipboard_write", json!({"text": "a"}), None), ("window_control", json!({"action": "close"}), None),
         ] {
             assert!(!may_start(&step(tool, args.clone()), label), "{tool} {args}");
+        }
+    }
+
+    #[test]
+    fn a_drawing_is_neither_erased_nor_made_again() {
+        for (tool, args) in [("draw_strokes", json!({})), ("hotkey", json!({"keys": "Delete"})), ("hotkey", json!({"keys": "ctrl+n"})), ("click", json!({"name": "Eraser"}))] {
+            assert!(redraws(&step(tool, args.clone())), "{tool} {args}");
+        }
+        // It may still be painted, copied, saved and sent.
+        for (tool, args) in [("click", json!({"x": 1, "y": 2})), ("fill_drawing", json!({})), ("hotkey", json!({"keys": "ctrl+a"})), ("hotkey", json!({"keys": "ctrl+s"})), ("switch_tab", json!({}))] {
+            assert!(!redraws(&step(tool, args.clone())), "{tool} {args}");
         }
     }
 
