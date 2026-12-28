@@ -26,6 +26,8 @@ Press **Alt+Shift+Space** to talk, or type in the companion app. **Esc** or the 
 
 Drag the notch to the top, bottom, left or right side of the screen. It stays there, clear of the taskbar. You can also choose the side in Settings or say “move a barra para a direita”. When the agent clicks something under the notch, the notch steps aside for a few seconds.
 
+Two agents share the work. One plans and acts with the model you chose. The other only watches the screen with the cheapest model of the same subscription (GPT-6 Luna, Claude Haiku 5.5 or Gemini Helium) and passes a short description to the first. A local comparison notices changes, so a still screen sends nothing. The watcher works while the microphone is on or a task runs, rests after three minutes without use, and can be turned off in Settings > Controls > Screen watcher. It uses a little of your subscription's limit.
+
 ## Bring your own subscription
 
 Already signed in to a supported CLI? Choose it under **Settings → Providers** and use the model access you already have. BUA Dive connects to **ChatGPT via Codex, Claude Code, Antigravity, Cursor, OpenCode, Grok, Kiro and Pi**. You can switch providers without buying a separate BUA Dive plan.

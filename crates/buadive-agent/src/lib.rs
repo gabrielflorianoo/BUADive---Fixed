@@ -6,6 +6,7 @@ mod local;
 pub mod arena;
 pub mod controller;
 pub mod executor;
+pub mod eye;
 pub mod gate;
 pub mod harness;
 pub mod lens_flow;

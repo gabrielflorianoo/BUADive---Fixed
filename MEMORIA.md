@@ -43,6 +43,10 @@ O programa guarda opções de voz junto com dados de acesso em `%APPDATA%\BUADiv
 - "E depois…", "aí…", "então…" continuam a tarefa atual em `agenda.rs`. Antes só os conectivos em inglês valiam, e a frase em português pausava a primeira tarefa e depois a retomava.
 - `buadive-cursor/src/notch.rs` guarda o lugar da barra (arquivo `bar-position.json` ao lado da configuração). Ela pode ser arrastada e prende no lado mais próximo, dentro da área sem a barra de tarefas. `step_aside` a tira da frente antes de um clique, `move_notch` é a ferramenta da IA, e ela some das capturas de tela enquanto uma tarefa roda.
 - Abas: se o navegador não lista as abas por UIA, `find_tab_by_keys` percorre Ctrl+1 a Ctrl+9 lendo o título. "Abre o Discord" procura primeiro a janela, depois a aba, depois o app instalado, e por fim o site. Não testado com um navegador real.
+- Medição de 27/12/2026 no PC do usuário (Codex, GPT-6 Sol, 74 chamadas): cada chamada à IA levou cerca de 2 s e somou perto de 70% do tempo de trabalho. Ler a tela do Discord no Brave levou de 0,6 a 0,9 s por ação. Onze chamadas serviram só para pedir uma captura de tela.
+- `eye.rs` é o segundo agente, que só observa. `ScreenPrint` (480x270, cerca de 8 ms) percebe a mudança sem IA. Só depois que a tela para ele pergunta ao modelo mais barato da mesma assinatura, em um `ProviderEngine` separado. A descrição entra no pedido principal apenas se a janela continua igual. Animações e a própria barra são ignoradas. Falhas trocam o modelo e aumentam a espera.
+- Depois da primeira captura pedida em uma janela, `harness.rs` anexa as próximas sozinho quando ela muda (`picture`), sem gastar outra chamada.
+- Leitura da tela: `without_unnamed_boxes` deixa caixas sem nome fora da consulta UIA, e `recent_tabs` guarda a lista de abas por até 6 s. O ganho no Brave ainda não foi medido.
 - Faster Whisper via Python foi descartado neste computador porque o NumPy disponível exigia X86_V2, ausente no Core 2 Quad. Evitar dependência de Python na solução de produção.
 
 ## Dois caminhos de integração

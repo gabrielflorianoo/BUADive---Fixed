@@ -359,6 +359,9 @@ fn run_gui(rt: tokio::runtime::Runtime) -> Result<()> {
         }
     });
 
+    let mic = voice.clone();
+    rt.spawn(harness.eye.clone().watch(harness.clone(), Arc::clone(&cfg), move || mic.is_listening()));
+
     let open_companion = Arc::new(AtomicBool::new(false));
     let notch_shared = Arc::new(notch::NotchShared {
         harness: harness.clone(),

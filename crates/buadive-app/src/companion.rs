@@ -2467,6 +2467,20 @@ fn build_models_pane(s: &CompanionState, k: &Kit) -> El {
                 k,
             ))
             .child(toggle_row(
+                "Screen watcher",
+                &format!(
+                    "A second, cheap model of the same provider describes the screen after each change. Pictures are sent only while the microphone is on or a task runs. {}",
+                    s.deps.as_ref().map(|d| d.harness.eye.status()).filter(|now| !now.is_empty()).map_or(String::new(), |now| format!("Now: {now}."))
+                ),
+                s.cfg_snapshot.screen_watcher,
+                "sw-screen-watcher",
+                |s: &mut CompanionState| {
+                    s.cfg_snapshot.screen_watcher = !s.cfg_snapshot.screen_watcher;
+                    s.commit_config(true);
+                },
+                k,
+            ))
+            .child(toggle_row(
                 "Track network health",
                 "Detect weak or offline internet and distinguish it from slow AI providers.",
                 s.cfg_snapshot.network_health_monitoring,

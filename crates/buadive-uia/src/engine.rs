@@ -701,7 +701,12 @@ fn capture_window_snapshot(
             )
             .or_else(|_| automation.CreateTrueCondition())?
     };
-    let all_elements = unsafe { root.FindAllBuildCache(TreeScope_Subtree, &cond, cache_req) };
+    // Web pages are mostly unnamed boxes that `extract_node` drops anyway. Leaving them out here
+    // saves copying about twenty properties of each one from the browser.
+    let named = unsafe { without_unnamed_boxes(automation, &cond) };
+    let all_elements = named
+        .and_then(|cond| unsafe { root.FindAllBuildCache(TreeScope_Subtree, &cond, cache_req) })
+        .or_else(|_| unsafe { root.FindAllBuildCache(TreeScope_Subtree, &cond, cache_req) });
 
     let mut nodes: Vec<UiNode> = Vec::new();
     element_cache.clear();
@@ -867,15 +872,17 @@ fn capture_window_snapshot(
     }
 
     let browser_tabs = if is_browser_process(&win_info.process_name) {
-        collect_browser_tab_elements_from_root(
-            automation,
-            cache_req,
-            &root,
-            hwnd.0 as isize,
-            &win_info.process_name,
-        )
-        .map(|items| items.into_iter().map(|(tab, _, _)| tab).collect())
-        .unwrap_or_default()
+        recent_tabs(&win_info, || {
+            collect_browser_tab_elements_from_root(
+                automation,
+                cache_req,
+                &root,
+                hwnd.0 as isize,
+                &win_info.process_name,
+            )
+            .map(|items| items.into_iter().map(|(tab, _, _)| tab).collect())
+            .unwrap_or_default()
+        })
     } else {
         Vec::new()
     };
@@ -888,6 +895,37 @@ fn capture_window_snapshot(
         nodes,
         captured_ms: start.elapsed().as_millis() as u64,
         is_sparse: interactive_count < 3,
+    })
+}
+
+/// `cond`, but not an unnamed group or pane.
+unsafe fn without_unnamed_boxes(
+    automation: &IUIAutomation,
+    cond: &windows::Win32::UI::Accessibility::IUIAutomationCondition,
+) -> windows::core::Result<windows::Win32::UI::Accessibility::IUIAutomationCondition> {
+    unsafe {
+        let kind = |id: i32| automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &windows::core::VARIANT::from(id));
+        let boxes = automation.CreateOrCondition(&kind(UIA_GroupControlTypeId.0)?, &kind(UIA_PaneControlTypeId.0)?)?;
+        let unnamed = automation.CreatePropertyCondition(UIA_NamePropertyId, &windows::core::VARIANT::from(""))?;
+        let useless = automation.CreateNotCondition(&automation.CreateAndCondition(&boxes, &unnamed)?)?;
+        automation.CreateAndCondition(cond, &useless)
+    }
+}
+
+/// Open tabs change rarely, and reading them walks the browser's frame piece by piece. They are
+/// read again when the title changes, which every tab switch does, or after a few seconds.
+fn recent_tabs(window: &WindowInfo, read: impl FnOnce() -> Vec<BrowserTab>) -> Vec<BrowserTab> {
+    const FRESH: Duration = Duration::from_secs(6);
+    thread_local! {
+        static TABS: std::cell::RefCell<Option<(isize, String, Instant, Vec<BrowserTab>)>> = const { std::cell::RefCell::new(None) };
+    }
+    TABS.with_borrow_mut(|last| match last {
+        Some((hwnd, title, at, tabs)) if *hwnd == window.hwnd && *title == window.title && at.elapsed() < FRESH => tabs.clone(),
+        _ => {
+            let tabs = read();
+            *last = Some((window.hwnd, window.title.clone(), Instant::now(), tabs.clone()));
+            tabs
+        }
     })
 }
 

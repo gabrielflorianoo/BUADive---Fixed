@@ -710,3 +710,140 @@ async fn offline_first_turn_retries_and_recovers_without_desktop_actions() {
     assert!(!run.events.iter().any(|e| e.kind == TraceEventKind::ToolCall));
     assert!(harness.status().offline_retry.is_none());
 }
+
+/// Answers the watcher with `description` and the acting model with `script`, one reply per call.
+async fn two_agents_server(description: &'static str, script: &'static [&'static str]) -> (String, Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (watched, acted) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
+    let (eye, hand) = (watched.clone(), acted.clone());
+    tokio::spawn(async move {
+        while let Ok((sock, _)) = listener.accept().await {
+            let (eye, hand) = (eye.clone(), hand.clone());
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(sock);
+                let request = read_http_request(&mut reader).await;
+                let reply = if request.contains("You are the eyes of another agent") {
+                    eye.lock().unwrap().push(request);
+                    description.to_string()
+                } else if request.contains("Connection check only") {
+                    "{\"done\":\"READY\"}".to_string()
+                } else {
+                    let mut calls = hand.lock().unwrap();
+                    calls.push(request);
+                    script.get(calls.len() - 1).unwrap_or(&"{\"done\":\"Script ended.\"}").to_string()
+                };
+                let mut sock = reader.into_inner();
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+                let _ = sock.write_all(head.as_bytes()).await;
+                let _ = sock.write_all(sse_chunk(&reply).as_bytes()).await;
+            });
+        }
+    });
+    (url, watched, acted)
+}
+
+async fn open_notepad(uia: &UiaEngine) -> std::process::Child {
+    let child = std::process::Command::new("notepad").spawn().unwrap();
+    for _ in 0..80 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let windows = uia.list_windows().await.unwrap_or_default();
+        if windows.iter().any(|w| w.is_foreground && w.title.contains("Notepad")) {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            return child;
+        }
+    }
+    panic!("Notepad did not open");
+}
+
+fn scripted(url: &str) -> AppConfig {
+    let mut cfg = AppConfig::default();
+    cfg.provider = ProviderKind::OpenAiByok;
+    cfg.model = "scripted".into();
+    cfg.byok.openai_base_url = url.into();
+    cfg.byok.openai_api_key = "test-key".into();
+    cfg.animate_cursor = false;
+    cfg.network_health_monitoring = false;
+    cfg
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens Notepad"]
+async fn watcher_describes_changes_only_and_the_acting_agent_reads_it() {
+    let (url, watched, acted) =
+        two_agents_server("Notepad with an empty untitled file.", &["{\"done\":\"O Bloco de Notas esta vazio.\"}"]).await;
+    let (hub, traces) = (SteeringHub::new(), TraceStore::new());
+    let harness = AgentHarness::new(
+        ProviderEngine::new(),
+        ToolExecutor::new(shared_uia(), None, AppCatalog::default()),
+        traces.clone(),
+        hub.clone(),
+    );
+    let mut notepad = open_notepad(&harness.executor.uia).await;
+    let cfg = Arc::new(parking_lot::RwLock::new(scripted(&url)));
+    let mic = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let on = mic.clone();
+    tokio::spawn(harness.eye.clone().watch(harness.clone(), cfg.clone(), move || on.load(Ordering::SeqCst)));
+    let looks = || watched.lock().unwrap().len();
+
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(looks(), 1, "the first view is described once");
+    assert!(watched.lock().unwrap()[0].contains("data:image/"));
+    assert!(watched.lock().unwrap()[0].contains("gpt-5.4-mini"), "the watcher must use the cheap model");
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    assert_eq!(looks(), 1, "nothing changed, so nothing may be sent");
+
+    // The acting agent gets the description together with the request.
+    let config = cfg.read().clone();
+    let out = harness.run_task("O que tem nesse arquivo aberto agora?", config, None).await.unwrap();
+    assert!(out.success, "{}", out.summary);
+    {
+        let calls = acted.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].contains("SCREEN WATCHER") && calls[0].contains("Notepad with an empty untitled file."));
+    }
+
+    // A real change is described again, and the old text is no longer offered.
+    for _ in 0..12 {
+        buadive_cursor::type_unicode_text("texto novo que muda bastante a tela do bloco de notas\n").unwrap();
+    }
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    assert_eq!(looks(), 2, "one description after the change");
+
+    // With the microphone off and no task, no picture leaves the computer.
+    mic.store(false, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    for _ in 0..12 {
+        buadive_cursor::type_unicode_text("mais texto com o microfone desligado, linha nova\n").unwrap();
+    }
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    assert_eq!(looks(), 2, "watched with the microphone off");
+    let _ = notepad.kill();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens Notepad"]
+async fn after_one_screenshot_new_pictures_come_without_asking() {
+    let (url, _, acted) = two_agents_server("", &[
+        "{\"tool\":\"screenshot\",\"args\":{\"resolution\":\"480p\"}}",
+        "{\"tool\":\"type_text\",\"args\":{\"text\":\"uma linha bem comprida para mudar a tela do bloco de notas e aparecer na imagem\\nsegunda linha tambem comprida\\nterceira linha\"}}",
+        "{\"done\":\"Texto escrito.\"}",
+    ]).await;
+    let (hub, traces) = (SteeringHub::new(), TraceStore::new());
+    let harness = AgentHarness::new(
+        ProviderEngine::new(),
+        ToolExecutor::new(shared_uia(), None, AppCatalog::default()),
+        traces.clone(),
+        hub,
+    );
+    let mut notepad = open_notepad(&harness.executor.uia).await;
+    let out = harness.run_task("Confere a imagem dessa janela e escreve tres linhas nela", scripted(&url), None).await.unwrap();
+    let _ = notepad.kill();
+    assert!(out.success, "{}", out.summary);
+    let calls = acted.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    let pictures = |request: &str| request.matches("data:image/").count();
+    assert!(!calls[0].contains("NEW PICTURE"));
+    assert!(pictures(&calls[1]) >= 1);
+    assert!(calls[2].contains("NEW PICTURE"), "the picture after typing was not attached");
+}

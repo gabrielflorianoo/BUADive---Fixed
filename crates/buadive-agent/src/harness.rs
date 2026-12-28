@@ -137,6 +137,8 @@ pub struct AgentHarness {
     pub verifier: VerificationTracker,
     pub lens: DiveLensStore,
     pub context_sync: Option<Arc<dyn Fn(&str, Vec<String>) + Send + Sync>>,
+    /// Descriptions of the screen from the agent that only watches.
+    pub eye: crate::eye::ScreenEye,
 }
 
 impl AgentHarness {
@@ -157,6 +159,7 @@ impl AgentHarness {
             verifier: VerificationTracker::new(),
             lens: DiveLensStore::new(),
             context_sync: None,
+            eye: Default::default(),
         }
     }
 
@@ -555,6 +558,8 @@ impl AgentHarness {
             .and_then(|p| p.compacted.clone());
         let precompact_slot: Arc<RwLock<Option<CompactedMemory>>> = Arc::new(RwLock::new(None));
         let mut precompact_launched = false;
+        // Window that the planner wants to see, the size it asked for and what it saw last.
+        let mut picture: Option<(isize, buadive_cursor::ScreenResolution, Option<buadive_cursor::ScreenPrint>)> = None;
         let mut recent_actions: Vec<String> = resume
             .map(|p| p.recent_actions.clone())
             .unwrap_or_default();
@@ -1589,6 +1594,26 @@ impl AgentHarness {
                     );
                 }
             }
+            // The planner asked for a picture of this window before. Send the next ones along
+            // with the prompt: asking for each one costs a whole turn.
+            if let Some((hwnd, res, last)) = picture.as_mut().filter(|_| pending_images.is_empty() && pinned_hwnd.is_none()) {
+                if last_snap.as_ref().is_some_and(|s| s.window.hwnd == *hwnd && !is_canvas_app_snap(s)) {
+                    let now = buadive_cursor::ScreenPrint::capture(*hwnd);
+                    let changed = now.as_ref().is_some_and(|n| last.as_ref().is_none_or(|l| l.changed_tiles(n) != 0));
+                    if let Some(shot) = changed.then(|| buadive_cursor::capture_screenshot(*res, buadive_cursor::ScreenshotScope::Window, &[]).ok()).flatten() {
+                        auto_shot_note = format!(
+                            "[NEW PICTURE of this window, {}x{}, attached because it changed. More follow by themselves, so do not call screenshot for this window.]: x = {} + ix*{}/{}, y = {} + iy*{}/{}.\n",
+                            shot.img_width, shot.img_height,
+                            shot.orig_left, shot.orig_width, shot.img_width.max(1),
+                            shot.orig_top, shot.orig_height, shot.img_height.max(1),
+                        );
+                        screenshot_bytes_total += shot.base64_data.len() as u64;
+                        pending_images.push(ChatImage { mime_type: shot.mime_type, base64_data: shot.base64_data });
+                        *last = now;
+                    }
+                }
+            }
+
             if pending_images.is_empty() {
                 if let Some(ref snap) = last_snap {
                     let is_self = snap.window.process_name.eq_ignore_ascii_case("buadive.exe");
@@ -1749,6 +1774,13 @@ impl AgentHarness {
             if let Some(ref snap) = last_snap {
                 turn_prompt.push_str("\nCURRENT SCREEN UIA DOM:\n");
                 turn_prompt.push_str(&snap.to_compact_prompt(90));
+            }
+            if let Some(ref snap) = last_snap.as_ref().filter(|_| cfg.screen_watcher && pinned_hwnd.is_none()) {
+                if let Some((text, age)) = self.eye.note_for(snap.window.hwnd) {
+                    self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::StatusUpdate,
+                        format!("Screen watcher ({}s ago)", age.as_secs()), &text));
+                    turn_prompt.push_str(&crate::eye::prompt_note(&text, age));
+                }
             }
             turn_prompt.push_str("\nReply with ONE JSON object for the next action (or {\"done\":\"<verified summary>\"} only after the action actually succeeded):");
 
@@ -3069,6 +3101,16 @@ impl AgentHarness {
 
                                 if let Some(img) = exec.attached_image {
                                     pending_images.push(img);
+                                    if planned.tool == "screenshot" && planned.args.get("region").is_none() {
+                                        picture = last_snap.as_ref().map(|s| {
+                                            let res = planned.args["resolution"].as_str().unwrap_or("240p");
+                                            let res = match buadive_cursor::ScreenResolution::from_str_loose(res) {
+                                                buadive_cursor::ScreenResolution::P720 => buadive_cursor::ScreenResolution::P480,
+                                                res => res,
+                                            };
+                                            (s.window.hwnd, res, buadive_cursor::ScreenPrint::capture(s.window.hwnd))
+                                        });
+                                    }
                                     if needs_visual_verify
                                         && matches!(planned.tool.as_str(), "screenshot" | "snippet")
                                     {

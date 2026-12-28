@@ -471,6 +471,9 @@ pub struct AppConfig {
     /// Monitor network reachability & latency to distinguish weak internet from slow providers
     #[serde(default = "default_true")]
     pub network_health_monitoring: bool,
+    /// A second, cheap model describes the screen after each change.
+    #[serde(default = "default_true")]
+    pub screen_watcher: bool,
     /// Dynamic Notch presentation style (`compact` animated pill or `detailed` 4-row HUD)
     #[serde(default)]
     pub notch_mode: NotchMode,
@@ -498,6 +501,7 @@ impl Default for AppConfig {
             controller_observation_mode: false,
             readiness_ttl_secs: default_readiness_ttl_secs(),
             network_health_monitoring: true,
+            screen_watcher: true,
             notch_mode: NotchMode::Compact,
             hotkeys: HotkeyConfig::default(),
             voice: VoiceConfig::default(),

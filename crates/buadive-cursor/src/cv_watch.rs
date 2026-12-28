@@ -270,6 +270,82 @@ pub fn capture_cv_region(
     LumaFrame::from_bgra(hwnd_raw, (left, top, width, height), &bgra)
 }
 
+/// A finer picture of the window in front, to tell whether anything on it changed. The tiny
+/// `LumaFrame` above follows animations quickly, but skips over short lines of text.
+#[derive(Clone)]
+pub struct ScreenPrint {
+    pub hwnd: isize,
+    bounds: (i32, i32, i32, i32),
+    luma: Vec<u8>,
+}
+
+pub const PRINT_W: usize = 480;
+pub const PRINT_H: usize = 270;
+const PRINT_TILE_W: usize = PRINT_W / TILE_COLS;
+const PRINT_TILE_H: usize = PRINT_H / TILE_ROWS;
+
+impl ScreenPrint {
+    /// `None` when `hwnd` is not in front.
+    pub fn capture(hwnd: isize) -> Option<Self> {
+        let window = HWND(hwnd as *mut core::ffi::c_void);
+        let mut r = RECT::default();
+        if hwnd == 0 || unsafe { GetForegroundWindow() } != window || unsafe { GetWindowRect(window, &mut r) }.is_err() {
+            return None;
+        }
+        let (width, height) = (r.right - r.left, r.bottom - r.top);
+        if width <= 40 || height <= 40 {
+            return None;
+        }
+        let bgra = capture_scaled_bgra(Some(window), r.left, r.top, width, height, PRINT_W as i32, PRINT_H as i32).ok()?;
+        let luma: Vec<u8> = bgra
+            .chunks_exact(4)
+            .map(|px| ((77 * u32::from(px[2]) + 150 * u32::from(px[1]) + 29 * u32::from(px[0])) >> 8) as u8)
+            .collect();
+        (luma.len() == PRINT_W * PRINT_H).then_some(Self { hwnd, bounds: (r.left, r.top, width, height), luma })
+    }
+
+    pub fn from_luma(hwnd: isize, bounds: (i32, i32, i32, i32), luma: Vec<u8>) -> Self {
+        assert_eq!(luma.len(), PRINT_W * PRINT_H);
+        Self { hwnd, bounds, luma }
+    }
+
+    /// One bit for each of the 48 tiles that differs. A blinking text cursor is too narrow to
+    /// count, but two typed letters do.
+    pub fn changed_tiles(&self, other: &Self) -> u64 {
+        if self.bounds != other.bounds {
+            return (1 << TOTAL_TILES) - 1;
+        }
+        (0..TOTAL_TILES).fold(0, |bits, tile| {
+            let (x0, y0) = (tile % TILE_COLS * PRINT_TILE_W, tile / TILE_COLS * PRINT_TILE_H);
+            let (mut columns, mut pixels) = (0u64, 0u32);
+            for y in y0..y0 + PRINT_TILE_H {
+                let row = y * PRINT_W + x0;
+                for (x, (a, b)) in self.luma[row..row + PRINT_TILE_W].iter().zip(&other.luma[row..row + PRINT_TILE_W]).enumerate() {
+                    if a.abs_diff(*b) > 20 {
+                        columns |= 1 << x;
+                        pixels += 1;
+                    }
+                }
+            }
+            bits | u64::from(pixels >= 6 && columns.count_ones() >= 4) << tile
+        })
+    }
+
+    /// Tiles that a screen area (left, top, right, bottom) touches.
+    pub fn tiles_under(&self, (l, t, r, b): (i32, i32, i32, i32)) -> u64 {
+        let (left, top, width, height) = self.bounds;
+        if width <= 0 || height <= 0 || r <= l || b <= t {
+            return 0;
+        }
+        (0..TOTAL_TILES).fold(0, |bits, tile| {
+            let (col, row) = ((tile % TILE_COLS) as i32, (tile / TILE_COLS) as i32);
+            let (x0, x1) = (left + col * width / TILE_COLS as i32, left + (col + 1) * width / TILE_COLS as i32 + 1);
+            let (y0, y1) = (top + row * height / TILE_ROWS as i32, top + (row + 1) * height / TILE_ROWS as i32 + 1);
+            bits | u64::from(l <= x1 && r >= x0 && t <= y1 && b >= y0) << tile
+        })
+    }
+}
+
 /// Pure-Rust temporal CV transition detector:
 /// 1. Polls 96x54 luma+edge frames at ~30 Hz (`poll_ms`) until visual change onset vs `baseline`
 ///    (or exits immediately once `onset_timeout_ms` elapses with no visible change).

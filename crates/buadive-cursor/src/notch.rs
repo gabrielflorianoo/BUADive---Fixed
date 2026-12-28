@@ -128,6 +128,11 @@ fn against_edge(area: RECT, bar: RECT) -> (f32, f32) {
     .map_or(TOP_CENTER, |(_, spot)| spot)
 }
 
+/// Screen area of the bar: left, top, right, bottom.
+pub fn rect() -> Option<(i32, i32, i32, i32)> {
+    window_rect().map(|r| (r.left, r.top, r.right, r.bottom))
+}
+
 /// Whether the bar is not where it should be, such as after stepping aside.
 pub fn misplaced() -> bool {
     window_rect().is_some_and(|r| (r.left, r.top) != origin(r.right - r.left, r.bottom - r.top))
