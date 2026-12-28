@@ -215,10 +215,7 @@ fn parse_decision_value(val: &Value) -> Option<AgentDecision> {
         for item in arr {
             if let Some(sobj) = item.as_object() {
                 if let Some(tool) = sobj.get("tool").and_then(|v| v.as_str()) {
-                    let args = sobj
-                        .get("args")
-                        .cloned()
-                        .unwrap_or_else(|| Value::Object(Default::default()));
+                    let args = args_of(sobj);
                     steps.push(PlannedStep {
                         tool: tool.trim().to_string(),
                         args,
@@ -259,10 +256,7 @@ fn parse_decision_value(val: &Value) -> Option<AgentDecision> {
                 .to_string();
             return Some(AgentDecision::Done { thought, summary });
         }
-        let args = obj
-            .get("args")
-            .cloned()
-            .unwrap_or_else(|| Value::Object(Default::default()));
+        let args = args_of(obj);
         return Some(AgentDecision::Steps {
             thought,
             steps: vec![PlannedStep {
@@ -286,6 +280,15 @@ fn parse_decision_value(val: &Value) -> Option<AgentDecision> {
     }
 
     None
+}
+
+/// The arguments of a step. "expect" belongs inside them, but models also write it beside them.
+pub(crate) fn args_of(step: &serde_json::Map<String, Value>) -> Value {
+    let mut args = step.get("args").cloned().unwrap_or_else(|| Value::Object(Default::default()));
+    if let (Some(expect), Some(all)) = (step.get("expect"), args.as_object_mut()) {
+        all.entry("expect").or_insert_with(|| expect.clone());
+    }
+    args
 }
 
 fn parse_jsonl_decision(raw: &str) -> Option<AgentDecision> {
@@ -320,10 +323,7 @@ fn parse_jsonl_decision(raw: &str) -> Option<AgentDecision> {
             .and_then(|v| v.as_str())
         {
             let tool = op.trim().to_string();
-            let args = obj
-                .get("args")
-                .cloned()
-                .unwrap_or_else(|| Value::Object(Default::default()));
+            let args = args_of(obj);
             steps.push(PlannedStep { tool, args });
         } else if let Some(done) = obj.get("done").and_then(|v| v.as_str()) {
             steps.push(PlannedStep {
@@ -362,6 +362,11 @@ mod tests {
                 assert_eq!(steps[0].tool, "open_url");
             }
             _ => panic!("expected steps"),
+        }
+
+        for beside in [r#"{"steps":[{"tool":"click","args":{"name":"Ok"},"expect":"Pronto"},{"tool":"wait"}]}"#, r#"{"tool":"click","args":{"name":"Ok"},"expect":"Pronto"}"#] {
+            let AgentDecision::Steps { steps, .. } = extract_decision(beside).unwrap() else { panic!("expected steps") };
+            assert_eq!(steps[0].args["expect"], "Pronto");
         }
 
         let d2 = extract_decision(

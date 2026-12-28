@@ -8,6 +8,7 @@ mod local;
 mod guard;
 mod live;
 mod made;
+mod pace;
 mod recipes;
 pub mod arena;
 pub mod controller;
@@ -31,3 +32,4 @@ pub use sandbox::{
     TestCaseResult, TestMode,
 };
 pub use task_record::TaskRecord;
+

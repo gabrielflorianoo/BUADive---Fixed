@@ -255,9 +255,16 @@ impl WarmByokClient {
                 None => request,
             }
         };
+        // Models that always think. Asking them for less again would cost a refusal every time.
+        static ALWAYS_THINK: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        let known = || ALWAYS_THINK.lock().unwrap_or_else(|e| e.into_inner());
+        if go_session.is_some() && body["reasoning_effort"] == "none" && known().contains(&req.model) {
+            body.as_object_mut().map(|b| b.remove("reasoning_effort"));
+        }
         let mut resp = post(&body).send().await?;
         // Models change what they accept. Thinking after all is better than no answer.
         if go_session.is_some() && resp.status() == reqwest::StatusCode::BAD_REQUEST && body["reasoning_effort"] == "none" {
+            known().push(req.model.clone());
             body.as_object_mut().map(|b| b.remove("reasoning_effort"));
             resp = post(&body).send().await?;
         }

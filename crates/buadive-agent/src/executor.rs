@@ -1085,11 +1085,12 @@ impl ToolExecutor {
                     let _ = hover_point(window, hx, hy);
                     send_hotkey(keys)?;
                 } else {
-                    // Only volume keys repeat. Repeating Enter or a shortcut could do harm.
+                    // Only volume keys and reopening tabs repeat. Repeating Enter or another shortcut could do harm.
                     let times = args.get("times").and_then(|v| v.as_u64()).unwrap_or(1).clamp(1, 10);
-                    for i in 0..if keys.starts_with("volume_") { times } else { 1 } {
+                    let reopens = keys.eq_ignore_ascii_case("ctrl+shift+t");
+                    for i in 0..if keys.starts_with("volume_") || reopens { times } else { 1 } {
                         if i > 0 {
-                            tokio::time::sleep(Duration::from_millis(12)).await;
+                            tokio::time::sleep(Duration::from_millis(if reopens { 120 } else { 12 })).await;
                         }
                         send_hotkey(keys)?;
                     }

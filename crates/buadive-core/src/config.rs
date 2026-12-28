@@ -520,6 +520,9 @@ pub struct AppConfig {
     /// The cheap model plans the next part while the current one is being done.
     #[serde(default = "default_true")]
     pub think_ahead: bool,
+    /// Simple requests are answered without much thought, and what went wrong gets more.
+    #[serde(default = "default_true")]
+    pub match_thinking: bool,
     /// A second, cheap model describes the screen after each change.
     #[serde(default = "default_true")]
     pub screen_watcher: bool,
@@ -554,6 +557,7 @@ impl Default for AppConfig {
             reply_bubble: true,
             reply_thoughts: true,
             think_ahead: true,
+            match_thinking: true,
             notch_mode: NotchMode::Compact,
             hotkeys: HotkeyConfig::default(),
             voice: VoiceConfig::default(),

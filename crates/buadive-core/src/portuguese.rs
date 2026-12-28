@@ -51,6 +51,13 @@ const POINTERS: &[&str] = &[
     "este", "esta", "esse", "essa", "aquele", "aquela", "neste", "nesta", "nesse", "nessa", "naquele", "naquela", "desse", "dessa", "deste",
     "desta", "ao", "pro", "pra",
 ];
+/// "Mostra o Discord", "troca para o YouTube". "Muda para" is in [`SELECT`] too, for browsers.
+const SHOW: &[&str] = &[
+    "mostre", "mostra", "me mostra", "me mostre", "troque para", "troca para", "troca pro", "troca pra", "mude para", "muda para", "muda pro", "muda pra",
+    "alterne para", "alterna para", "passa para", "passe para",
+];
+/// "Volta à página do X", but not "volta a fita".
+const BACK_AT: &[&str] = &["volta a", "volte a", "volta ao", "volte ao", "volta no", "volte no", "volta na", "volte na"];
 const PROGRAMS: &[&str] = &["navegador", "browser", "aplicativo", "app", "programa", "janela"];
 const PAGES: &[&str] = &["site", "pagina", "aba", "guia"];
 const BROWSERS: &[&str] = &[
@@ -59,8 +66,10 @@ const BROWSERS: &[&str] = &[
 /// Sites that open by name but have no search page in [`SITES`].
 const WEB_NAMES: &[&str] = &[
     "whatsapp", "gmail", "instagram", "netflix", "twitch", "chatgpt", "claude", "gemini", "facebook", "tiktok", "pinterest", "twitter",
-    "linkedin", "notion", "figma", "google drive", "google maps", "google docs", "g1", "uol",
+    "linkedin", "notion", "figma", "google drive", "google maps", "google docs", "g1", "uol", "x",
 ];
+/// Programs that people switch to by name.
+const APPS: &[&str] = &["discord", "spotify", "telegram", "steam", "minecraft", "roblox studio", "blender", "paint", "word", "excel", "powerpoint", "obs", "calculadora", "bloco de notas", "vscode", "vs code"];
 /// "que já está aberto", also while it is still being said.
 const STATE: &[&str] = &[
     "que", "ja", "esta", "esse", "e", "ta", "estava", "em", "aberto", "aberta", "ai", "aqui", "la", "eu", "deixei", "abri", "tenho", "embaixo", "minimizado",
@@ -214,6 +223,18 @@ impl Words {
         self
     }
 
+    /// "Abre de novo o X", "abre o X de novo".
+    fn without_again(mut self) -> Self {
+        const AGAIN: &[&str] = &["de novo", "novamente", "outra vez"];
+        if let Some(rest) = self.after(AGAIN).filter(|r| !r.plain.is_empty()) {
+            self = rest;
+        }
+        match AGAIN.iter().filter_map(|p| self.ends(p)).min().filter(|n| *n > 0) {
+            Some(n) => self.slice(0, n),
+            None => self,
+        }
+    }
+
     /// Leaves out "que já está aberto" and what was said of it so far.
     fn without_state(self) -> Self {
         let end = (1..self.plain.len()).find(|&i| {
@@ -287,7 +308,8 @@ impl Words {
     }
 }
 
-pub(crate) fn fold(word: &str) -> String {
+/// "Página" as "pagina". Expects lower case.
+pub fn fold(word: &str) -> String {
     word.chars()
         .map(|c| match c {
             'á' | 'à' | 'â' | 'ã' => 'a',
@@ -313,6 +335,9 @@ pub fn canonical(text: &str) -> Option<String> {
     }
     if crate::speech::closes_this_page(&words) {
         return Some("close tab".into());
+    }
+    if let Some(command) = tabs(&words) {
+        return Some(command);
     }
     if let Some(command) = move_bar(&plain) {
         return Some(command);
@@ -348,17 +373,27 @@ pub fn canonical(text: &str) -> Option<String> {
     for (phrases, english) in [
         (&["onde esta", "onde fica", "mostra onde esta", "mostre onde esta", "me mostra onde esta", "cade"][..], "where is "),
         (&["volta para", "volte para", "volta pro", "volta pra", "volte pro", "volte pra"][..], "go back to "),
+        (BACK_AT, "go back to "),
+        (SHOW, "go back to "),
     ] {
         if let Some(rest) = words.after(phrases) {
             let rest = rest.without_articles();
             if rest.plain.is_empty() || rest.has_next_step() {
                 return None;
             }
+            // "Volta para a página do X" names the X. "Mostra as notas" may mean anything, so
+            // showing needs a name that is known.
+            let (named, _) = if english == "go back to " { rest.clone().named_thing() } else { (rest.clone(), false) };
+            let known = is_known(&named.plain());
+            if !known && (phrases == SHOW || phrases == BACK_AT) {
+                continue;
+            }
+            let rest = if known { named } else { rest };
             let name = place(&rest.plain()).map_or_else(|| rest.spoken(), str::to_owned);
             return Some(format!("{english}{name}"));
         }
     }
-    let rest = words.after(OPEN)?.without_state();
+    let rest = words.after(OPEN)?.without_again().without_state();
     if rest.has_next_step() || rest.plain.iter().any(|w| w == "e") {
         return None;
     }
@@ -475,6 +510,17 @@ fn split(text: &str) -> Vec<String> {
             if step.is_filler() {
                 continue;
             }
+            // "Abre o WhatsApp e o Twitter": one verb for both.
+            let both = step.after(OPEN).and_then(|names| {
+                let all: Vec<Words> = names.plain.iter().enumerate().filter(|(_, w)| *w == "e").map(|(i, _)| i).chain([names.plain.len()])
+                    .scan(0, |from, to| { let part = names.slice(*from, to); *from = to + 1; Some(part) }).collect();
+                (all.len() > 1 && all.iter().all(|n| is_known(&n.clone().named_thing().0.plain()))).then_some(all)
+            });
+            if let Some(all) = both {
+                site = None;
+                out.extend(all.iter().map(|n| format!("abre {}", n.spoken())));
+                continue;
+            }
             let mut spoken = step.spoken();
             if let (Some(name), true) = (site, step.after(SEARCH).is_some() && searched_site(&spoken).is_none()) {
                 spoken = format!("{spoken} no {name}");
@@ -566,6 +612,58 @@ pub fn is_risky_button(label: &str) -> bool {
     })
 }
 
+fn is_known(name: &str) -> bool {
+    site(name).is_some() || WEB_NAMES.contains(&name) || APPS.contains(&name) || BROWSERS.contains(&name)
+}
+
+/// "Vai para a segunda aba", "abra as duas últimas páginas que você fechou".
+fn tabs(words: &Words) -> Option<String> {
+    let is = |list: &[&str], w: &String| list.contains(&w.as_str());
+    let number = |w: &String| match w.as_str() {
+        "uma" | "1" | "primeira" => Some(1),
+        "duas" | "2" | "segunda" => Some(2),
+        "tres" | "3" | "terceira" => Some(3),
+        "quatro" | "4" | "quarta" => Some(4),
+        "cinco" | "5" | "quinta" => Some(5),
+        "sexta" => Some(6),
+        "setima" => Some(7),
+        "oitava" => Some(8),
+        _ => None,
+    };
+    const REOPEN: &[&str] = &["reabra", "reabre", "reabrir", "restaura", "restaure", "recupera", "recupere"];
+    const PAGE: &[&str] = &["aba", "abas", "pagina", "paginas", "site", "sites", "guia", "guias"];
+    // Every word has to be one of these, so "reabre a aba e escreve" is not taken.
+    const REOPENING: &[&str] = &[
+        "a", "as", "o", "os", "ultima", "ultimas", "ultimo", "ultimos", "que", "voce", "eu", "fechou", "fechei", "fechada", "fechadas", "fechado", "fechados",
+        "foi", "foram", "acabou", "acabei", "de", "fecha", "novo", "novamente", "isso", "essa", "essas", "esse", "esses", "tinha", "agora", "pouco", "ha",
+    ];
+    let (first, rest) = words.plain.split_first()?;
+    let reopens = is(REOPEN, first);
+    let was_closed = rest.iter().any(|w| w.starts_with("fechou") || w.starts_with("fechei") || w.starts_with("fechad") || w == "fecha");
+    if (reopens || is(&["abra", "abre"], first) && was_closed)
+        && rest.iter().any(|w| is(PAGE, w))
+        && rest.iter().all(|w| is(PAGE, w) || is(REOPENING, w) || number(w).is_some())
+    {
+        let said = rest.iter().find_map(number);
+        // "Reabre as abas" does not say how many.
+        let many = rest.iter().any(|w| matches!(w.as_str(), "abas" | "paginas" | "sites" | "guias"));
+        return match said {
+            Some(n) => Some(format!("reopen {n} tabs")),
+            None if !many => Some("reopen 1 tabs".into()),
+            None => None,
+        };
+    }
+    let place = words.after(OPEN).or_else(|| words.after(SHOW))?.without_articles();
+    match place.plain.as_slice() {
+        [which, page] if is(&["aba", "guia"], page) => match which.as_str() {
+            "ultima" => Some("go to last tab".into()),
+            "uma" => None,
+            _ => number(which).map(|n| format!("go to tab {n}")),
+        },
+        _ => None,
+    }
+}
+
 fn place(name: &str) -> Option<&'static str> {
     if let Some(site) = site(name).filter(|s| s.home.starts_with("https:")) {
         return Some(site.home);
@@ -577,6 +675,7 @@ fn place(name: &str) -> Option<&'static str> {
         "configuracoes" | "configuracoes do windows" | "configuracao" => "settings",
         "navegador" | "browser" | "internet" => "browser",
         "chrome" => "google chrome",
+        "x" => "twitter",
         "edge" => "microsoft edge",
         "mozilla firefox" => "firefox",
         "vs code" | "vscode" | "visual studio code" => "visual studio code",
@@ -673,7 +772,16 @@ fn shortcut(plain: &str) -> Option<&'static str> {
             _ => return None,
         });
     }
+    // "Tem mais para baixo", "continua descendo".
+    if let Some(way) = ["", "vai ", "va ", "vai mais ", "va mais ", "mais ", "tem mais ", "um pouco mais ", "mais um pouco ", "continua ", "continue "]
+        .iter().find_map(|p| plain.strip_prefix(p).filter(|w| matches!(*w, "para baixo" | "pra baixo" | "descendo" | "para cima" | "pra cima" | "subindo")))
+    {
+        return Some(if way.ends_with("baixo") || way == "descendo" { "scroll down" } else { "scroll up" });
+    }
+    let plain = plain.strip_suffix(" da pagina").unwrap_or(plain);
     Some(match plain {
+        "minimiza tudo" | "minimize tudo" | "minimiza todas as janelas" | "minimize todas as janelas" | "mostra a area de trabalho"
+        | "mostre a area de trabalho" | "vai para a area de trabalho" => "show desktop",
         "vai para o topo" | "volta para o topo" | "volta pro topo" | "vai pro topo" => "scroll to top",
         "vai para o final" | "vai pro final" | "vai para o fim" | "vai pro fim" => "scroll to bottom",
         "volta" | "volte" | "volta a pagina" | "volta uma pagina" | "volta para a pagina anterior"
@@ -808,6 +916,29 @@ mod tests {
         ] {
             assert_eq!(canonical(spoken).as_deref(), Some(english), "{spoken}");
         }
+    }
+
+    /// Asked for in real sessions, and each took a look from the model.
+    #[test]
+    fn everyday_requests_need_no_model() {
+        for (spoken, english) in [
+            ("Vai para baixo.", "scroll down"), ("Tem mais para baixo.", "scroll down"), ("Para cima", "scroll up"), ("continua descendo", "scroll down"),
+            ("Vai para o final da página", "scroll to bottom"), ("Volta à página do X", "go back to twitter"), ("Mostra o Discord", "go back to discord"),
+            ("Troca para o YouTube", "go back to youtube"), ("Abre de novo o WhatsApp", "open whatsapp"), ("Abra o Twitter de novo", "open twitter"),
+            ("Abra as duas últimas páginas que você fechou.", "reopen 2 tabs"), ("Reabre a aba que você fechou", "reopen 1 tabs"),
+            ("Vai para a primeira aba", "go to tab 1"), ("Vai para a última aba", "go to last tab"), ("Minimiza tudo", "show desktop"),
+        ] {
+            assert_eq!(canonical(spoken).as_deref(), Some(english), "{spoken}");
+        }
+        for spoken in [
+            "Reabre as abas que você fechou e escreve oi", "Reabre as abas", "Mostra as notas do João", "Muda para o modo escuro", "Mostra as mensagens do Discord",
+            "Fecha as abas que você abriu", "Passa para o João", "Abre a página que fala de abas fechadas",
+        ] {
+            let got = canonical(spoken).unwrap_or_default();
+            assert!(!got.starts_with("reopen") && !got.starts_with("go back to"), "{spoken}: {got}");
+        }
+        assert_eq!(steps("Abre o WhatsApp e o Twitter"), ["abre o whatsapp", "abre o twitter"]);
+        assert_eq!(steps("Abre o Discord e o arquivo do João").len(), 1);
     }
 
     #[test]
