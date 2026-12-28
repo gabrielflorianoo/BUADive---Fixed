@@ -36,6 +36,9 @@ fn clean(s: &str) -> String {
 /// recognizer emitted a final transcript for the first half.
 pub(crate) fn unfinished_request(s: &str) -> bool {
     let text = clean(s);
+    if buadive_core::portuguese::is_unfinished(&text) {
+        return true;
+    }
     ["draw a", "draw an", "draw the", "paint a", "sketch a", "open the",
      "find the", "search for", "show me where", "make a", "create a", "like a"]
         .iter().any(|tail| text == *tail || text.ends_with(&format!(" {tail}")))
@@ -272,11 +275,12 @@ pub(crate) fn route(active: &SteerEvent, ev: &SteerEvent) -> Option<Change> {
     // would bring the first app back as soon as the message is sent.
     if [
         "e ", "aí ", "daí ", "depois ", "então ", "em seguida ", "também ", "mas ", "com ", "sem ", "até ",
-        "faz ele ", "faz ela ", "faça ele ", "faça ela ", "muda ", "mude ", "troca ", "troque ", "usa ", "não, ",
+        "faz ele ", "faz ela ", "faça ele ", "faça ela ", "muda ", "mude ", "troca ", "troque ", "usa ", "não ", "não, ", "nas ", "pode ",
         "quis dizer ", "eu quis dizer ", "na verdade ",
     ]
     .iter()
     .any(|s| text.starts_with(s))
+        || buadive_core::portuguese::is_fragment(text)
         || matches!(text, "sim" | "não" | "isso" | "pode" | "continua" | "continue" | "pode continuar")
     {
         return None;
@@ -365,6 +369,21 @@ mod tests {
         assert!(matches!(route(&first, &voice(2, "Agora abre o Brave")), Some(Change::Replace(_))));
         for other in ["também abre o Discord", "Abre o Discord", "É hora de abrir o Brave"] {
             assert!(matches!(route(&first, &voice(2, other)), Some(Change::Interrupt(_))), "{other}");
+        }
+    }
+
+    /// From a real session: each second half became a task of its own, and "tela inteira" was
+    /// taken as an order.
+    #[test]
+    fn the_rest_of_a_split_portuguese_sentence_joins_it() {
+        for (said, rest) in [
+            ("Tire uma Print só desse cachorro, não tire Print da.", "Tela inteira e mande para o meu amigo no discord."),
+            ("Eu quero que você mande a print.", "Do cachorro"),
+            ("Apague essa print que você enviou por último.", "Não essa."),
+            ("Apague essa print que você enviou por último.", "A foto do discord"),
+            ("Mande a foto do cachorro.", "Pode mandar?"),
+        ] {
+            assert!(route(&voice(1, said), &voice(2, rest)).is_none(), "{said} / {rest}");
         }
     }
 

@@ -6,6 +6,7 @@ pub mod input;
 pub mod lens;
 pub mod notch;
 pub mod overlay;
+pub mod reply;
 pub mod screenshot;
 pub mod typography;
 
@@ -25,14 +26,14 @@ pub use input::{
     foreground_window_rect, front_app_window, generate_arc_points, generate_ellipse_points, generate_star_points,
     held_inputs_count, hold_key, hover_point, is_synthetic_escape_active, manage_window_hwnd,
     mouse_click, mouse_drag, mouse_drag_cancellable, mouse_drag_drop, mouse_drag_ext,
-    mouse_draw_strokes, mouse_scroll, relative_move, same_app_window, send_hotkey, shell_surface_at, subdivide_polyline,
-    type_unicode_text, window_title, BatchCursorScope, DragOptions, EaseCurve, MouseButton, WindowAction,
+    mouse_draw_strokes, mouse_scroll, relative_move, same_app_window, screen_pixel, send_hotkey, shell_surface_at, stroke_path, subdivide_polyline,
+    type_unicode_text, window_origin, window_title, BatchCursorScope, DragOptions, EaseCurve, MouseButton, WindowAction,
 };
 pub use lens::{
     classify_lens_stroke, DiveLensStore, LensGesture, LensMode, LensSelection, MonitorBinding,
 };
 pub use overlay::{CursorAnimator, CursorState};
 pub use screenshot::{
-    capture_screenshot, capture_snippet, capture_snippet_sized, ScreenResolution, ScreenshotResult,
+    capture_screenshot, capture_snippet, capture_snippet_sized, screen_area, ScreenResolution, ScreenshotResult,
     ScreenshotScope, SnippetResult,
 };

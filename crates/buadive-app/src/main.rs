@@ -205,6 +205,7 @@ fn main() -> Result<()> {
         Commands::SandboxWindow { state_file } => run_sandbox_window_process(Path::new(&state_file)),
         Commands::Snap { out, tab } => {
             if tab == "notch" { return notch::preview(&out); }
+            if tab == "reply" { return buadive_cursor::reply::preview(&out); }
             if tab == "annotations" { return buadive_cursor::annotate::preview(&out); }
             let t = match tab.to_ascii_lowercase().as_str() {
                 "models" => companion::ActiveTab::Models,

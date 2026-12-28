@@ -6,10 +6,10 @@ use buadive_cursor::{
     clipboard_write_text, emergency_release_all_inputs, ensure_foreground_pointer_allowed,
     focus_window_by_hwnd, foreground_window_rect, front_app_window, generate_arc_points, generate_ellipse_points,
     generate_star_points, hold_key, hover_point, manage_window_hwnd, mouse_click,
-    mouse_drag_cancellable, mouse_scroll, relative_move, same_app_window, send_hotkey, shell_surface_at, show_screen_annotations,
-    type_unicode_text, wait_for_visual_transition, wait_for_visual_transition_cancellable, window_title,
+    mouse_drag_cancellable, mouse_scroll, relative_move, same_app_window, screen_area, screen_pixel, send_hotkey, shell_surface_at, stroke_path, show_screen_annotations,
+    type_unicode_text, wait_for_visual_transition, wait_for_visual_transition_cancellable, window_origin, window_title,
     AnnotationItem, AppCatalog, BatchCursorScope, ClipboardContent, CursorAnimator, DragOptions,
-    EaseCurve, MouseButton, ScreenResolution, ScreenshotScope, WindowAction,
+    EaseCurve, MouseButton, ScreenPrint, ScreenResolution, ScreenshotScope, WindowAction,
 };
 use buadive_cursor::input::{mouse_drag_drop_tracked, draw_paced};
 use buadive_providers::ChatImage;
@@ -37,6 +37,10 @@ pub struct ToolExecutor {
     pub uia_signal: Option<UiaChangeSignal>,
     /// Set while a window that our own action called may still be coming to the front.
     switching: std::sync::Arc<std::sync::Mutex<Option<Instant>>>,
+    /// What the agent drew, kept across tasks.
+    drawings: std::sync::Arc<std::sync::Mutex<crate::drawing::Drawings>>,
+    /// Everything it made or changed lately, also kept across tasks.
+    made: std::sync::Arc<std::sync::Mutex<crate::made::Ledger>>,
 }
 
 /// Short verbs for the notch and overlay. Never expose clipboard or typed content here.
@@ -67,6 +71,7 @@ pub(crate) fn action_label(tool: &str) -> &'static str {
         "clipboard_read" => "Reading clipboard",
         "clipboard_write" => "Copying to clipboard",
         "draw_strokes" => "Drawing",
+        "fill_drawing" => "Painting",
         "snippet" => "Capturing region",
         "screenshot" => "Capturing screen",
         "annotate_screen" | "highlight" => "Highlighting",
@@ -141,7 +146,36 @@ impl ToolExecutor {
             memory: MemoryStore::new_default(),
             uia_signal: None,
             switching: Default::default(),
+            drawings: Default::default(),
+            made: Default::default(),
         }
+    }
+
+    fn made(&self) -> std::sync::MutexGuard<'_, crate::made::Ledger> {
+        self.made.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The user's words behind the actions that follow.
+    pub(crate) fn set_request(&self, request: &str) {
+        self.made().set_request(request);
+        self.drawings().set_request(request);
+    }
+
+    /// What was done in the last hours and where, for the prompt.
+    pub(crate) fn made_note(&self) -> Option<String> {
+        let mut made = self.made();
+        made.place(None);
+        made.prompt(Instant::now(), window_origin)
+    }
+
+    pub(crate) fn drawings(&self) -> std::sync::MutexGuard<'_, crate::drawing::Drawings> {
+        self.drawings.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Where the agent's own drawings are in this window, for the prompt.
+    pub(crate) fn drawings_note(&self, snap: &UiSnapshot) -> Option<String> {
+        let (_, l, t, ..) = foreground_window_rect().filter(|w| w.0 == snap.window.hwnd)?;
+        self.drawings().prompt(snap.window.hwnd, (l, t), paint_swatches(snap).is_some(), &look)
     }
 
     /// Reads the window in front when our own last action moved there after `observed` was
@@ -199,6 +233,9 @@ impl ToolExecutor {
 
         let window = last_snap.map_or(0, |s| s.window.hwnd);
         let front_before = front_app_window();
+        self.made().place(None);
+        let mut drawn_area = None;
+        let looks_before = (crate::made::makes_something(tool, args) && window != 0).then(|| ScreenPrint::capture(window)).flatten();
         let switch = {
             let on_shell = tool == "click"
                 && match (args["x"].as_i64(), args["y"].as_i64()) {
@@ -1328,6 +1365,60 @@ impl ToolExecutor {
                 let drawn = draw_paced(window, &strokes, smooth, cursor, browser,
                     || cancel_hub.as_ref().is_some_and(|hub| hub.is_cancelled()))?;
                 output = format!("Drew {} smooth stroke(s) on canvas.", drawn);
+                if let Some((hwnd, l, t, ..)) = foreground_window_rect().filter(|w| window == 0 || w.0 == window) {
+                    // Give the app a moment to show the last line.
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    let lines: Vec<Vec<(i32, i32)>> = strokes.iter().map(|s| stroke_path(s, smooth)).collect();
+                    drawn_area = crate::drawing::bounds(lines.iter().flatten()).map(|(x0, y0, x1, y1)| (x0 - l, y0 - t, x1 - l, y1 - t));
+                    self.drawings().add(hwnd, (l, t), lines, &look);
+                }
+                need_dom_refresh = true;
+                settle_ms = 24;
+            }
+
+            "fill_drawing" => {
+                ensure_foreground_pointer_allowed(cfg.pointer_independent_mode, "fill_drawing")?;
+                let snap = last_snap.ok_or_else(|| anyhow!("Open Paint first"))?;
+                let color = args.get("color").and_then(|v| v.as_str()).unwrap_or("");
+                let name = crate::drawing::swatch_name(color)
+                    .ok_or_else(|| anyhow!("Unknown color '{color}'. Use one of the names in the Paint color list"))?;
+                let swatch = paint_swatches(snap).and_then(|all| all.into_iter().find(|(n, _)| *n == name)).map(|(_, at)| at)
+                    .ok_or_else(|| anyhow!("Paint's color list is not visible. Pick the bucket and color yourself, then click the listed points"))?;
+                let areas: Option<Vec<usize>> = args.get("areas").and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|n| n.as_u64().map(|n| n as usize)).collect());
+                let bucket = ["Fill with color", "Preencher com cor", "Preenchimento com cor"].iter()
+                    .find_map(|n| snap.nodes.iter().find(|node| node.name.eq_ignore_ascii_case(n)))
+                    .ok_or_else(|| anyhow!("Paint's bucket is not visible"))?;
+                if let Some(c) = cursor {
+                    c.hide();
+                }
+                if !self.uia.invoke(&bucket.id).await.is_ok_and(|r| r.used_pattern) {
+                    let (x, y) = bucket.center();
+                    mouse_click(window, x, y, false, false)?;
+                }
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                mouse_click(window, swatch.0, swatch.1, false, false)?;
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                let paint = screen_pixel(swatch.0, swatch.1).ok_or_else(|| anyhow!("Could not read the color"))?;
+                let (_, l, t, ..) = foreground_window_rect().filter(|w| w.0 == window).ok_or_else(|| anyhow!("Paint is not in front"))?;
+                let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
+                summary = format!("Painting {}", color.trim());
+                output = self.drawings().fill(
+                    window, (l, t), areas.as_deref(), paint, &look,
+                    |(x, y)| {
+                        mouse_click(window, x, y, false, false)?;
+                        // A slow computer needs a while to show the color.
+                        for _ in 0..25 {
+                            wait(20);
+                            if screen_pixel(x, y).is_some_and(|now| crate::drawing::close(now, paint)) {
+                                break;
+                            }
+                        }
+                        Ok(())
+                    },
+                    || send_hotkey("ctrl+z").map(|()| wait(200)),
+                )?;
+                output.push_str(" The bucket and this color are still selected: pick the pencil and a color before drawing more.");
                 need_dom_refresh = true;
                 settle_ms = 24;
             }
@@ -1441,7 +1532,16 @@ impl ToolExecutor {
                     }
                 }
                 let active_snap = focused_snap.as_ref().or(last_snap);
-                let scope = if let Some(reg) = parse_region_scope(args, active_snap) {
+                let photo = matches!(crop_mode.as_str(), "photo" | "picture" | "image" | "foto");
+                let scope = if photo && args.get("width").is_none() && args.get("region").is_none() {
+                    let snap = active_snap.ok_or_else(|| anyhow!("No window to take the photo from"))?;
+                    let images = self.uia.query_controls(snap.window.hwnd, vec!["img".into()], None, 80).await.unwrap_or_default();
+                    let hint = args.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    let r = find_photo(&images, snap.window.rect, hint).ok_or_else(|| {
+                        anyhow!("No photo found on \"{}\". Read its corners from the picture of the window and pass x, y, width and height", snap.window.title)
+                    })?;
+                    ScreenshotScope::Region { left: r.left, top: r.top, width: r.width(), height: r.height() }
+                } else if let Some(reg) = parse_region_scope(args, active_snap) {
                     reg
                 } else if matches!(crop_mode.as_str(), "canvas" | "content" | "viewport") {
                     smart_content_crop_scope(active_snap).unwrap_or(ScreenshotScope::Window)
@@ -1990,6 +2090,22 @@ impl ToolExecutor {
         } else {
             None
         };
+
+        if !aborted_by_user {
+            let hwnd = if window != 0 { window } else { front_before.unwrap_or(0) };
+            let title = last_snap.map_or_else(|| window_title(hwnd), |s| s.window.title.clone());
+            let done = crate::made::Done { tool, args, snap: last_snap, summary: &summary, output: &output };
+            let mut made = self.made();
+            let entry = made.add(done, hwnd, &title, drawn_area, Instant::now());
+            if let (Some(id), Some(before), None) = (entry, looks_before, drawn_area) {
+                made.place_later(id, before);
+                let ledger = self.made.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                    ledger.lock().unwrap_or_else(|e| e.into_inner()).place(Some(id));
+                });
+            }
+        }
 
         // Remember a switch that `new_snapshot` does not show yet, so the next action goes there.
         if !aborted_by_user {
@@ -2887,6 +3003,54 @@ fn action_anchor(snap: Option<&UiSnapshot>) -> (i32, i32) {
 
 /// Computes a clean, chrome-free content/canvas crop region for Paint, Blender 3D Viewport,
 /// or browser web canvases (Excalidraw/Figma/whiteboards) without hardcoding screen sizes.
+/// A full-size picture of part of the screen, for finding drawings again.
+fn look(left: i32, top: i32, width: i32, height: i32) -> Option<crate::drawing::Shot> {
+    if width <= 0 || height <= 0 || i64::from(width) * i64::from(height) > 6_000_000 {
+        return None;
+    }
+    let bgra = screen_area(left, top, width, height)?;
+    Some(crate::drawing::Shot { left, top, width, height, bgra })
+}
+
+/// Colors of the classic Paint ribbon with their screen positions, first row and then second.
+pub(crate) fn paint_swatches(snap: &UiSnapshot) -> Option<Vec<(&'static str, (i32, i32))>> {
+    let center = |name: &str| snap.nodes.iter().find(|n| n.name.starts_with(name)).map(UiNode::center);
+    let (first, second, edit) = (center("Color 1")?, center("Color 2")?, center("Edit colors")?);
+    let span = f64::from(edit.0 - first.0);
+    if span < 120.0 {
+        return None;
+    }
+    let lower = edit.1;
+    let upper = lower - (f64::from((second.1 - first.1).max(20)) * 0.56).round() as i32;
+    const NAMES: [&str; 20] = [
+        "Black", "Gray", "DarkRed", "Red", "Orange", "Yellow", "Green", "Turquoise", "Indigo", "Purple", "White", "LightGray", "Brown",
+        "Rose", "Gold", "Cream", "Lime", "SkyBlue", "BlueGray", "Lavender",
+    ];
+    Some(NAMES.iter().enumerate().map(|(i, name)| {
+        let x = f64::from(first.0) + span * (0.116 + 0.748 * ((i % 10) as f64 / 9.0));
+        (*name, (x.round() as i32, if i < 10 { upper } else { lower }))
+    }).collect())
+}
+
+/// The photo that fits the hint, or else the largest one, without the parts scrolled away.
+fn find_photo(images: &[UiNode], window: buadive_uia::Rect, hint: &str) -> Option<buadive_uia::Rect> {
+    let hint = hint.trim().to_lowercase();
+    images
+        .iter()
+        .filter_map(|n| {
+            let r = buadive_uia::Rect {
+                left: n.rect.left.max(window.left),
+                top: n.rect.top.max(window.top),
+                right: n.rect.right.min(window.right),
+                bottom: n.rect.bottom.min(window.bottom),
+            };
+            let named = !hint.is_empty() && n.name.to_lowercase().contains(&hint);
+            (r.width() >= 80 && r.height() >= 80).then_some((named, i64::from(r.width()) * i64::from(r.height()), r))
+        })
+        .max_by_key(|(named, area, _)| (*named, *area))
+        .map(|(_, _, r)| r)
+}
+
 fn smart_content_crop_scope(snap: Option<&UiSnapshot>) -> Option<ScreenshotScope> {
     let snap = snap?;
     let r = snap.window.rect;
@@ -3480,6 +3644,21 @@ fn eval_dom_watch_predicate(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn photo_means_the_photo_and_not_the_page() {
+        use buadive_uia::{Rect, UiNode};
+        let rect = |l, t, r, b| Rect { left: l, top: t, right: r, bottom: b };
+        let img = |name: &str, r| UiNode { role: "img".into(), name: name.into(), rect: r, ..Default::default() };
+        let window = rect(0, 0, 1280, 760);
+        // The Komondor page: a small logo and the photo of the info box.
+        let page = [img("Wikipédia", rect(150, 120, 258, 158)), img("", rect(716, 344, 972, 614)), img("Mapa", rect(716, 650, 816, 740))];
+        assert_eq!(super::find_photo(&page, window, ""), Some(rect(716, 344, 972, 614)));
+        assert_eq!(super::find_photo(&page, window, "mapa"), Some(rect(716, 650, 816, 740)));
+        assert_eq!(super::find_photo(&page, window, "cachorro"), Some(rect(716, 344, 972, 614)));
+        assert_eq!(super::find_photo(&page[..1], window, ""), None, "a logo is no photo");
+        assert_eq!(super::find_photo(&[img("", rect(100, 600, 500, 1200))], window, ""), Some(rect(100, 600, 500, 760)));
+    }
+
     #[test]
     fn searches_and_filters_stay_in_the_tab_of_that_site() {
         use super::{creates_document, same_page, site_key_from_url, tab_can_show};

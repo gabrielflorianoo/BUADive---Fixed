@@ -57,6 +57,16 @@ O adaptador em `scripts/voice-pt-compat/compat.rs` expõe a ABI transcribe.cpp e
 
 A integração nativa carrega `libvosk.dll` diretamente pelo nome da DLL e recebe a pasta do modelo. Não depende do adaptador. O backend legado continua disponível via `ffi.rs`. A build nativa e a instalação completa estão em andamento. Não presumir que o executável nativo já foi instalado ou validado em uso real.
 
+## Memória do que a IA fez, desenhos, fotos e balão (27/12/2026)
+
+- `crates/buadive-agent/src/made.rs`: lista do que a IA criou ou mudou (texto, colagem, desenho, pintura, desfazer), com app, campo, posição na tela, pedido e há quanto tempo. Fica no `ToolExecutor`, vale entre pedidos, some após 3 horas ou ao fechar o app e nunca vai para o disco. Senhas digitadas em campo de senha não entram. A posição vem de `ScreenPrint::changed_area`, comparando a janela antes e 350 ms depois da ação.
+- `crates/buadive-agent/src/drawing.rs`: guarda os traços de `draw_strokes`, confere na tela se ainda estão lá e acha as áreas fechadas pela imagem real, não pelos traços enviados, porque um PC ocupado perde pontos do traço. `fill_drawing` escolhe balde e cor no Paint clássico, clica dentro de cada área, confere a cor e desfaz se vazar.
+- Durante o streaming, se uma ação precisa esperar a resposta completa, as seguintes também esperam. Sem isso, a troca de aba rodava antes do recorte e o print saía da janela errada.
+- Imagem colada não é enviada no mesmo lote: a IA vê a prévia antes do Enter. `snippet {"crop":"photo"}` copia só a foto e dá erro em vez de copiar a janela inteira.
+- Frase que termina pedindo outra palavra ("Print da...") espera 1,6 s de silêncio e se junta à continuação. Falta medir com a voz do usuário.
+- `crates/buadive-cursor/src/reply.rs`: balão com a resposta escrita, fora das capturas, desligável em Settings > Controls.
+- Testado no Wine com Bloco de Notas, WordPad e uma janela que imita o Paint clássico. Não testado no Paint, Discord e Brave reais. Rodar `dive2_loopback` com `--test-threads=1` quando houver tela, pois os testes disputam a mesma janela.
+
 ## Verificação e limites
 
 - `target/final_check.log` registra seis WAV sintéticos com sotaque pt-BR produzidos localmente, executados no aplicativo original com adaptador. Foram 3/6 frases exatas. O carregamento ficou entre 1.851 e 2.413 ms e o processamento/finalização dos WAVs entre 519 e 1.513 ms. Esses tempos não medem a latência desde a fala real. Não houve teste com o microfone do usuário.

@@ -2467,6 +2467,17 @@ fn build_models_pane(s: &CompanionState, k: &Kit) -> El {
                 k,
             ))
             .child(toggle_row(
+                "Replies on screen",
+                "Write what the agent says in a text bubble above the taskbar instead of in the notch.",
+                s.cfg_snapshot.reply_bubble,
+                "sw-reply-bubble",
+                |s: &mut CompanionState| {
+                    s.cfg_snapshot.reply_bubble = !s.cfg_snapshot.reply_bubble;
+                    s.commit_config(true);
+                },
+                k,
+            ))
+            .child(toggle_row(
                 "Screen watcher",
                 &format!(
                     "Gives the acting agent a picture whenever the window changes. Between tasks, a cheap model of the same provider also describes the screen. Pictures are sent only while the microphone is on or a task runs. {}",

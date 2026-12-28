@@ -492,6 +492,7 @@ pub fn is_allowed_tool(tool: &str) -> bool {
             | "clipboard_read"
             | "clipboard_write"
             | "draw_strokes"
+            | "fill_drawing"
             | "snippet"
             | "screenshot"
             | "annotate_screen"

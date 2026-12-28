@@ -80,7 +80,7 @@ impl UiAction {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UiNode {
     pub id: String,
     pub role: String,

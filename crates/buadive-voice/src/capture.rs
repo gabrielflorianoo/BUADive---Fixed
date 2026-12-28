@@ -741,7 +741,12 @@ fn run_continuous_listening(
 
             // Wall-clock gaps between recognizer updates are not pauses. On a
             // loaded CPU, several voiced frames can share the same transcript.
-            let vad_done = ended || quiet_frames >= silence_limit;
+            let mut vad_done = ended || quiet_frames >= silence_limit;
+            if vad_done && quiet_frames < UNFINISHED_PAUSE_FRAMES {
+                // "Não tire print da" … the rest is about to come.
+                let heard = precise.as_deref_mut().and_then(|w| w.peek().map(str::to_owned));
+                vad_done = !buadive_core::portuguese::is_unfinished(heard.as_deref().unwrap_or(&last_partial));
+            }
             let max_len = speech_frames >= 900;
             if vad_done || max_len || command_done {
                 let better = match precise.as_deref_mut().filter(|w| w.available()) {
@@ -843,6 +848,8 @@ fn run_continuous_listening(
 const EARLY_PASS_FRAMES: usize = 6;
 /// 384 ms of quiet ends a phrase that already is a whole command.
 const COMMAND_PAUSE_FRAMES: usize = 12;
+/// 1.6 s of quiet when the last word clearly needs another one.
+const UNFINISHED_PAUSE_FRAMES: usize = 50;
 /// 128 ms of voice, shorter than any spoken command.
 const MIN_VOICED_FRAMES: usize = 4;
 

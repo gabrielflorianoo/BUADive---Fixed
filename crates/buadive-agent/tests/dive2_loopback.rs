@@ -850,3 +850,71 @@ async fn watcher_supplies_the_pictures_and_the_acting_agent_takes_none() {
     assert!(!run.events.iter().any(|e| e.title.starts_with("Captured")), "the acting agent took a screenshot");
     assert!(run.events.iter().any(|e| e.title.starts_with("Model turn: first token")));
 }
+
+/// From a real session: the switch to the chat ran first, so a picture of the chat went to the friend.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens WordPad and Notepad"]
+async fn picture_is_copied_before_the_switch_and_checked_before_it_is_sent() {
+    let (url, _, acted) = two_agents_server("", &[
+        "{\"steps\":[{\"tool\":\"snippet\",\"args\":{\"copy_to_clipboard\":true,\"attach\":false}},{\"tool\":\"switch_tab\",\"args\":{\"target\":\"notepad\"}},{\"tool\":\"hotkey\",\"args\":{\"keys\":\"ctrl+v\"}},{\"tool\":\"hotkey\",\"args\":{\"keys\":\"enter\"}}]}",
+        "{\"tool\":\"hotkey\",\"args\":{\"keys\":\"enter\"}}",
+        "{\"done\":\"Foto enviada.\"}",
+    ]).await;
+    let (hub, traces) = (SteeringHub::new(), TraceStore::new());
+    let harness = AgentHarness::new(
+        ProviderEngine::new(),
+        ToolExecutor::new(shared_uia(), None, AppCatalog::default()),
+        traces.clone(),
+        hub,
+    );
+    let mut chat = open_notepad(&harness.executor.uia).await;
+    let mut page = std::process::Command::new("write").spawn().unwrap();
+    for _ in 0..80 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if harness.executor.uia.list_windows().await.unwrap_or_default().iter().any(|w| w.is_foreground && w.title.contains("Wordpad")) {
+            break;
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let out = harness.run_task("Tira um print dessa pagina e manda no bloco de notas", scripted(&url), None).await.unwrap();
+    let _ = (chat.kill(), page.kill());
+    assert!(out.success, "{}", out.summary);
+    let run = traces.get_run(&out.run_id).unwrap();
+    let tools: Vec<&str> = run.events.iter()
+        .filter(|e| matches!(e.kind, TraceEventKind::ToolCall | TraceEventKind::StreamAction))
+        .filter_map(|e| e.tool_name.as_deref()).collect();
+    assert_eq!(tools, ["snippet", "switch_tab", "hotkey", "hotkey"], "paste, then one Enter after the look");
+    let calls = acted.lock().unwrap();
+    assert!(calls[1].contains("Not sent yet") && calls[1].contains("Wordpad") && calls[1].contains("WATCHER PICTURE"));
+}
+
+/// A later request has to find what an earlier one made: the text, the app, and the place.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens Notepad"]
+async fn the_next_request_knows_what_was_written_and_where() {
+    let (url, _, acted) = two_agents_server("", &[
+        "{\"tool\":\"type_text\",\"args\":{\"text\":\"Lista de compras: arroz, leite e ovos para a semana toda\"}}",
+        "{\"done\":\"Escrevi a lista.\"}",
+        "{\"done\":\"Troquei.\"}",
+    ]).await;
+    let harness = AgentHarness::new(
+        ProviderEngine::new(),
+        ToolExecutor::new(shared_uia(), None, AppCatalog::default()),
+        TraceStore::new(),
+        SteeringHub::new(),
+    );
+    let mut notepad = open_notepad(&harness.executor.uia).await;
+    let first = harness.run_task("Escreve nessa janela uma lista com arroz, leite e ovos", scripted(&url), None).await.unwrap();
+    // Saying the next sentence takes longer than this.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let second = harness.run_task("Troca o leite por queijo nessa lista que voce fez", scripted(&url), None).await.unwrap();
+    let _ = notepad.kill();
+    assert!(first.success && second.success, "{} / {}", first.summary, second.summary);
+    let calls = acted.lock().unwrap();
+    assert!(!calls[0].contains("[WHAT YOU DID (newest"));
+    let last = calls.last().unwrap();
+    let start = last.find("[WHAT YOU DID (newest").expect("the second request knows nothing about the first");
+    let note: String = last[start..].chars().take(700).collect();
+    eprintln!("{note}");
+    assert!(note.contains("Lista de compras: arroz, leite e ovos") && note.contains("Notepad") && note.contains(" [x="), "{note}");
+}

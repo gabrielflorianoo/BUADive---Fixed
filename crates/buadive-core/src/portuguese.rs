@@ -360,6 +360,30 @@ fn searched_site(step: &str) -> Option<&'static str> {
     })).map(|s| s.names[0])
 }
 
+/// True when the last word needs another one after it: "não tire print da", "manda para o".
+/// The speaker only paused to think.
+pub fn is_unfinished(text: &str) -> bool {
+    const OPEN_ENDED: &[&str] = &[
+        "de", "do", "da", "dos", "das", "no", "na", "nos", "nas", "em", "com", "por", "pelo", "pela", "ao", "aos", "um", "uma", "uns",
+        "umas", "o", "a", "os", "as", "meu", "minha", "seu", "sua", "que", "e", "ou", "mas", "pro", "pra", "sobre", "ate", "quando", "porque",
+    ];
+    let words = Words::new(text);
+    let last = words.plain.last().map(String::as_str).unwrap_or_default();
+    // "Para" alone means stop, so it counts only after a few words.
+    words.plain.len() >= 2 && OPEN_ENDED.contains(&last) || words.plain.len() >= 3 && last == "para"
+}
+
+/// True for a piece without a verb that finishes or corrects what was said before: "do cachorro",
+/// "a foto do discord".
+pub fn is_fragment(text: &str) -> bool {
+    let words = Words::new(text);
+    let word = |i: usize| words.plain.get(i).map(String::as_str).unwrap_or_default();
+    let starts = matches!(word(0), "nele" | "nela" | "neles" | "nelas" | "dele" | "dela" | "disso" | "nisso" | "do" | "da" | "dos" | "das" | "de" | "no" | "na" | "pro" | "pra")
+        || word(0) == "para" && matches!(word(1), "o" | "a" | "os" | "as" | "meu" | "minha" | "ele" | "ela")
+        || matches!(word(0), "o" | "a" | "os" | "as" | "um" | "uma") && word(1) != "que";
+    starts && words.plain.len() <= 7 && !words.plain.iter().any(|w| NEXT_STEP.contains(&w.as_str()) && w != "me" && w != "le")
+}
+
 /// True when a phrase already is a whole command, so waiting for more speech is pointless.
 pub fn is_complete_command(text: &str) -> bool {
     canonical(text).is_some_and(|c| {
@@ -681,6 +705,22 @@ mod tests {
         }
         for label in ["Entrar", "Pesquisar", "Configurações", "Voltar", ""] {
             assert!(!is_risky_button(label), "{label}");
+        }
+    }
+
+    #[test]
+    fn a_pause_inside_a_sentence_is_noticed() {
+        for text in ["Tire uma print só desse cachorro, não tire print da.", "manda para o", "envia isso pro meu", "pesquisa carros antigos e", "manda isso para"] {
+            assert!(is_unfinished(text), "{text}");
+        }
+        for text in ["Para.", "Para", "abra a calculadora", "não quero essa", "manda pro meu amigo no Discord", "apague ela", ""] {
+            assert!(!is_unfinished(text), "{text}");
+        }
+        for text in ["Do cachorro", "A foto do discord", "para o meu amigo", "no Discord"] {
+            assert!(is_fragment(text), "{text}");
+        }
+        for text in ["Abre o Discord", "O que é isso", "para tudo", "Mande a foto", "a música toca alto"] {
+            assert!(!is_fragment(text), "{text}");
         }
     }
 }

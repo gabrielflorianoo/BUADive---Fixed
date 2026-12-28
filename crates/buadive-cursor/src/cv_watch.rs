@@ -331,6 +331,46 @@ impl ScreenPrint {
         })
     }
 
+    /// The part of the screen (left, top, right, bottom) where the largest change shows, exact
+    /// to a few pixels. Far smaller changes elsewhere, such as a toolbar button, don't count.
+    pub fn changed_area(&self, other: &Self) -> Option<(i32, i32, i32, i32)> {
+        if self.hwnd != other.hwnd || self.bounds != other.bounds {
+            return None;
+        }
+        let mut left = self.changed_tiles(other);
+        let mut best: Option<(u32, (usize, usize, usize, usize))> = None;
+        while left != 0 {
+            // Tiles that touch each other belong together.
+            let mut group = 1u64 << left.trailing_zeros();
+            loop {
+                let grown = (0..TOTAL_TILES).filter(|t| left >> t & 1 == 1).fold(group, |g, t| {
+                    let near = (0..TOTAL_TILES).any(|o| g >> o & 1 == 1
+                        && (t % TILE_COLS).abs_diff(o % TILE_COLS) <= 1 && (t / TILE_COLS).abs_diff(o / TILE_COLS) <= 1);
+                    if near { g | 1 << t } else { g }
+                });
+                if grown == group { break; }
+                group = grown;
+            }
+            left &= !group;
+            let (mut count, mut b) = (0u32, (PRINT_W, PRINT_H, 0, 0));
+            for (i, (p, q)) in self.luma.iter().zip(&other.luma).enumerate() {
+                let (x, y) = (i % PRINT_W, i / PRINT_W);
+                if p.abs_diff(*q) > 20 && group >> (y / PRINT_TILE_H * TILE_COLS + x / PRINT_TILE_W) & 1 == 1 {
+                    count += 1;
+                    b = (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y));
+                }
+            }
+            if best.is_none_or(|(most, _)| count > most) {
+                best = Some((count, b));
+            }
+        }
+        let (_, (l, t, r, b)) = best?;
+        let (x0, y0, w, h) = self.bounds;
+        let px = |v: usize| x0 + (v as i32 * w) / PRINT_W as i32;
+        let py = |v: usize| y0 + (v as i32 * h) / PRINT_H as i32;
+        Some((px(l), py(t), px(r + 1), py(b + 1)))
+    }
+
     /// Tiles that a screen area (left, top, right, bottom) touches.
     pub fn tiles_under(&self, (l, t, r, b): (i32, i32, i32, i32)) -> u64 {
         let (left, top, width, height) = self.bounds;
@@ -492,6 +532,24 @@ pub fn wait_for_visual_transition_cancellable<F: Fn() -> bool>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_where_something_appeared() {
+        let blank = vec![250u8; PRINT_W * PRINT_H];
+        let paint = |areas: &[(usize, usize, usize, usize)]| {
+            let mut luma = blank.clone();
+            for &(x, y, w, h) in areas {
+                for row in y..y + h {
+                    luma[row * PRINT_W + x..row * PRINT_W + x + w].fill(60);
+                }
+            }
+            ScreenPrint::from_luma(1, (100, 50, 960, 540), luma)
+        };
+        // A photo across several tiles, and a toolbar button that lit up far away.
+        let after = paint(&[(200, 100, 90, 80), (10, 5, 10, 8)]);
+        assert_eq!(paint(&[]).changed_area(&after), Some((500, 250, 680, 410)));
+        assert_eq!(after.changed_area(&after), None);
+    }
 
     #[test]
     fn detects_localized_popup_change_and_ignores_identical_frames() {

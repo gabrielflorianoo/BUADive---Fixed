@@ -471,6 +471,9 @@ pub struct AppConfig {
     /// Monitor network reachability & latency to distinguish weak internet from slow providers
     #[serde(default = "default_true")]
     pub network_health_monitoring: bool,
+    /// Write the agent's replies in a text bubble instead of the notch.
+    #[serde(default = "default_true")]
+    pub reply_bubble: bool,
     /// A second, cheap model describes the screen after each change.
     #[serde(default = "default_true")]
     pub screen_watcher: bool,
@@ -502,6 +505,7 @@ impl Default for AppConfig {
             readiness_ttl_secs: default_readiness_ttl_secs(),
             network_health_monitoring: true,
             screen_watcher: true,
+            reply_bubble: true,
             notch_mode: NotchMode::Compact,
             hotkeys: HotkeyConfig::default(),
             voice: VoiceConfig::default(),

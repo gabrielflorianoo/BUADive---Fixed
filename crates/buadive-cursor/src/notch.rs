@@ -63,7 +63,7 @@ fn window_rect() -> Option<RECT> {
 }
 
 /// The main screen without the taskbar.
-fn screen() -> RECT {
+pub(crate) fn screen() -> RECT {
     let mut area = RECT::default();
     let read = unsafe {
         SystemParametersInfoW(

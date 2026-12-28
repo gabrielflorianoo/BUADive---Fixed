@@ -76,6 +76,7 @@ const WAKE: u32 = WM_APP + 18;
 static ACTIVE_KEY: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 static LENS_KEY_ACTIVE: AtomicBool = AtomicBool::new(false);
 static LENS_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static REPLIES_IN_BUBBLE: AtomicBool = AtomicBool::new(false);
 static NOTCH_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
 pub fn release_shortcut() {
@@ -714,6 +715,11 @@ fn is_effective_compact(st: &NotchWindowState, running: bool, listening: bool, o
 /// Stays visible once emitted until the user clicks Hide (or Stop); any newer output automatically
 /// replaces an unhidden one or re-expands the notch height when previously hidden.
 /// Never pops open for user-triggered cancel notices (`"Cancelled by user."`).
+/// Whether the notch opens its drawer for a reply. Not while the text bubble shows it.
+fn drawer_visible(output_text: &str, updated_at: Option<Instant>, dismissed_at: Option<Instant>) -> bool {
+    !REPLIES_IN_BUBBLE.load(Ordering::Relaxed) && is_compact_output_visible(output_text, updated_at, dismissed_at)
+}
+
 fn is_compact_output_visible(
     output_text: &str,
     output_updated_at: Option<Instant>,
@@ -804,7 +810,7 @@ fn hit_test_expanded(st: &NotchWindowState, client_x: i32, client_y: i32) -> Not
         .startup_status_for(&active_provider)
         .is_some()
         || live.activity == Activity::StartingCli;
-    let compact_out = is_compact_output_visible(
+    let compact_out = drawer_visible(
         &live.output_text,
         live.output_updated_at,
         st.dismissed_output_at,
@@ -913,7 +919,7 @@ fn handle_notch_click(hwnd: HWND, x: i32, y: i32) {
             NotchHit::ToggleMode => {
                 let live = st.shared.harness.status();
                 let listening = st.shared.voice.is_listening();
-                let has_out = is_compact_output_visible(
+                let has_out = drawer_visible(
                     &live.output_text,
                     live.output_updated_at,
                     st.dismissed_output_at,
@@ -999,6 +1005,7 @@ fn tick_notch_animation(hwnd: HWND) {
         let Some(st) = guard.as_mut() else { return };
         let dt = st.last_tick.elapsed().as_secs_f32().min(0.05);
         st.last_tick = Instant::now();
+        REPLIES_IN_BUBBLE.store(st.shared.config.read().reply_bubble, Ordering::Relaxed);
         let voice = st.shared.voice.ui_state();
         let live = st.shared.harness.status();
         if live.running
@@ -1017,7 +1024,7 @@ fn tick_notch_animation(hwnd: HWND) {
             .providers
             .startup_status_for(&active_provider);
         let cli_booting = cli_startup.is_some() || live.activity == Activity::StartingCli;
-        let compact_output_visible = is_compact_output_visible(
+        let compact_output_visible = drawer_visible(
             &live.output_text,
             live.output_updated_at,
             st.dismissed_output_at,
@@ -1157,7 +1164,7 @@ fn render_and_present(hwnd: HWND) {
         .providers
         .startup_status_for(&active_provider);
     let cli_booting = cli_startup.is_some() || live.activity == Activity::StartingCli;
-    let compact_output_visible = is_compact_output_visible(
+    let compact_output_visible = drawer_visible(
         &live.output_text,
         live.output_updated_at,
         st.dismissed_output_at,

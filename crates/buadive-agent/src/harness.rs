@@ -559,6 +559,8 @@ impl AgentHarness {
         let precompact_slot: Arc<RwLock<Option<CompactedMemory>>> = Arc::new(RwLock::new(None));
         let mut precompact_launched = false;
         let mut pictures = crate::eye::Pictures::default();
+        // What the picture on the clipboard shows.
+        let mut copied_picture: Option<String> = None;
         let mut recent_actions: Vec<String> = resume
             .map(|p| p.recent_actions.clone())
             .unwrap_or_default();
@@ -674,6 +676,7 @@ impl AgentHarness {
                             self.executor.memory.append_session_turn(&input.text, &final_summary);
                             log("Interruption completed", &final_summary);
                             self.live_status.write().publish_reply(&final_summary);
+                            if cfg.reply_bubble { buadive_cursor::reply::say(&final_summary); }
                         } else {
                             log("Discarded current task", &input.text);
                         }
@@ -1621,7 +1624,7 @@ impl AgentHarness {
                     let is_self = snap.window.process_name.eq_ignore_ascii_case("buadive.exe");
                     if !is_self && needs_canvas_vision(snap, &input.text, round) {
                         let is_paint_draw = snap.window.process_name.eq_ignore_ascii_case("mspaint.exe")
-                            && drawing_request(&input.text);
+                            && (drawing_request(&input.text) || wants_painting(&input.text));
                         let is_chess = is_chess_snap(snap);
                         let res = if is_paint_draw || is_chess {
                             buadive_cursor::ScreenResolution::P360
@@ -1681,6 +1684,9 @@ impl AgentHarness {
                         auto_shot_note.push_str(&palette);
                     }
                 }
+                if let Some(drawn) = self.executor.drawings_note(snap) {
+                    auto_shot_note.push_str(&drawn);
+                }
                 if let Some(chess_hint) = chess_board_hint(snap) {
                     auto_shot_note.push_str(&chess_hint);
                 }
@@ -1710,6 +1716,11 @@ impl AgentHarness {
                 let mem_ctx = self.executor.memory.compact_prompt_context(1400);
                 if !mem_ctx.is_empty() {
                     turn_prompt.push_str(&mem_ctx);
+                }
+            }
+            if pinned_hwnd.is_none() && (round == 1 || needs_session) {
+                if let Some(made) = self.executor.made_note() {
+                    turn_prompt.push_str(&made);
                 }
             }
             if crate::local::location_query(&input.text).is_some() {
@@ -1825,6 +1836,7 @@ impl AgentHarness {
             }
             // Honor the user's chosen reasoning effort directly (no silent Low -> Medium slowdown!).
             let turn_effort = cfg.reasoning_effort;
+            self.executor.set_request(&input.text);
             let native_form = cfg.provider == buadive_core::ProviderKind::Antigravity
                 && pending_images.is_empty() && last_snap.as_ref().is_some_and(|snap| {
                     let goal = input.text.to_ascii_lowercase();
@@ -1923,6 +1935,7 @@ impl AgentHarness {
             let mut dom_changed_mid_turn = false;
             let mut streamed_batch_reports: Vec<String> = Vec::new();
             let mut last_streamed_sig: Option<String> = None;
+            let mut stream_waits = false;
             let provider_started = Instant::now();
             let slow_turn = tokio::time::sleep(std::time::Duration::from_secs(6));
             tokio::pin!(slow_turn);
@@ -1958,9 +1971,13 @@ impl AgentHarness {
                     }
                     res = &mut turn_future => break Some(res),
                     Some(s_act) = stream_act_rx.recv(), if stream_enabled && pinned_hwnd.is_none() => {
-                        if s_act.is_consequential
+                        // Steps run in order. Once one has to wait for the full reply, so do all
+                        // after it: switching to the chat before the picture of the page is
+                        // copied would send a picture of the chat.
+                        if stream_waits || s_act.is_consequential
                             || !matches!(s_act.step.tool.as_str(), "open_url" | "open_app" | "switch_tab" | "list_apps")
                         {
+                            stream_waits = true;
                             continue;
                         }
                         // Deduplicate identical consecutive streamed actions (e.g. duplicate switch_tab!)
@@ -2024,6 +2041,7 @@ impl AgentHarness {
                                     let e_ms = started.elapsed().as_millis() as u64;
                                     self.traces.update_metrics(&run_id, |m| m.first_effect_ms = Some(e_ms));
                                 }
+                                progress.observe(&s_act.step, false);
                                 streamed_batch_reports.push(format!("- {}: {}", exec.tool, exec.output));
                                 task_record.record_effect(step, &exec.tool, &exec.summary, VerificationState::Executed);
                                 if let Some(s) = exec.new_snapshot {
@@ -2374,6 +2392,7 @@ impl AgentHarness {
                         {
                             let mut st = self.live_status.write();
                             st.publish_reply(&summary);
+                            if cfg.reply_bubble { buadive_cursor::reply::say(&summary); }
                             st.begin_tool("watch_dom", &serde_json::Value::Null);
                         }
                         let args = serde_json::json!({"ms": 15000, "until_change": true});
@@ -2504,6 +2523,7 @@ impl AgentHarness {
                     // Execute the ENTIRE planned step sequence through to completion without any
                     // arbitrary step cap (like a coding agent completing the full edit, then verifying once).
                     let pre_batch_snap = last_snap.clone();
+                    let mut picture_pasted = false;
                     let batch_steps = if pre_batch_snap.as_ref().and_then(excalidraw_canvas_hint).is_some()
                         && !steps.iter().any(|s| matches!(s.tool.as_str(),"switch_tab"|"open_url"|"focus_window"|"open_app")) {
                         crate::shapes::native(steps, &input.text)
@@ -2608,6 +2628,16 @@ impl AgentHarness {
                                 ));
                                 break;
                             }
+                        }
+                        // A pasted picture goes out only after a look at it, because sending can't be undone.
+                        if let Some(from) = copied_picture.as_ref().filter(|_| picture_pasted && sends(&planned)) {
+                            batch_reports.push(format!(
+                                "- Not sent yet. The pasted picture shows {from}. Look at it in the attached picture of the window. If it is what the user asked for, send it now. If not, remove it, go back to the page and copy the right one."
+                            ));
+                            if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await {
+                                last_snap = Some(fresh);
+                            }
+                            break;
                         }
                         // Pictures are the watcher's job. One to keep or share is still taken here.
                         let to_keep = planned.args["copy_to_clipboard"] == true || planned.args["save_path"].is_string();
@@ -3120,6 +3150,15 @@ impl AgentHarness {
                                     recent_actions.remove(0);
                                 }
 
+                                if matches!(planned.tool.as_str(), "snippet" | "screenshot") && exec.output.contains("clipboard") {
+                                    let title = last_snap.as_ref().map_or("", |s| s.window.title.as_str());
+                                    copied_picture = Some(format!("{} of \"{title}\"", exec.summary));
+                                    picture_pasted = false;
+                                } else if planned.tool == "clipboard_write" {
+                                    copied_picture = None;
+                                } else if planned.tool == "hotkey" && planned.args["keys"].as_str().is_some_and(|k| k.eq_ignore_ascii_case("ctrl+v")) {
+                                    picture_pasted = copied_picture.is_some();
+                                }
                                 if let Some(img) = exec.attached_image {
                                     pending_images.push(img);
                                     if needs_visual_verify
@@ -3262,6 +3301,10 @@ impl AgentHarness {
             st.activity = Activity::Idle;
             if !final_success { st.action_flash = None; }
             st.publish_reply(&final_summary);
+            // "Opened URL …" from a local command is a log line, not something the agent says.
+            if cfg.reply_bubble && pinned_hwnd.is_none() && !self.hub.is_cancelled() && (model_calls_count > 0 || !final_success) {
+                buadive_cursor::reply::say(&final_summary);
+            }
             st.status_text = if final_success {
                 format!("Done ({}ms): {}", total_ms, final_summary)
             } else {
@@ -3701,49 +3744,11 @@ fn capture_visual_verify_frame(
 /// Computes exact screen coordinates of all 20 standard Windows 11 MS Paint palette swatches
 /// directly from `Color 1`, `Color 2`, and `Edit colors` UIA rects (works at any DPI / position).
 fn paint_palette_hint(snap: &UiSnapshot) -> Option<String> {
-    let c1 = snap
-        .nodes
-        .iter()
-        .find(|n| n.name.starts_with("Color 1"))?;
-    let c2 = snap
-        .nodes
-        .iter()
-        .find(|n| n.name.starts_with("Color 2"))?;
-    let edit = snap
-        .nodes
-        .iter()
-        .find(|n| n.name.eq_ignore_ascii_case("Edit colors"))?;
-
-    let c1x = c1.center().0 as f64;
-    let edit_x = edit.center().0 as f64;
-    let span = edit_x - c1x;
-    if span < 120.0 {
-        return None;
-    }
-    let y2 = edit.center().1;
-    let c_dy = (c2.center().1 - c1.center().1).max(20) as f64;
-    let y1 = y2 - (c_dy * 0.56).round() as i32;
-
-    const ROW1: [&str; 10] = [
-        "Black", "Gray", "DarkRed", "Red", "Orange", "Yellow", "Green", "Turquoise", "Indigo",
-        "Purple",
-    ];
-    const ROW2: [&str; 10] = [
-        "White", "LightGray", "Brown", "Rose", "Gold", "Cream", "Lime", "SkyBlue", "BlueGray",
-        "Lavender",
-    ];
-
-    let mut r1 = Vec::with_capacity(10);
-    let mut r2 = Vec::with_capacity(10);
-    for i in 0..10 {
-        let x = (c1x + span * (0.116 + 0.748 * (i as f64 / 9.0))).round() as i32;
-        r1.push(format!("{}({},{})", ROW1[i], x, y1));
-        r2.push(format!("{}({},{})", ROW2[i], x, y2));
-    }
+    let swatches: Vec<String> = crate::executor::paint_swatches(snap)?.iter().map(|(name, (x, y))| format!("{name}({x},{y})")).collect();
     Some(format!(
         "EXACT MS PAINT COLOR SWATCH COORDS (click Fill first, then click swatch coord, then click interior of closed region):\n- Row1: {}\n- Row2: {}\n",
-        r1.join(" "),
-        r2.join(" ")
+        swatches[..10].join(" "),
+        swatches[10..].join(" ")
     ))
 }
 
@@ -4173,6 +4178,17 @@ fn needs_canvas_vision(snap: &UiSnapshot, goal: &str, round: usize) -> bool {
     false
 }
 
+/// Whether a step sends what is in a message box.
+fn sends(step: &PlannedStep) -> bool {
+    let text = |key: &str| step.args[key].as_str().unwrap_or("").to_ascii_lowercase();
+    match step.tool.as_str() {
+        "hotkey" | "press" | "press_key" | "keypress" | "key" => matches!(text("keys").as_str(), "enter" | "ctrl+enter" | "return"),
+        "type_text" => step.args["press_enter"] == true,
+        "click" => buadive_core::portuguese::is_risky_button(&text("name")),
+        _ => false,
+    }
+}
+
 /// Bound idle planning, including alternation between the same few actions.
 /// A productive task can keep working across provider context rollovers.
 #[derive(Default)]
@@ -4199,7 +4215,8 @@ impl Progress {
         action.tool.hash(&mut h);
         action.args.hash(&mut h);
         let key = h.finish();
-        let passive = matches!(action.tool.as_str(), "wait" | "watch_dom" | "inspect" | "screenshot" | "snippet");
+        let passive = matches!(action.tool.as_str(), "wait" | "watch_dom" | "inspect" | "screenshot")
+            || action.tool == "snippet" && action.args["copy_to_clipboard"] == false;
         if changed || (!passive && !self.recent.contains(&key)) {
             self.idle = 0;
         }
@@ -4295,6 +4312,14 @@ fn is_placeholder_done(summary: &str) -> bool {
 fn drawing_request(goal: &str) -> bool {
     goal.split(|c: char| !c.is_alphanumeric()).any(|word|
         matches!(word.to_ascii_lowercase().as_str(), "draw" | "sketch" | "illustrate" | "drawing"))
+}
+
+/// "Desenhe uma flor", "pinta ela de rosa".
+fn wants_painting(goal: &str) -> bool {
+    goal.split(|c: char| !c.is_alphanumeric()).any(|word| {
+        let word = word.to_lowercase();
+        word.starts_with("desenh") || matches!(word.as_str(), "pinta" | "pinte" | "pintar" | "paint" | "color" | "colorir" | "preencha" | "preencher")
+    })
 }
 
 fn missing_draw_tool(summary: &str) -> bool {

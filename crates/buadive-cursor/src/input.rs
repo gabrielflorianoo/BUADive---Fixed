@@ -1040,6 +1040,22 @@ pub fn mouse_draw_strokes_tracked(
     draw_paced(window, strokes, smooth, cursor, false, || false)
 }
 
+/// The points that the pointer passes through for one stroke.
+pub fn stroke_path(raw: &[(i32, i32)], smooth: bool) -> Vec<(i32, i32)> {
+    if smooth && raw.len() >= 3 { catmull_rom_resample(raw, 14.0) } else { subdivide_polyline(raw, 16.0) }
+}
+
+/// Color of one screen pixel.
+pub fn screen_pixel(x: i32, y: i32) -> Option<(u8, u8, u8)> {
+    use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC, CLR_INVALID};
+    unsafe {
+        let dc = GetDC(None);
+        let color = GetPixel(dc, x, y);
+        ReleaseDC(None, dc);
+        (color.0 != CLR_INVALID).then_some((color.0 as u8, (color.0 >> 8) as u8, (color.0 >> 16) as u8))
+    }
+}
+
 pub fn draw_paced(
     window: isize,
     strokes: &[Vec<(i32, i32)>],
@@ -1062,11 +1078,7 @@ pub fn draw_paced(
         if raw.len() < 2 {
             continue;
         }
-        let dense = if smooth && raw.len() >= 3 {
-            catmull_rom_resample(raw, 14.0)
-        } else {
-            subdivide_polyline(raw, 16.0)
-        };
+        let dense = stroke_path(raw, smooth);
         if dense.len() < 2 {
             continue;
         }
@@ -1645,6 +1657,13 @@ pub fn front_app_window() -> Option<isize> {
 pub fn same_app_window(a: isize, b: isize) -> bool {
     let (ha, hb) = (HWND(a as *mut core::ffi::c_void), HWND(b as *mut core::ffi::c_void));
     a == b || (same_process_hwnd(ha, hb) && window_class(ha) != "ApplicationFrameWindow")
+}
+
+/// Top left corner of a window that is still open.
+pub fn window_origin(hwnd: isize) -> Option<(i32, i32)> {
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(HWND(hwnd as *mut core::ffi::c_void), &mut r) }.ok()?;
+    Some((r.left, r.top))
 }
 
 /// Title of a window, empty when it has none.

@@ -370,6 +370,11 @@ pub fn capture_snippet_sized(
     })
 }
 
+/// Pixels (blue, green, red, unused) of part of the screen at full size.
+pub fn screen_area(left: i32, top: i32, width: i32, height: i32) -> Option<Vec<u8>> {
+    capture_scaled_bgra(None, left, top, width, height, width, height).ok()
+}
+
 /// Hardware/GDI downscale directly from the DWM desktop DC into a compact `out_w x out_h` DIB.
 /// Falls back to `PrintWindow` + `StretchBlt` only if the window is minimized or desktop capture fails.
 pub(crate) fn capture_scaled_bgra(

@@ -1815,6 +1815,7 @@ pub fn is_self_window(info: &WindowInfo) -> bool {
             | "buadive dynamic notch"
             | "buadive annotations"
             | "buadive screen annotations"
+            | "buadive reply"
             | "buadive dive lens"
     )
 }
@@ -1833,6 +1834,7 @@ fn role_to_control_type_id(role: &str) -> Option<i32> {
         "doc" | "document" => Some(UIA_DocumentControlTypeId.0),
         "text" => Some(UIA_TextControlTypeId.0),
         "slider" => Some(UIA_SliderControlTypeId.0),
+        "img" => Some(UIA_ImageControlTypeId.0),
         _ => None,
     }
 }
@@ -1880,6 +1882,17 @@ fn query_focused_element(
     node.id = "qf0".to_string();
     element_cache.insert(node.id.clone(), (elem, rect));
     Ok(Some(node))
+}
+
+/// An image without a name that is large enough to be a photo.
+fn bare_picture(elem: &IUIAutomationElement, window: &Rect) -> Option<(UiNode, Rect)> {
+    let raw = unsafe { elem.CachedBoundingRectangle() }.ok()?;
+    let rect = Rect { left: raw.left, top: raw.top, right: raw.right, bottom: raw.bottom };
+    if rect.width() < 80 || rect.height() < 80 || !rect_intersects_viewport(&rect, window) {
+        return None;
+    }
+    let node = UiNode { role: "img".into(), rect, is_enabled: true, ..Default::default() };
+    Some((node, rect))
 }
 
 fn query_controls_targeted(
@@ -1930,7 +1943,9 @@ fn query_controls_targeted(
         let Ok(elem) = (unsafe { arr.GetElement(i) }) else {
             continue;
         };
-        let Some((mut node, rect)) = extract_node(&elem, seq, &win_info.rect) else {
+        // Photos on web pages often have no text, and the snapshot leaves those out.
+        let found = extract_node(&elem, seq, &win_info.rect).or_else(|| role_refs.contains(&"img").then(|| bare_picture(&elem, &win_info.rect)).flatten());
+        let Some((mut node, rect)) = found else {
             continue;
         };
         if let Some(ref hint) = hint_low {

@@ -202,6 +202,13 @@ fn parse_decision_value(val: &Value) -> Option<AgentDecision> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
+    // Small models sometimes write the batch as if it were a tool of its own.
+    if obj.get("tool").and_then(Value::as_str) == Some("steps") {
+        if let Some(inner) = obj.get("args").filter(|a| a.get("steps").is_some()) {
+            return parse_decision_value(inner);
+        }
+    }
+
     // Batch multi-action steps: {"steps": [{"tool": "...", "args": {...}}, ...]}
     if let Some(arr) = obj.get("steps").or_else(|| obj.get("actions")).and_then(|v| v.as_array()) {
         let mut steps = Vec::new();

@@ -28,6 +28,10 @@ Drag the notch to the top, bottom, left or right side of the screen. It stays th
 
 Two agents share the work. One plans and acts with the model you chose. The other only watches the screen. During a task it hands the first a new picture whenever the window changed, so the acting agent never takes screenshots itself. Between tasks, while the microphone is on, the cheapest model of the same subscription (GPT-6 Luna, Claude Haiku 5.5 or Gemini Helium) also describes the screen for the next request. A local comparison notices changes, so a still screen sends nothing. It rests after three minutes without use and can be turned off in Settings > Controls > Screen watcher.
 
+It remembers what it made. For about three hours the app keeps, in memory only, what it wrote, pasted, drew or changed: the exact content, the app, the place on the screen and the request behind it. "Change what you wrote" or "paint the flower pink" then needs no search. Drawings are looked up on the screen again before each request, with every closed area numbered, and `fill_drawing` paints those areas and checks each one. Text typed into password fields is not kept.
+
+Replies are written on the screen as text, above the taskbar, and clicks go through them. Settings > Controls > Replies on screen turns that off.
+
 Searches, filters and other pages of a site load in the tab that already shows it. Say “em uma nova aba” to get a new one.
 
 ## Bring your own subscription
