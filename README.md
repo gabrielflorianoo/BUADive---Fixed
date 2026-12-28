@@ -26,7 +26,9 @@ Press **Alt+Shift+Space** to talk, or type in the companion app. **Esc** or the 
 
 Drag the notch to the top, bottom, left or right side of the screen. It stays there, clear of the taskbar. You can also choose the side in Settings or say “move a barra para a direita”. When the agent clicks something under the notch, the notch steps aside for a few seconds.
 
-Two agents share the work. One plans and acts with the model you chose. The other only watches the screen with the cheapest model of the same subscription (GPT-6 Luna, Claude Haiku 5.5 or Gemini Helium) and passes a short description to the first. A local comparison notices changes, so a still screen sends nothing. The watcher works while the microphone is on or a task runs, rests after three minutes without use, and can be turned off in Settings > Controls > Screen watcher. It uses a little of your subscription's limit.
+Two agents share the work. One plans and acts with the model you chose. The other only watches the screen. During a task it hands the first a new picture whenever the window changed, so the acting agent never takes screenshots itself. Between tasks, while the microphone is on, the cheapest model of the same subscription (GPT-6 Luna, Claude Haiku 5.5 or Gemini Helium) also describes the screen for the next request. A local comparison notices changes, so a still screen sends nothing. It rests after three minutes without use and can be turned off in Settings > Controls > Screen watcher.
+
+Searches, filters and other pages of a site load in the tab that already shows it. Say “em uma nova aba” to get a new one.
 
 ## Bring your own subscription
 

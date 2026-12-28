@@ -330,6 +330,11 @@ impl ToolExecutor {
                     );
                     need_dom_refresh = true;
                     settle_ms = 65;
+                } else if let Some(done) = self.load_in_open_tab(url, args, last_snap, cancel_hub.as_ref()).await {
+                    summary = format!("Opening {}", short_label(url, 26));
+                    output = done;
+                    need_dom_refresh = true;
+                    settle_ms = 85;
                 } else {
                     summary = if incognito {
                         format!("Opening {} (incognito)", short_label(url, 20))
@@ -2017,6 +2022,71 @@ impl ToolExecutor {
         focus_window_by_hwnd(hwnd)
     }
 
+    /// Shows `url` in the tab that already has this site, so that a search or a filter never
+    /// leaves a trail of tabs. `None` when no open tab has the site, or when the address bar
+    /// can't be reached for certain.
+    async fn load_in_open_tab(&self, url: &str, args: &Value, last_snap: Option<&UiSnapshot>, cancel: Option<&SteeringHub>) -> Option<String> {
+        let asks_new = |key: &str| args.get(key).and_then(Value::as_bool) == Some(true);
+        if asks_new("new_tab") || asks_new("incognito") || asks_new("private") {
+            return None;
+        }
+        let site = site_key_from_url(url).filter(|_| !creates_document(url))?;
+        let front = front_app_window();
+        let seen = last_snap.filter(|s| {
+            Some(s.window.hwnd) == front && buadive_uia::is_browser_process(&s.window.process_name) && window_title(s.window.hwnd) == s.window.title
+        });
+        let hwnd = match seen {
+            Some(snap) if tab_can_show(page_address(snap), &snap.window.title, url, &site) => {
+                if page_address(snap).is_some_and(|now| same_page(now, url)) {
+                    return Some(format!("{url} is already open in this tab, so nothing was loaded again. Read the current page and go on."));
+                }
+                snap.window.hwnd
+            }
+            // "Google" is also in the titles of Docs, Drive and Maps.
+            _ if site == "google" => return None,
+            _ => self.try_activate_existing_tab(&site, None, false, cancel).await?.0.hwnd,
+        };
+        let title = window_title(hwnd);
+        self.type_address(hwnd, url).await?;
+        // The title usually changes with the page. Sorting the same results may keep it.
+        for _ in 0..30 {
+            if cancel.is_some_and(|h| h.is_cancelled()) || window_title(hwnd) != title {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        Some(format!("Loaded {url} in the tab that was already open. Filters and sorting in this address are applied. Don't open it again."))
+    }
+
+    async fn type_address(&self, hwnd: isize, url: &str) -> Option<()> {
+        let in_front = || foreground_window_rect().filter(|w| w.0 == hwnd);
+        if in_front().is_none() {
+            focus_window_by_hwnd(hwnd).ok()?;
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        }
+        let (_, _, top, _, bottom) = in_front()?;
+        send_hotkey("ctrl+l").ok()?;
+        // Typing starts only once the address bar has the focus: a page may use Ctrl+L itself.
+        let mut ready = false;
+        for wait in [50, 90, 160] {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            if let Ok(Some(field)) = self.uia.query_focused().await {
+                ready = matches!(field.role.as_str(), "edit" | "combo") && field.center().1 < top + ((bottom - top) / 5).max(150);
+            }
+            if ready {
+                break;
+            }
+        }
+        if !ready || in_front().is_none() {
+            return None;
+        }
+        type_unicode_text(url).ok()?;
+        // Delete removes what the browser may have completed after the address.
+        send_hotkey("delete").ok()?;
+        in_front()?;
+        send_hotkey("enter").ok()
+    }
+
     /// Searches all open desktop browser windows (Dia/Arc/Chrome/Edge/Brave/Firefox) for an
     /// already-open tab matching `query`, known site aliases, or remembered `MemoryStore` tab titles.
     /// Direct tab-title & active-window-title matches ALWAYS take priority over memory-recalled aliases.
@@ -2327,6 +2397,56 @@ fn is_self_target_query(q: &str) -> bool {
 
 /// Returns a site-matching query when `open_url` targets a root app/site homepage that should
 /// switch to an already-open tab instead of spawning a duplicate tab (unless `new_tab: true`).
+/// Addresses that make something new each time they are opened.
+fn creates_document(url: &str) -> bool {
+    host_of(url).ends_with(".new")
+}
+
+fn host_of(url: &str) -> String {
+    let rest = url.trim().split_once("://").map_or(url.trim(), |(_, rest)| rest);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("").rsplit('@').next().unwrap_or("");
+    host.split(':').next().unwrap_or("").trim_start_matches("www.").to_ascii_lowercase()
+}
+
+/// The address of the page in a browser window, from the page itself or the address bar.
+fn page_address(snap: &UiSnapshot) -> Option<&str> {
+    let is_address = |v: &str| !v.contains(char::is_whitespace) && host_of(v).contains('.');
+    let value = |role: &str| {
+        snap.nodes.iter()
+            .filter(|n| n.role == role && (role == "doc" || n.rect.top < snap.window.rect.top + 150))
+            .filter_map(|n| n.value.as_deref().map(str::trim))
+            .find(|v| is_address(v))
+    };
+    value("doc").or_else(|| value("edit"))
+}
+
+/// Whether loading `url` in the tab in front replaces nothing but a page of the same site.
+fn tab_can_show(address: Option<&str>, title: &str, url: &str, site: &str) -> bool {
+    let Some(address) = address else {
+        let blank = ["new tab", "nova guia", "nova aba"].iter().any(|t| title.to_lowercase().starts_with(t));
+        let names: Vec<String> = std::iter::once(site).chain(site_tab_title_aliases(site).iter().copied()).map(str::to_owned).collect();
+        return blank || site != "google" && buadive_uia::score_browser_tab_match(title, &names) > 0;
+    };
+    let (now, wanted) = (host_of(address), host_of(url));
+    // Google's apps share a domain, but a search must not replace an open document.
+    let same_family = |a: &str, b: &str| !a.contains("google.") && a.ends_with(&format!(".{b}"));
+    site_key_from_url(address).as_deref() == Some(site) || same_family(&now, &wanted) || same_family(&wanted, &now)
+}
+
+/// Whether the tab already shows `url`. Sites add parameters of their own, so only the ones
+/// asked for must match.
+fn same_page(now: &str, url: &str) -> bool {
+    let split = |u: &str| {
+        let rest = u.trim().split_once("://").map_or(u.trim(), |(_, r)| r).split('#').next().unwrap_or("").to_string();
+        let (path, query) = rest.split_once('?').map_or((rest.clone(), String::new()), |(p, q)| (p.to_string(), q.to_string()));
+        let path = path.trim_start_matches("www.").trim_end_matches('/').to_ascii_lowercase();
+        let query: Vec<String> = query.split('&').filter(|p| !p.is_empty()).map(|p| p.replace("%20", "+").to_ascii_lowercase()).collect();
+        (path, query)
+    };
+    let ((path, has), (wanted_path, wants)) = (split(now), split(url));
+    path == wanted_path && wants.iter().all(|p| has.contains(p)) && (!wants.is_empty() || has.is_empty())
+}
+
 fn reusable_tab_query_for_url(url: &str, args: &Value) -> Option<String> {
     if args.get("new_tab").and_then(|v| v.as_bool()) == Some(true) {
         return None;
@@ -3360,6 +3480,31 @@ fn eval_dom_watch_predicate(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn searches_and_filters_stay_in_the_tab_of_that_site() {
+        use super::{creates_document, same_page, site_key_from_url, tab_can_show};
+        let can = |address: Option<&str>, title: &str, url: &str| tab_can_show(address, title, url, &site_key_from_url(url).unwrap());
+        let cheap = "https://www.ebay.com/sch/i.html?_nkw=classic+car&_sacat=6001&_sop=15";
+        // From the user's session: home, search, then the same filter opened again and again.
+        assert!(can(Some("https://www.ebay.com/"), "Electronics, Cars | eBay", cheap));
+        assert!(can(Some("ebay.com/sch/i.html?_nkw=carros+antigos"), "Carros Antigos for sale | eBay", cheap));
+        assert!(can(None, "Classic Car in Cars & Trucks for sale | eBay - Brave", cheap));
+        assert!(can(Some("https://signin.ebay.com/x"), "Sign in", cheap));
+        assert!(can(None, "Nova guia - Brave", cheap));
+        // Another site keeps its tab.
+        assert!(!can(None, "Trabalho - Google Docs", "https://www.google.com/search?q=a"));
+        assert!(!can(Some("https://discord.com/channels/1"), "eBay deals | Discord", cheap));
+        assert!(!can(None, "(3) Discord | Amigos - Brave", cheap));
+        assert!(!can(Some("https://docs.google.com/document/d/1/edit"), "Trabalho", "https://www.google.com/search?q=a"));
+        assert!(can(Some("https://www.google.com/search?q=b"), "b - Google Search", "https://www.google.com/search?q=a"));
+
+        assert!(same_page("https://www.ebay.com/sch/i.html?_nkw=classic+car&_sacat=6001&_sop=15&_from=R40", cheap));
+        assert!(same_page("ebay.com/sch/i.html?_sop=15&_nkw=classic%20car&_sacat=6001", cheap));
+        assert!(!same_page("https://www.ebay.com/sch/i.html?_nkw=classic+car&_sacat=6001", cheap), "not sorted yet");
+        assert!(!same_page("https://www.ebay.com/sch/i.html?_nkw=x", "https://www.ebay.com/sch/i.html"));
+        assert!(creates_document("https://docs.new") && !creates_document("https://news.com/new"));
+    }
+
     /// Two windows: Notepad was read, then another app comes to the front.
     #[cfg(windows)]
     #[tokio::test(flavor = "multi_thread")]

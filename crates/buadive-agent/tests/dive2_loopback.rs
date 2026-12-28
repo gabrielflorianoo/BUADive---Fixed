@@ -823,10 +823,10 @@ async fn watcher_describes_changes_only_and_the_acting_agent_reads_it() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "Opens Notepad"]
-async fn after_one_screenshot_new_pictures_come_without_asking() {
+async fn watcher_supplies_the_pictures_and_the_acting_agent_takes_none() {
     let (url, _, acted) = two_agents_server("", &[
+        "{\"tool\":\"type_text\",\"args\":{\"text\":\"uma linha que muda a tela\\nsegunda linha\"}}",
         "{\"tool\":\"screenshot\",\"args\":{\"resolution\":\"480p\"}}",
-        "{\"tool\":\"type_text\",\"args\":{\"text\":\"uma linha bem comprida para mudar a tela do bloco de notas e aparecer na imagem\\nsegunda linha tambem comprida\\nterceira linha\"}}",
         "{\"done\":\"Texto escrito.\"}",
     ]).await;
     let (hub, traces) = (SteeringHub::new(), TraceStore::new());
@@ -837,13 +837,16 @@ async fn after_one_screenshot_new_pictures_come_without_asking() {
         hub,
     );
     let mut notepad = open_notepad(&harness.executor.uia).await;
-    let out = harness.run_task("Confere a imagem dessa janela e escreve tres linhas nela", scripted(&url), None).await.unwrap();
+    let out = harness.run_task("Escreve duas linhas nessa janela e confere", scripted(&url), None).await.unwrap();
     let _ = notepad.kill();
     assert!(out.success, "{}", out.summary);
     let calls = acted.lock().unwrap();
     assert_eq!(calls.len(), 3);
-    let pictures = |request: &str| request.matches("data:image/").count();
-    assert!(!calls[0].contains("NEW PICTURE"));
-    assert!(pictures(&calls[1]) >= 1);
-    assert!(calls[2].contains("NEW PICTURE"), "the picture after typing was not attached");
+    for (i, call) in calls.iter().enumerate() {
+        assert!(call.contains("WATCHER PICTURE") && call.contains("data:image/"), "call {i} came without a picture");
+    }
+    assert!(calls[2].contains("not run, the watcher takes the pictures"));
+    let run = traces.get_run(&out.run_id).unwrap();
+    assert!(!run.events.iter().any(|e| e.title.starts_with("Captured")), "the acting agent took a screenshot");
+    assert!(run.events.iter().any(|e| e.title.starts_with("Model turn: first token")));
 }

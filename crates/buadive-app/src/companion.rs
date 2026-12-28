@@ -2469,7 +2469,7 @@ fn build_models_pane(s: &CompanionState, k: &Kit) -> El {
             .child(toggle_row(
                 "Screen watcher",
                 &format!(
-                    "A second, cheap model of the same provider describes the screen after each change. Pictures are sent only while the microphone is on or a task runs. {}",
+                    "Gives the acting agent a picture whenever the window changes. Between tasks, a cheap model of the same provider also describes the screen. Pictures are sent only while the microphone is on or a task runs. {}",
                     s.deps.as_ref().map(|d| d.harness.eye.status()).filter(|now| !now.is_empty()).map_or(String::new(), |now| format!("Now: {now}."))
                 ),
                 s.cfg_snapshot.screen_watcher,

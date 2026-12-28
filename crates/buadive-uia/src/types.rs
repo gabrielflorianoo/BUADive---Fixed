@@ -260,7 +260,7 @@ impl UiSnapshot {
 
         if self.is_sparse {
             out.push_str(
-                "[Note: UIA tree is sparse on this window; call screenshot(resolution=\"480p\") or \"720p\" if you need visual inspection.]\n",
+                "[Note: UIA tree is sparse on this window; rely on the picture.]\n",
             );
         }
 

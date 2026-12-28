@@ -558,8 +558,7 @@ impl AgentHarness {
             .and_then(|p| p.compacted.clone());
         let precompact_slot: Arc<RwLock<Option<CompactedMemory>>> = Arc::new(RwLock::new(None));
         let mut precompact_launched = false;
-        // Window that the planner wants to see, the size it asked for and what it saw last.
-        let mut picture: Option<(isize, buadive_cursor::ScreenResolution, Option<buadive_cursor::ScreenPrint>)> = None;
+        let mut pictures = crate::eye::Pictures::default();
         let mut recent_actions: Vec<String> = resume
             .map(|p| p.recent_actions.clone())
             .unwrap_or_default();
@@ -1594,27 +1593,30 @@ impl AgentHarness {
                     );
                 }
             }
-            // The planner asked for a picture of this window before. Send the next ones along
-            // with the prompt: asking for each one costs a whole turn.
-            if let Some((hwnd, res, last)) = picture.as_mut().filter(|_| pending_images.is_empty() && pinned_hwnd.is_none()) {
-                if last_snap.as_ref().is_some_and(|s| s.window.hwnd == *hwnd && !is_canvas_app_snap(s)) {
-                    let now = buadive_cursor::ScreenPrint::capture(*hwnd);
-                    let changed = now.as_ref().is_some_and(|n| last.as_ref().is_none_or(|l| l.changed_tiles(n) != 0));
-                    if let Some(shot) = changed.then(|| buadive_cursor::capture_screenshot(*res, buadive_cursor::ScreenshotScope::Window, &[]).ok()).flatten() {
-                        auto_shot_note = format!(
-                            "[NEW PICTURE of this window, {}x{}, attached because it changed. More follow by themselves, so do not call screenshot for this window.]: x = {} + ix*{}/{}, y = {} + iy*{}/{}.\n",
-                            shot.img_width, shot.img_height,
-                            shot.orig_left, shot.orig_width, shot.img_width.max(1),
-                            shot.orig_top, shot.orig_height, shot.img_height.max(1),
-                        );
+            // The watcher supplies the pictures. Canvas apps have their own below.
+            let mut watched = false;
+            if needs_session || cfg.provider.is_byok() || !ProviderEngine::capabilities(&cfg.provider).supports_persistent_session {
+                pictures.forget();
+            }
+            if let Some(snap) = last_snap.as_ref().filter(|s| cfg.screen_watcher && pinned_hwnd.is_none() && pending_images.is_empty()
+                && !is_canvas_app_snap(s) && !buadive_uia::is_self_window(&s.window))
+            {
+                match pictures.view(snap.window.hwnd) {
+                    crate::eye::View::New(shot) => {
+                        auto_shot_note = crate::eye::picture_note(&shot);
                         screenshot_bytes_total += shot.base64_data.len() as u64;
                         pending_images.push(ChatImage { mime_type: shot.mime_type, base64_data: shot.base64_data });
-                        *last = now;
+                        watched = true;
                     }
+                    crate::eye::View::Unchanged => {
+                        auto_shot_note = crate::eye::UNCHANGED.into();
+                        watched = true;
+                    }
+                    crate::eye::View::Hidden => {}
                 }
             }
 
-            if pending_images.is_empty() {
+            if pending_images.is_empty() && !watched {
                 if let Some(ref snap) = last_snap {
                     let is_self = snap.window.process_name.eq_ignore_ascii_case("buadive.exe");
                     if !is_self && needs_canvas_vision(snap, &input.text, round) {
@@ -1856,12 +1858,17 @@ impl AgentHarness {
             let run_id_stream = run_id.clone();
             let stream_started = started;
             let (stream_act_tx, mut stream_act_rx) = mpsc::unbounded_channel::<buadive_providers::StreamedAction>();
+            let (sent_chars, sent_pictures) = (req.prompt.chars().count(), req.images.len());
+            let first_token = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let (token_at, turn_at) = (Arc::clone(&first_token), Instant::now());
             let stream_watcher = tokio::spawn(async move {
                 let mut json = String::new();
                 let mut parser = StreamingActionParser::new();
                 let mut first_out = false;
                 let mut first_cmd = false;
                 while let Some(d) = delta_rx.recv().await {
+                    let _ = token_at.compare_exchange(0, turn_at.elapsed().as_millis() as u64,
+                        std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed);
                     if status_arc.read().activity == Activity::StartingCli {
                         status_arc.write().activity = Activity::Thinking;
                     }
@@ -2201,6 +2208,10 @@ impl AgentHarness {
                     .with_duration(resp.elapsed_ms),
                 );
             }
+
+            self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::StatusUpdate,
+                format!("Model turn: first token {} ms, total {} ms, prompt {} chars, {} picture(s)",
+                    first_token.load(std::sync::atomic::Ordering::Relaxed), resp.elapsed_ms, sent_chars, sent_pictures), ""));
 
             let decision = match extract_decision(&resp.raw_text) {
                 Ok(d) => {
@@ -2598,6 +2609,16 @@ impl AgentHarness {
                                 break;
                             }
                         }
+                        // Pictures are the watcher's job. One to keep or share is still taken here.
+                        let to_keep = planned.args["copy_to_clipboard"] == true || planned.args["save_path"].is_string();
+                        if planned.tool == "screenshot" && cfg.screen_watcher && pinned_hwnd.is_none() && !to_keep
+                            && last_snap.as_ref().is_some_and(|s| !is_canvas_app_snap(s))
+                        {
+                            pictures.ask_larger();
+                            progress.observe(&planned, false);
+                            batch_reports.push("- screenshot: not run, the watcher takes the pictures. Its next one is attached in a larger size.".into());
+                            continue;
+                        }
                         if planned.tool != "done" {
                             let cur_win = last_snap.as_ref().map(|s| WindowBinding {
                                 hwnd: s.window.hwnd,
@@ -2875,7 +2896,7 @@ impl AgentHarness {
                             repeat_count += 1;
                             if repeat_count >= 2 {
                                 recovery_note = format!(
-                                    "Repeated '{}' with no progress. Try a different element, hotkey, coordinate click, or screenshot(resolution=\"480p\").",
+                                    "Repeated '{}' with no progress. Try a different element, hotkey, or a coordinate click taken from the picture.",
                                     planned.tool
                                 );
                             }
@@ -3101,16 +3122,6 @@ impl AgentHarness {
 
                                 if let Some(img) = exec.attached_image {
                                     pending_images.push(img);
-                                    if planned.tool == "screenshot" && planned.args.get("region").is_none() {
-                                        picture = last_snap.as_ref().map(|s| {
-                                            let res = planned.args["resolution"].as_str().unwrap_or("240p");
-                                            let res = match buadive_cursor::ScreenResolution::from_str_loose(res) {
-                                                buadive_cursor::ScreenResolution::P720 => buadive_cursor::ScreenResolution::P480,
-                                                res => res,
-                                            };
-                                            (s.window.hwnd, res, buadive_cursor::ScreenPrint::capture(s.window.hwnd))
-                                        });
-                                    }
                                     if needs_visual_verify
                                         && matches!(planned.tool.as_str(), "screenshot" | "snippet")
                                     {
