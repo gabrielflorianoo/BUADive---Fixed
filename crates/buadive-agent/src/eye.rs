@@ -54,6 +54,7 @@ Reply with ONLY this JSON object, in this order:
 
 /// How long the acting agent waits for a verdict before it looks for itself.
 const CHECK_LIMIT: Duration = Duration::from_secs(9);
+const CHECK_SLOW: Duration = Duration::from_millis(2800);
 /// What was seen longer ago says nothing about now.
 const REMEMBER: Duration = Duration::from_secs(300);
 
@@ -160,6 +161,8 @@ pub(crate) enum View {
 #[derive(Default)]
 pub(crate) struct Pictures {
     sent: Option<ScreenPrint>,
+    /// What was looked at last. It stays when the model has to get the picture again.
+    seen: Option<ScreenPrint>,
     larger: bool,
 }
 
@@ -171,7 +174,7 @@ impl Pictures {
 
     /// What the model saw last.
     pub(crate) fn last(&self) -> Option<&ScreenPrint> {
-        self.sent.as_ref()
+        self.seen.as_ref()
     }
 
     /// Next time, send one with small text readable even if nothing changed.
@@ -182,6 +185,7 @@ impl Pictures {
 
     pub(crate) fn view(&mut self, hwnd: isize) -> View {
         let Some(now) = ScreenPrint::capture(hwnd) else { return View::Hidden };
+        self.seen = Some(now.clone());
         let same = |sent: &ScreenPrint| sent.hwnd == hwnd && sent.changed_tiles(&now) & !under_bar(&now) == 0;
         if self.sent.as_ref().is_some_and(same) {
             return View::Unchanged;
@@ -402,22 +406,61 @@ impl ScreenEye {
         engine
     }
 
+    fn check_request(&self, cfg: &AppConfig, model: &str, question: &str, pictures: &[ChatImage]) -> TurnRequest {
+        TurnRequest {
+            system_prompt: CHECK_PROMPT.into(),
+            prompt: question.into(),
+            images: pictures.to_vec(),
+            model: model.into(),
+            // Go settles this to the least that the model can do. Elsewhere "none" may be refused.
+            effort: if cfg.provider == ProviderKind::OpenCodeGo { ReasoningEffort::Off } else { ReasoningEffort::Low },
+            new_session: true,
+        }
+    }
+
     /// Whether what the acting agent claims is on the screen. `None` if no model answered.
     pub(crate) async fn check(&self, cfg: &AppConfig, question: &str, pictures: Vec<ChatImage>) -> Option<Look> {
         let all = models(&cfg.provider);
         let engine = self.helper(cfg);
         let first = self.checker.load(Ordering::SeqCst);
+        // Over the internet one answer in ten takes three times as long as the others. Then a
+        // second model gets the same question, and whoever answers first counts.
+        if cfg.provider.is_byok() && all.len() > 1 {
+            let ask = |choice: usize| {
+                let (engine, request) = (engine.clone(), self.check_request(cfg, all[choice], question, &pictures));
+                async move {
+                    let reply = tokio::time::timeout(CHECK_LIMIT, engine.send_turn(&cfg.provider, cfg.api(), &request, None)).await;
+                    let look = reply.as_ref().ok().and_then(|r| r.as_ref().ok()).and_then(|r| verdict(&r.raw_text));
+                    if look.is_none() { tracing::warn!("Check by {} gave nothing", all[choice]); }
+                    look.map(|l| (choice, l))
+                }
+            };
+            let mut one = Box::pin(ask(first % all.len()));
+            let early = tokio::select! {
+                biased;
+                look = &mut one => Some(look),
+                _ = tokio::time::sleep(CHECK_SLOW) => None,
+            };
+            let look = match early {
+                Some(Some(look)) => Some(look),
+                Some(None) => ask((first + 1) % all.len()).await,
+                None => {
+                    let mut two = Box::pin(ask((first + 1) % all.len()));
+                    tokio::select! {
+                        look = &mut one => if look.is_some() { look } else { two.await },
+                        look = &mut two => if look.is_some() { look } else { one.await },
+                    }
+                }
+            };
+            return look.map(|(choice, look)| {
+                self.checker.store(choice, Ordering::SeqCst);
+                self.remember(&look.now);
+                look
+            });
+        }
         for turn in 0..all.len().min(2) {
             let choice = (first + turn) % all.len();
-            let request = TurnRequest {
-                system_prompt: CHECK_PROMPT.into(),
-                prompt: question.into(),
-                images: pictures.clone(),
-                model: all[choice].into(),
-                // Go settles this to the least that the model can do. Elsewhere "none" may be refused.
-                effort: if cfg.provider == ProviderKind::OpenCodeGo { ReasoningEffort::Off } else { ReasoningEffort::Low },
-                new_session: true,
-            };
+            let request = self.check_request(cfg, all[choice], question, &pictures);
             let failed = match tokio::time::timeout(CHECK_LIMIT, engine.send_turn(&cfg.provider, cfg.api(), &request, None)).await {
                 Ok(Ok(reply)) => match verdict(&reply.raw_text) {
                     Some(look) => {

@@ -2,6 +2,7 @@ pub mod aim;
 pub mod chromium;
 pub mod engine;
 pub mod types;
+pub mod view;
 pub mod watcher;
 
 pub use engine::{is_browser_process, is_self_window, score_browser_tab_match, Aim, UiaActionResult, UiaEngine};

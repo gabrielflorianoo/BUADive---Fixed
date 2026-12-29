@@ -242,6 +242,11 @@ impl<'a> Ears<'a> {
         Ok(self.keep(ev))
     }
 
+    /// Another part of the sentence came, so there is more to do than to wait for its end.
+    pub(crate) fn has_parts(&self) -> bool {
+        self.parts.iter().any(|p| p.signal == SteerSignal::Part)
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.rx.is_empty()
     }

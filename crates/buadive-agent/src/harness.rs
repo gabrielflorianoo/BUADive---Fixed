@@ -6,6 +6,7 @@ use crate::controller::{self, ControllerDecision, EvidenceNeed};
 use crate::executor::ToolExecutor;
 use crate::guard::Verdict;
 use crate::live::{Ears, Live, Next};
+use crate::behind::{Behind, Pressed};
 use crate::recipes::{Recipes, Trail};
 use crate::gate::{ActionKey, DispatchCheck, ExecutionGate, GateVerdict, WindowBinding};
 use crate::lens_flow::resolve_lens_selection;
@@ -148,6 +149,7 @@ pub struct AgentHarness {
     pub eye: crate::eye::ScreenEye,
     /// How requests were done before.
     recipes: Recipes,
+    behind: Behind,
 }
 
 impl AgentHarness {
@@ -158,8 +160,10 @@ impl AgentHarness {
         hub: SteeringHub,
     ) -> Self {
         let recipes = Recipes::in_dir(executor.memory.root());
+        let behind = Behind::in_dir(executor.memory.root());
         Self {
             recipes,
+            behind,
             providers,
             executor,
             traces,
@@ -233,10 +237,11 @@ impl AgentHarness {
     /// Waits until the screen shows what the last step promised and has the element the next one
     /// needs. Costs nothing when both are there already.
     #[allow(clippy::too_many_arguments)]
-    async fn wait_for(&self, ears: &mut Ears<'_>, promise: Option<&str>, aim: Option<&str>, opened: bool, unseen: bool, known: Option<&UiSnapshot>) -> Watched {
+    async fn wait_for(&self, ears: &mut Ears<'_>, promise: Option<&str>, aim: Option<&str>, opened: bool, unseen: bool, known: Option<&UiSnapshot>, pressed: Option<&Pressed>) -> Watched {
         let begun = Instant::now();
         let patience = crate::pace::patience(opened);
         let mut fresh: Option<Box<UiSnapshot>> = None;
+        let mut helped = false;
         loop {
             let snap = fresh.as_deref().or(known.filter(|_| !unseen));
             // A page that is still loading may only have something with a similar name.
@@ -245,6 +250,16 @@ impl AgentHarness {
             let there = aim.is_none_or(|a| snap.is_some_and(|s| crate::pace::is_there(s, a, sure)));
             if kept && there {
                 return Watched::Seen(fresh);
+            }
+            if let Some((snap, pressed)) = fresh.as_deref().zip(pressed).filter(|_| kept) {
+                // A menu that opened may call it by a slightly different name.
+                if let Some(name) = aim.filter(|_| begun.elapsed() >= crate::pace::MEANT_AFTER).and_then(|a| crate::pace::meant(snap, a, &pressed.before)) {
+                    return Watched::Meant(name, fresh);
+                }
+                if !helped && begun.elapsed() >= crate::pace::OPENS_WITHIN {
+                    helped = true;
+                    self.open_another_way(pressed, snap).await;
+                }
             }
             let alike = kept && !opened && begun.elapsed() >= crate::pace::ALIKE_AFTER && aim.zip(snap).is_some_and(|(a, s)| crate::pace::alike(s, a).is_some());
             if snap.is_some() && (begun.elapsed() >= patience || alike) {
@@ -262,6 +277,46 @@ impl AgentHarness {
                 Err(_) if begun.elapsed() >= patience => return Watched::Missing(promise.or(aim).unwrap_or_default().to_string(), None),
                 Err(_) => {}
             }
+        }
+    }
+
+    /// Waits a moment for the end of the sentence. False if it goes on.
+    #[allow(clippy::too_many_arguments)]
+    async fn sentence_ends(&self, ears: &mut Ears<'_>, run_id: &str, step: usize, input: &mut SteerEvent, prefix: &mut String, notes: &mut Vec<String>, transition: &mut Option<Change>) -> bool {
+        const MOMENT: Duration = Duration::from_millis(2500);
+        let begun = Instant::now();
+        while !input.is_final && begun.elapsed() < MOMENT && !ears.has_parts() {
+            tokio::select! {
+                biased;
+                _ = self.hub.cancelled() => return false,
+                Some(ev) = next_user_intent(ears) => {
+                    if let Some(change) = agenda::route(input, &ev) {
+                        *transition = Some(change);
+                        return false;
+                    }
+                    self.apply_steer_event(run_id, step, &ev, input, prefix, notes);
+                }
+                _ = tokio::time::sleep(Duration::from_millis(80)) => {}
+            }
+        }
+        input.is_final
+    }
+
+    /// A button that opens something was pressed, and it is still closed. Some pages take no notice
+    /// of the way it was pressed. Opening it through Windows does nothing if it is open already.
+    async fn open_another_way(&self, pressed: &Pressed, snap: &UiSnapshot) -> bool {
+        let closed = |n: &buadive_uia::UiNode| n.actions.contains(&buadive_uia::UiAction::Expand) && n.state.as_deref().is_some_and(|s| s.contains("collapsed"));
+        if !closed(&pressed.node) || !buadive_uia::view::fresh(snap, &pressed.before).is_empty() {
+            return false;
+        }
+        let Some(now) = buadive_uia::aim::same_element(&pressed.node, &[], &snap.nodes).filter(|n| closed(n)) else { return false };
+        self.executor.uia.expand(&now.id, true).await.is_ok_and(|r| r.used_pattern)
+    }
+
+    /// Learns what a button opened, as soon as that is on the screen.
+    fn note_behind(&self, pressed: &mut Option<Pressed>, snap: Option<&UiSnapshot>) {
+        if pressed.as_ref().zip(snap).is_some_and(|(p, s)| self.behind.learn(p, s)) {
+            *pressed = None;
         }
     }
 
@@ -701,7 +756,7 @@ impl AgentHarness {
                     offset,
                     TraceEventKind::DomSnapshot,
                     format!("Initial UIA DOM ({} nodes)", snap.nodes.len()),
-                    snap.to_compact_prompt(120),
+                    buadive_uia::view::describe(snap, &buadive_uia::view::Focus { request: &input.text, ..Default::default() }),
                 )
                 .with_duration(snap.captured_ms),
             );
@@ -784,6 +839,9 @@ impl AgentHarness {
         // Where the last click went, and whether a step ran since the last picture.
         let mut clicked_at: Option<(i32, i32)> = None;
         let mut acted = false;
+        // The button pressed last, until it is known what it opened, and what the model saw last.
+        let mut pressed: Option<Pressed> = None;
+        let mut seen: Option<buadive_uia::view::Seen> = None;
         // An earlier picture that the model asked to see again.
         let mut recall: Option<usize> = None;
         // A click was held back once because its place had changed.
@@ -1228,15 +1286,6 @@ impl AgentHarness {
                 crate::local::early_launch(&input, Some(&self.executor.apps))
                     .map(|action| (input.clone(), action))
             } else { None };
-            // The end of the sentence often arrives right behind its last part. A model that is told
-            // that the user still speaks answers "listen", and a second question is needed.
-            if thinking.is_some() && !drafting && !input.is_final {
-                tokio::select! {
-                    biased;
-                    _ = self.hub.cancelled() => continue 'planning,
-                    _ = tokio::time::sleep(Duration::from_millis(170)) => {}
-                }
-            }
             // Drain any queued 3-word user steers & coalesce DOM-change steers (keep latest 2!)
             let mut steer_notes = Vec::new();
             let mut dom_steers = Vec::new();
@@ -1643,7 +1692,7 @@ impl AgentHarness {
                         let rest = left_for_the_model(&input.text, Some(&self.executor.apps));
                         if !rest.is_empty() {
                             next_part = Some(rest.clone());
-                            ahead.start(&self.eye, &cfg, Situation { request: &input.text, doing: &format!("{tool} {args}"), next: &rest, later: &[], advice_only: false, screen: crate::ahead::screen(last_snap.as_ref()) });
+                            ahead.start(&self.eye, &cfg, Situation { request: &input.text, doing: &format!("{tool} {args}"), next: &rest, later: &[], advice_only: false, screen: crate::ahead::screen(last_snap.as_ref(), &input.text) });
                         }
                     }
                     // Keys and scrolling go to the window that was just called, once it is there.
@@ -1944,6 +1993,14 @@ impl AgentHarness {
                 if crate::eye::settle(hwnd, pictures.last()).await {
                     if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await { last_snap = Some(fresh); }
                 }
+                self.note_behind(&mut pressed, last_snap.as_ref());
+                if let Some((button, snap)) = pressed.take().zip(last_snap.as_ref()) {
+                    if self.open_another_way(&button, snap).await {
+                        crate::eye::settle(hwnd, pictures.last()).await;
+                        if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await { last_snap = Some(fresh); }
+                        self.note_behind(&mut Some(button), last_snap.as_ref());
+                    }
+                }
             }
             if recall.is_some() {
                 pictures.forget();
@@ -2137,7 +2194,7 @@ impl AgentHarness {
             } else if let Some(i) = thinking {
                 let sentence_over = input.is_final;
                 turn_prompt.push_str(&format!(
-                    "[{}]. Do only this part now, completely: \"{}\". {} Other parts come to you by themselves: don't guess them, wait for them or mention them. If this part is a question, find the answer (use what is already open, such as a browser tab) and give it with done: it is shown while the user goes on talking. If it can't be done without words that are still missing, such as the text to write, prepare what you can and then call {{\"tool\":\"listen\",\"args\":{{}}}}. Closing, deleting, buying and sending may be held back until the sentence ends.\n",
+                    "[{}]. Do only this part now, completely: \"{}\". {} Other parts come to you by themselves: don't guess them, wait for them or mention them. If this part is a question, find the answer (use what is already open, such as a browser tab) and give it with done: it is shown while the user goes on talking. What is quoted is complete, so never wait to hear whether more follows: closing, deleting, buying and sending are held back by the program until the sentence ends. Only if words are really missing, such as the text to write, prepare what you can and then call {{\"tool\":\"listen\",\"args\":{{}}}}.\n",
                     if sentence_over { "THE USER JUST FINISHED THE SENTENCE" } else { "THE USER IS STILL SPEAKING" }, live.text(i), live.note(),
                 ));
             } else if !input.is_final {
@@ -2175,7 +2232,10 @@ impl AgentHarness {
             }
             if let Some(ref snap) = last_snap {
                 turn_prompt.push_str("\nCURRENT SCREEN UIA DOM:\n");
-                turn_prompt.push_str(&snap.to_compact_prompt(120));
+                turn_prompt.push_str(&buadive_uia::view::describe(snap, &buadive_uia::view::Focus {
+                    request: &input.text, before: seen.as_ref(), clicked: clicked_at, opens: self.behind.on(snap),
+                }));
+                seen = Some(buadive_uia::view::Seen::of(snap));
             }
             if let Some(ref snap) = last_snap.as_ref().filter(|_| cfg.screen_watcher && pinned_hwnd.is_none()) {
                 if round == 1 || needs_session {
@@ -2478,6 +2538,8 @@ impl AgentHarness {
                                 .with_tool(&s_act.step.tool, s_act.step.args.clone()),
                             );
                             let front_before = buadive_cursor::front_app_window().unwrap_or(0);
+                            let button = matches!(s_act.step.tool.as_str(), "click" | "expand").then(|| last_snap.as_ref()).flatten()
+                                .and_then(|s| Pressed::new(s, s.find_node(s_act.step.args["id"].as_str(), s_act.step.args["name"].as_str())?));
                             let ran = self
                                 .executor
                                 .execute_observed(
@@ -2512,6 +2574,7 @@ impl AgentHarness {
                                 progress.observe(&s_act.step, false);
                                 proof.add(&s_act.step.tool, &s_act.step.args);
                                 acted = true;
+                                pressed = button.or(pressed.take());
                                 if s_act.step.tool == "click" {
                                     clicked_at = last_snap.as_ref().and_then(|s| s.find_node(s_act.step.args["id"].as_str(), s_act.step.args["name"].as_str())).map(|n| n.center());
                                 }
@@ -2589,7 +2652,7 @@ impl AgentHarness {
                                     steer_notes.clear();
                                     steer_rx.tell(&mut live, input.utterance);
                                     if let Some(rest) = live.finish(&input.text, &spoken_actions, Some(&self.executor.apps)).todo.iter().find(|t| !buadive_core::speech::same_part(t, live.text(i))) {
-                                        ahead.start(&self.eye, &cfg, Situation { request: &input.text, doing: live.text(i), next: rest, later: &[], advice_only: false, screen: crate::ahead::screen(last_snap.as_ref()) });
+                                        ahead.start(&self.eye, &cfg, Situation { request: &input.text, doing: live.text(i), next: rest, later: &[], advice_only: false, screen: crate::ahead::screen(last_snap.as_ref(), &input.text) });
                                     }
                                     continue;
                                 }
@@ -2622,7 +2685,7 @@ impl AgentHarness {
                                 steer_rx.tell(&mut live, input.utterance);
                                 if let Some(n) = live.after(i, Some(&self.executor.apps)) {
                                     let later = live.rest_after(i, Some(&self.executor.apps));
-                            ahead.start(&self.eye, &cfg, Situation { request: live.so_far(n), doing: live.text(i), next: live.text(n), later: &later, advice_only: false, screen: crate::ahead::screen(last_snap.as_ref()) });
+                            ahead.start(&self.eye, &cfg, Situation { request: live.so_far(n), doing: live.text(i), next: live.text(n), later: &later, advice_only: false, screen: crate::ahead::screen(last_snap.as_ref(), &input.text) });
                                 }
                             } else if ev.source == SteerSource::DomChange {
                                 dom_changed_mid_turn = true;
@@ -3061,19 +3124,19 @@ impl AgentHarness {
                         steer_rx.tell(&mut live, input.utterance);
                         if let Some(n) = live.after(i, Some(&self.executor.apps)) {
                             let later = live.rest_after(i, Some(&self.executor.apps));
-                            ahead.start(&self.eye, &cfg, Situation { request: live.so_far(n), doing: live.text(i), next: live.text(n), later: &later, advice_only: false, screen: crate::ahead::screen(last_snap.as_ref()) });
+                            ahead.start(&self.eye, &cfg, Situation { request: live.so_far(n), doing: live.text(i), next: live.text(n), later: &later, advice_only: false, screen: crate::ahead::screen(last_snap.as_ref(), &input.text) });
                         }
                     } else if input.is_final && !ready_made && !batch_steps.iter().any(|s| s.tool == "done")
                         && batch_steps.iter().any(|s| matches!(s.tool.as_str(), "open_url" | "open_app" | "switch_tab" | "wait" | "click"))
                         && buadive_core::speech::parts(&input.text).iter().filter(|p| p.asks).count() > 1
                     {
                         let doing: String = batch_steps.iter().map(|s| format!("{} {}; ", s.tool, s.args)).collect::<String>().chars().take(700).collect();
-                        ahead.start(&self.eye, &cfg, Situation { request: &input.text, doing: &doing, next: WHAT_IS_LEFT, later: &[], advice_only: false, screen: crate::ahead::screen(last_snap.as_ref()) });
+                        ahead.start(&self.eye, &cfg, Situation { request: &input.text, doing: &doing, next: WHAT_IS_LEFT, later: &[], advice_only: false, screen: crate::ahead::screen(last_snap.as_ref(), &input.text) });
                     } else if !ready_made && !drafting && !batch_steps.iter().any(|s| s.tool == "done") && !batch_steps.is_empty() {
                         // The plan does not finish the request, so there will be another look at it.
                         // Meanwhile the second AI thinks about how the rest is done.
                         let doing: String = batch_steps.iter().map(|s| format!("{} {}; ", s.tool, s.args)).collect::<String>().chars().take(700).collect();
-                        ahead.start(&self.eye, &cfg, Situation { request: &input.text, doing: &doing, next: WHAT_IS_LEFT, later: &[], advice_only: true, screen: crate::ahead::screen(last_snap.as_ref()) });
+                        ahead.start(&self.eye, &cfg, Situation { request: &input.text, doing: &doing, next: WHAT_IS_LEFT, later: &[], advice_only: true, screen: crate::ahead::screen(last_snap.as_ref(), &input.text) });
                     }
                     // Don't transform outlines independently of subsequent bucket fills.
                     if batch_steps.iter().skip_while(|s| s.tool != "draw_strokes").skip(1)
@@ -3177,11 +3240,22 @@ impl AgentHarness {
                         }
                         let promise = owed.take();
                         while promise.is_some() || aim.is_some() {
-                            match self.wait_for(steer_rx, promise.as_deref(), aim.as_deref(), opened_here, unseen, last_snap.as_ref()).await {
+                            match self.wait_for(steer_rx, promise.as_deref(), aim.as_deref(), opened_here, unseen, last_snap.as_ref(), pressed.as_ref()).await {
+                                Watched::Meant(name, fresh) => {
+                                    self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision,
+                                        format!("\"{name}\" is what was meant"), "").with_tool(&planned.tool, planned.args.clone()));
+                                    if let Some(fresh) = fresh { last_snap = Some(*fresh); }
+                                    exec_gate.note_dom_refreshed();
+                                    unseen = false;
+                                    planned.args["name"] = serde_json::json!(name);
+                                    self.note_behind(&mut pressed, last_snap.as_ref());
+                                    break;
+                                }
                                 Watched::Seen(fresh) => {
                                     if let Some(fresh) = fresh {
                                         last_snap = Some(*fresh);
                                         exec_gate.note_dom_refreshed();
+                                        self.note_behind(&mut pressed, last_snap.as_ref());
                                     }
                                     unseen = false;
                                     if let Some(name) = planned.args["name"].as_str().zip(last_snap.as_ref()).and_then(|(n, s)| crate::pace::pick_name(s, n)) {
@@ -3193,6 +3267,8 @@ impl AgentHarness {
                                     self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision,
                                         format!("Not on the screen: {what}"), "").with_tool(&planned.tool, planned.args.clone()));
                                     if let Some(fresh) = fresh { last_snap = Some(*fresh); }
+                                    self.note_behind(&mut pressed, last_snap.as_ref());
+                                    if let Some(button) = pressed.take() { self.behind.forget(&button); }
                                     let near = last_snap.as_ref().and_then(|s| crate::pace::alike(s, &what)).map(|n| format!(" There is \"{n}\".")).unwrap_or_default();
                                     batch_reports.push(format!("- {} not run: \"{what}\" did not show up.{near} Look at the current screen and go on from there.", planned.tool));
                                     unseen = false;
@@ -3307,7 +3383,13 @@ impl AgentHarness {
                         let meant = named_click(&planned.tool, &planned.args, last_snap.as_ref());
                         match crate::guard::check(&planned.tool, &meant, &said, ended, last_snap.as_ref().map(|s| &s.window)) {
                             Verdict::Go => {}
+                            // The end of the sentence is hardly ever far. Waiting for it here saves
+                            // asking the model the same thing again.
+                            Verdict::Wait if self.sentence_ends(steer_rx, &run_id, step, &mut input, &mut committed_prefix, &mut steer_notes, &mut transition).await
+                                && !crate::guard::taken_back(&input.text, &said)
+                                && crate::guard::check(&planned.tool, &meant, &said, true, last_snap.as_ref().map(|s| &s.window)) == Verdict::Go => {}
                             Verdict::Wait => {
+                                if transition.is_some() { continue 'planning; }
                                 self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision,
                                     format!("Waiting for the end of the sentence: {}", planned.tool), "").with_tool(&planned.tool, planned.args.clone()));
                                 part_held = true;
@@ -3679,6 +3761,8 @@ impl AgentHarness {
                         let closed_page = if closes > 0 { front_title() } else { String::new() };
                         if closes > 0 { closed_title = page_in_front(last_snap.as_ref()).unwrap_or_else(|| closed_page.clone()); }
                         let observe_after = step_needs_observe[idx];
+                        let button = matches!(planned.tool.as_str(), "click" | "expand").then(|| last_snap.as_ref()).flatten()
+                            .and_then(|s| Pressed::new(s, s.find_node(planned.args["id"].as_str(), planned.args["name"].as_str())?));
                         let is_watch_tool = matches!(planned.tool.as_str(), "wait" | "watch_dom");
                         let exec_res = {
                             let exec_fut = self.executor.execute_observed(
@@ -3758,6 +3842,7 @@ impl AgentHarness {
                                 }
                                 owed = crate::pace::expected(&planned.args);
                                 acted = true;
+                                pressed = button.or(pressed.take());
                                 if planned.tool == "click" {
                                     let named = || planned.args["name"].as_str().or(planned.args["id"].as_str())
                                         .and_then(|n| last_snap.as_ref()?.find_node(planned.args["id"].as_str(), Some(n))).map(|n| n.center());
@@ -4300,6 +4385,8 @@ fn with_done(note: &str, done: &[String]) -> String {
 enum Watched {
     /// With the newer screen, if one was needed to find it.
     Seen(Option<Box<UiSnapshot>>),
+    /// Not by that name, but this is clearly it.
+    Meant(String, Option<Box<UiSnapshot>>),
     Missing(String, Option<Box<UiSnapshot>>),
     Spoken(SteerEvent),
     Cancelled,

@@ -148,6 +148,32 @@ pub(crate) fn alike<'a>(snap: &'a UiSnapshot, name: &str) -> Option<&'a str> {
         .find(|n| first(&n.name).is_some_and(|f| wanted.contains(&f))).map(|n| n.name.trim())
 }
 
+/// How long a menu gets before something with nearly the name that was looked for is taken.
+pub(crate) const MEANT_AFTER: Duration = Duration::from_millis(350);
+/// How long before a button that should have opened something is pressed in another way.
+pub(crate) const OPENS_WITHIN: Duration = Duration::from_millis(600);
+
+/// The model plans the click after a menu before it has seen the menu: "Cancel workflow", and the
+/// entry says "Cancel run". If exactly one thing that has just appeared begins with the same verb,
+/// it is meant. Never for what deletes, sends or buys: there the name has to be right.
+pub(crate) fn meant(snap: &UiSnapshot, name: &str, before: &buadive_uia::view::Seen) -> Option<String> {
+    let verb = |text: &str| plain(text).split(|c: char| !c.is_alphanumeric()).find(|w| !w.is_empty()).map(str::to_owned).filter(|w| w.len() >= 4);
+    // "Cancelar" and "Cancel".
+    let same = |a: &str, b: &str| {
+        let common = a.chars().zip(b.chars()).take_while(|(a, b)| a == b).count();
+        common >= 4 && common * 10 >= a.len().min(b.len()) * 9
+    };
+    let wanted: Vec<String> = name.split('|').filter_map(verb).collect();
+    let mut hits: Vec<&str> = buadive_uia::view::fresh(snap, before).into_iter()
+        .filter(|n| n.is_interactive() && n.is_enabled && n.name.chars().count() <= 40)
+        .filter(|n| verb(&n.name).is_some_and(|v| wanted.iter().any(|w| same(w, &v)))).map(|n| n.name.trim()).collect();
+    hits.dedup();
+    match hits[..] {
+        [one] if !crate::guard::is_risky(one) && !crate::guard::is_risky(name) => Some(one.to_string()),
+        _ => None,
+    }
+}
+
 /// A pause at the end of a plan. The program waits by itself until the screen has come to rest,
 /// before it shows it to the model, so the pause only costs time.
 pub(crate) fn drop_last_pause(steps: &mut Vec<PlannedStep>) {
@@ -235,6 +261,19 @@ mod tests {
 
     fn step(tool: &str, args: Value) -> PlannedStep {
         PlannedStep { tool: tool.into(), args }
+    }
+
+    #[test]
+    fn an_entry_with_nearly_the_name_is_meant_but_not_to_delete() {
+        use buadive_uia::view::Seen;
+        let menu = |names: &[&str]| UiSnapshot { nodes: names.iter().map(|n| UiNode { role: "menu".into(), name: n.to_string(), is_enabled: true, ..Default::default() }).collect(), ..Default::default() };
+        let before = Seen::of(&menu(&["More actions", "Cancel subscription"]));
+        let now = menu(&["More actions", "Cancel subscription", "View file", "Cancel run", "Delete run"]);
+        assert_eq!(meant(&now, "Cancel workflow", &before).as_deref(), Some("Cancel run"));
+        assert_eq!(meant(&now, "Cancelar execução|Parar", &before).as_deref(), Some("Cancel run"));
+        assert_eq!(meant(&now, "Delete branch", &before), None);
+        assert_eq!(meant(&now, "Rename", &before), None);
+        assert_eq!(meant(&menu(&["More actions", "Cancel run", "Cancel all"]), "Cancel workflow", &Seen::of(&menu(&["More actions"]))), None, "two fit");
     }
 
     #[test]

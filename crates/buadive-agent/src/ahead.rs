@@ -285,7 +285,7 @@ fn read(text: &str) -> Option<Prepared> {
 }
 
 /// The few facts about the screen that help to plan.
-pub(crate) fn screen(snap: Option<&buadive_uia::UiSnapshot>) -> String {
+pub(crate) fn screen(snap: Option<&buadive_uia::UiSnapshot>, request: &str) -> String {
     let Some(snap) = snap else { return "unknown".into() };
     let mut out = format!("Window: \"{}\" ({})\n", snap.window.title, snap.window.process_name);
     if let Some(url) = snap.nodes.iter().find(|n| n.role == "doc").and_then(|n| n.value.as_deref()).filter(|v| v.contains("://")) {
@@ -298,8 +298,8 @@ pub(crate) fn screen(snap: Option<&buadive_uia::UiSnapshot>) -> String {
     }
     let open: Vec<String> = snap.open_windows.iter().take(8).map(|w| format!("\"{}\"", short(&w.title))).collect();
     out.push_str(&format!("Open windows: {}\n", open.join(", ")));
-    let buttons: Vec<String> = snap.nodes.iter().filter(|n| !n.name.trim().is_empty() && matches!(n.role.as_str(), "btn" | "tab" | "edit" | "menu" | "link"))
-        .take(24).map(|n| format!("\"{}\"", short(&n.name))).collect();
+    // The first of the page were the buttons of the browser itself.
+    let buttons: Vec<String> = buadive_uia::view::names(snap, request, 30).into_iter().map(|n| format!("\"{}\"", short(n))).collect();
     out.push_str(&format!("Visible names: {}", buttons.join(", ")));
     out
 }

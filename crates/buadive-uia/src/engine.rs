@@ -702,6 +702,10 @@ fn build_cache_request(automation: &IUIAutomation) -> Result<IUIAutomationCacheR
     }
 }
 
+/// Whoever asks for a whole screen gets all that can be seen of it. The elements are read from the
+/// program at once anyway, and [`crate::view`] chooses what the model reads.
+const WHOLE_SCREEN: usize = 60;
+const EVERYTHING: usize = 640;
 /// Links and list rows that are listed beyond the cap asked for.
 const EXTRA_ROWS: usize = 30;
 /// Largest side of an unnamed item that takes the name of its text.
@@ -716,6 +720,8 @@ fn capture_window_snapshot(
     woken_hwnds: &mut HashSet<isize>,
 ) -> Result<UiSnapshot> {
     let start = Instant::now();
+    let whole = max_nodes >= WHOLE_SCREEN;
+    let max_nodes = if whole { EVERYTHING } else { max_nodes };
     let open_windows = enumerate_visible_windows();
     let win_info = window_info_from_hwnd(hwnd, true);
 
@@ -879,7 +885,7 @@ fn capture_window_snapshot(
                 if node.role == "btn" && !node.has_focus && !node.name.is_empty() && !is_primary_action_name(&node.name) {
                     let count = repeated_btn_names.entry(node.name.clone()).or_insert(0);
                     *count += 1;
-                    if *count > 2 {
+                    if *count > if whole { 40 } else { 2 } {
                         continue;
                     }
                 }

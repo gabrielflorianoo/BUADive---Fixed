@@ -147,8 +147,8 @@ pub struct UiSnapshot {
 }
 
 impl UiSnapshot {
-    /// Renders an ultra-compact, high-signal DOM representation (<500 tokens target).
-    pub fn to_compact_prompt(&self, max_nodes: usize) -> String {
+    /// The window in front, the other windows and the tabs.
+    pub fn header(&self) -> String {
         let mut out = String::with_capacity(2048);
         let r = self.window.rect;
         out.push_str(&format!(
@@ -196,16 +196,23 @@ impl UiSnapshot {
                 .iter()
                 .take(12)
                 .map(|t| {
+                    // Brave adds it to the name of every tab.
+                    let title = t.title.split(" - Memory usage").next().unwrap_or_default();
                     if t.is_selected {
-                        format!("\"*ACTIVE* {}\"", truncate_str(&t.title, 34))
+                        format!("\"*ACTIVE* {}\"", truncate_str(title, 34))
                     } else {
-                        format!("\"{}\"", truncate_str(&t.title, 34))
+                        format!("\"{}\"", truncate_str(title, 34))
                     }
                 })
                 .collect();
             out.push_str(&format!("TABS: [{}]\n", tab_labels.join(", ")));
         }
+        out
+    }
 
+    /// The first elements in the order of the page, for the log. The model reads [`crate::view`].
+    pub fn to_compact_prompt(&self, max_nodes: usize) -> String {
+        let mut out = self.header();
         let interactive_count = self.nodes.iter().filter(|n| n.is_interactive()).count();
         out.push_str(&format!(
             "UI ({} nodes, {} interactive, {}ms):\n",
@@ -362,11 +369,12 @@ impl UiSnapshot {
                 return None;
             }
             // Prefer exact match on interactive node, then starts-with, then contains
-            if let Some(n) = self
-                .nodes
-                .iter()
-                .find(|n| n.is_interactive() && n.name.to_ascii_lowercase() == q)
-            {
+            // "Close" and "Back" are also buttons of the browser itself. The page's own comes first.
+            let page = crate::view::page(self);
+            let mut exact = self.nodes.iter().filter(|n| n.is_interactive() && n.name.to_ascii_lowercase() == q);
+            let first = exact.next();
+            let inside = |n: &&UiNode| page.is_some_and(|p| { let (x, y) = n.center(); p.contains_point(x, y) });
+            if let Some(n) = first.filter(|n| page.is_none() || inside(n)).or_else(|| exact.find(inside)).or(first) {
                 return Some(n);
             }
             if let Some(n) = self

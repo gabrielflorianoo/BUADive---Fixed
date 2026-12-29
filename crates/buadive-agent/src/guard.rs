@@ -67,6 +67,11 @@ fn risk(tool: &str, args: &Value, front: Option<&WindowInfo>) -> Option<(Risk, b
     }
 }
 
+/// Whether a button of this name destroys, sends, buys or starts something.
+pub(crate) fn is_risky(name: &str) -> bool {
+    risk("click", &serde_json::json!({"name": name}), None).is_some() || buadive_core::portuguese::is_risky_button(name)
+}
+
 /// How many tabs an action closes. A click on "Close" counts only when closing was asked for,
 /// because the same word also dismisses notices.
 pub(crate) fn tabs_closed(tool: &str, args: &Value, asked: bool) -> usize {

@@ -41,6 +41,9 @@ jobs:
           restore-keys: win-clicks-v1-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
       - name: Clicks on confusing pages
         run: cargo test --locked -p buadive-agent --test real_clicks -j 2 -- --ignored --nocapture --test-threads=1
+      - name: Menus on a crowded page
+        if: success() || failure()
+        run: cargo test --locked -p buadive-agent --test menus -j 2 -- --ignored --nocapture --test-threads=1
       - name: Changes on a real page
         if: success() || failure()
         run: cargo test --locked -p buadive-agent --lib real_eye -j 2 -- --ignored --nocapture
