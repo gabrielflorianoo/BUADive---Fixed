@@ -32,6 +32,10 @@ const SEND: &[&str] = &[
     "mande", "manda", "envie", "envia", "poste", "posta", "publique", "publica", "responda", "responde", "comente", "comenta", "compartilhe",
     "compartilha", "avise", "avisa", "fale", "fala", "diga", "diz", "chame", "chama", "pergunte", "pergunta",
 ];
+const START: &[&str] = &[
+    "rode", "rodar", "roda", "execute", "executa", "executar", "inicie", "inicia", "iniciar", "comece", "comeca", "comecar", "dispare", "dispara",
+    "disparar", "compile", "compila", "compilar", "recompile", "mescle", "mescla", "mesclar",
+];
 
 /// One thing that the sentence asks for or tells, in the user's own words.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -414,6 +418,8 @@ pub enum Risk {
     Erase,
     Buy,
     Send,
+    /// A build, a deployment, a merge: it runs on somebody's server once clicked.
+    Start,
 }
 
 /// True when the request itself says so, with its verb. A story that mentions it does not count.
@@ -427,6 +433,7 @@ pub fn asks_for(text: &str, risk: Risk) -> bool {
         Risk::Erase => (ERASE, &["delete", "remove", "erase", "clear", "trash"]),
         Risk::Buy => (BUY, &["buy", "purchase", "pay", "order", "checkout", "subscribe"]),
         Risk::Send => (SEND, &["send", "post", "publish", "reply", "message", "tell", "share", "comment"]),
+        Risk::Start => (START, &["run", "start", "execute", "trigger", "deploy", "merge", "rerun", "build"]),
     };
     parts(text).iter().any(|p| {
         let words = Words::new(&p.text).trimmed();

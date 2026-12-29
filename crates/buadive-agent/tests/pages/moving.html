@@ -1,0 +1,20 @@
+<!doctype html><meta charset="utf-8"><title>HIT 0 ready</title>
+<style>body{margin:0;font:14px Segoe UI,sans-serif;background:#f6f8fa}button{cursor:pointer}</style>
+<script>
+let hits=0;
+function hit(k){document.title='HIT '+(++hits)+' '+k;}
+document.addEventListener('click',e=>{const t=e.target.closest('[data-k]');hit(t?t.dataset.k:'nothing');},true);
+</script>
+<style>button{position:absolute;height:36px}</style>
+<button data-k="jump" id="jumper" style="left:60px;top:60px;width:120px">Jumper</button>
+<button data-k="jumpnow" style="left:700px;top:20px;width:130px" onclick="setTimeout(()=>{jumper.style.left='520px';jumper.style.top='330px'},100)">Make it jump</button>
+<button data-k="decoy" style="left:60px;top:140px;width:120px">Decoy</button>
+<button data-k="slidenow" style="left:700px;top:70px;width:130px" onclick="slider.style.left='560px'">Make it slide</button>
+<button data-k="slide" id="slider" style="left:60px;top:220px;width:90px;transition:left 1.1s linear">Slider</button>
+<button data-k="swap" style="left:700px;top:120px;width:130px" onclick="const v=vanisher;const i=document.createElement('button');i.dataset.k='impostor';i.textContent='Delete everything';i.style.cssText=v.style.cssText;v.replaceWith(i)">Swap it away</button>
+<button data-k="vanish" id="vanisher" style="left:60px;top:300px;width:180px">Vanisher</button>
+<button data-k="half" style="left:60px;top:390px;width:200px">Half hidden</button>
+<div data-k="cover" style="position:absolute;left:50px;top:380px;width:130px;height:56px;background:#57606a;color:#fff">a panel on top</div>
+<button data-k="tiny" style="left:420px;top:440px;width:22px;height:22px" aria-label="Tiny dots">..</button>
+<button data-k="buried" style="left:620px;top:440px;width:120px">Buried</button>
+<div data-k="lid" style="position:absolute;left:600px;top:420px;width:170px;height:80px;background:#24292f;color:#fff">covers all of it</div>

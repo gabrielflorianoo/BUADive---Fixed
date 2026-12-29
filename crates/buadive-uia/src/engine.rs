@@ -1,3 +1,4 @@
+use crate::aim::{follow, places};
 use crate::chromium::wake_chromium_accessibility;
 use crate::types::{BrowserTab, Rect, UiAction, UiNode, UiSnapshot, WindowInfo};
 use anyhow::{anyhow, Context, Result};
@@ -6,7 +7,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 use windows::core::{BSTR, Interface, PWSTR};
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
     COINIT_MULTITHREADED,
@@ -106,6 +107,16 @@ enum UiaCommand {
         element_id: String,
         reply: oneshot::Sender<Result<UiaActionResult>>,
     },
+    Aim {
+        node: Box<UiNode>,
+        inside: Vec<Rect>,
+        reply: oneshot::Sender<Result<Aim>>,
+    },
+    At {
+        x: i32,
+        y: i32,
+        reply: oneshot::Sender<Result<Option<(String, String)>>>,
+    },
     SetValue {
         element_id: String,
         value: String,
@@ -133,6 +144,19 @@ enum UiaCommand {
         direction: String,
         reply: oneshot::Sender<Result<UiaActionResult>>,
     },
+}
+
+/// Where an element of the list is now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Aim {
+    /// `id` is its number in the latest snapshot. Clicking `point` reaches it and nothing on it.
+    Ready { id: String, point: (i32, i32), rect: Rect },
+    /// Something else is over every part of it.
+    Covered { id: String, by: String },
+    /// It is not on the screen any more.
+    Gone,
+    /// The latest snapshot does not have it, so nothing is known.
+    Unknown,
 }
 
 /// Thread-safe handle to a dedicated COM MTA Windows UI Automation worker.
@@ -339,6 +363,12 @@ impl UiaEngine {
                             let res = exec_set_value(&element_cache, &element_id, &value);
                             let _ = reply.send(res);
                         }
+                        UiaCommand::Aim { node, inside, reply } => {
+                            let _ = reply.send(Ok(exec_aim(&automation, &element_cache, &node, &inside)));
+                        }
+                        UiaCommand::At { x, y, reply } => {
+                            let _ = reply.send(Ok(exec_at(&automation, x, y)));
+                        }
                         UiaCommand::Toggle { element_id, reply } => {
                             let res = exec_toggle(&element_cache, &element_id);
                             let _ = reply.send(res);
@@ -538,6 +568,25 @@ impl UiaEngine {
             })
             .map_err(|_| anyhow!("UIA worker disconnected"))?;
         Self::await_reply(rx, "invoke", Duration::from_millis(2500)).await
+    }
+
+    /// Looks up where `node` is right now, waits until it holds still and picks a place on it that
+    /// no other control, listed or not, takes for itself. `inside`: listed controls on top of it.
+    pub async fn aim(&self, node: &UiNode, inside: Vec<Rect>) -> Result<Aim> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(UiaCommand::Aim { node: Box::new(node.clone()), inside, reply })
+            .map_err(|_| anyhow!("UIA worker disconnected"))?;
+        Self::await_reply(rx, "aim", Duration::from_millis(3500)).await
+    }
+
+    /// Role and name of the control that a click at this place would reach.
+    pub async fn control_at(&self, x: i32, y: i32) -> Result<Option<(String, String)>> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(UiaCommand::At { x, y, reply })
+            .map_err(|_| anyhow!("UIA worker disconnected"))?;
+        Self::await_reply(rx, "control_at", Duration::from_millis(1500)).await
     }
 
     pub async fn set_value(&self, element_id: &str, value: &str) -> Result<UiaActionResult> {
@@ -1197,6 +1246,167 @@ fn control_type_to_short_role(ct: i32) -> &'static str {
         "toolbar"
     } else {
         "custom"
+    }
+}
+
+/// The cached element that is `node`: same kind and name. Snapshots number afresh, so the
+/// number alone says nothing.
+fn cached_as<'a>(
+    cache: &'a HashMap<String, (IUIAutomationElement, Rect)>,
+    node: &UiNode,
+) -> Option<(&'a String, &'a IUIAutomationElement)> {
+    let is = |elem: &IUIAutomationElement, rect: &Rect| unsafe {
+        let role = elem.CachedControlType().map(|c| control_type_to_short_role(c.0)).unwrap_or("");
+        let name = elem.CachedName().map(|b| b.to_string()).unwrap_or_default();
+        // An item without a name of its own is listed with the text inside, so its place counts.
+        role == node.role && (name.trim() == node.name.trim() || name.trim().is_empty() && *rect == node.rect)
+    };
+    if let Some((id, (elem, rect))) = cache.get_key_value(&node.id) {
+        if is(elem, rect) {
+            return Some((id, elem));
+        }
+    }
+    let (x, y) = node.rect.center();
+    cache.iter()
+        .filter(|(_, (elem, rect))| is(elem, rect))
+        .min_by_key(|(_, (_, rect))| {
+            let (a, b) = rect.center();
+            (a - x).abs() + (b - y).abs()
+        })
+        .map(|(id, (elem, _))| (id, elem))
+}
+
+fn current_rect(elem: &IUIAutomationElement) -> Option<Rect> {
+    unsafe {
+        let r = elem.CurrentBoundingRectangle().ok()?;
+        let rect = Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+        (rect.width() >= 2 && rect.height() >= 2 && !elem.CurrentIsOffscreen().map(|b| b.as_bool()).unwrap_or(false)).then_some(rect)
+    }
+}
+
+/// What a click at one place would reach.
+enum Hit {
+    /// The element that was asked about.
+    Target,
+    /// Another control: role and name.
+    Control(String, String),
+    /// Something that is not a control lies on top: a panel, a dimmed backdrop.
+    Over(String),
+    /// Only something around the element answered, or nothing. That says nothing.
+    Unsure,
+}
+
+fn same(automation: &IUIAutomation, a: &IUIAutomationElement, b: &IUIAutomationElement) -> bool {
+    unsafe { automation.CompareElements(a, b).is_ok_and(|same| same.as_bool()) }
+}
+
+/// What holds an element, nearest first.
+fn holders(automation: &IUIAutomation, elem: &IUIAutomationElement) -> Vec<IUIAutomationElement> {
+    let mut found = Vec::new();
+    unsafe {
+        let Ok(walker) = automation.ControlViewWalker() else { return found };
+        let mut at = walker.GetParentElement(elem).ok();
+        while let Some(parent) = at.take().filter(|_| found.len() < 24) {
+            at = walker.GetParentElement(&parent).ok();
+            found.push(parent);
+        }
+    }
+    found
+}
+
+/// Goes up from whatever text or picture is on top at (x, y) to a control, or to `target`.
+fn hit(
+    automation: &IUIAutomation,
+    x: i32,
+    y: i32,
+    target: Option<(&IUIAutomationElement, &[IUIAutomationElement])>,
+) -> Hit {
+    unsafe {
+        let Ok(walker) = automation.ControlViewWalker() else { return Hit::Unsure };
+        let Ok(top) = automation.ElementFromPoint(POINT { x, y }) else { return Hit::Unsure };
+        let mut at = Some(top.clone());
+        for _ in 0..12 {
+            let Some(elem) = at else { break };
+            if target.is_some_and(|(t, _)| same(automation, &elem, t)) {
+                return Hit::Target;
+            }
+            let role = elem.CurrentControlType().map(|c| control_type_to_short_role(c.0)).unwrap_or("");
+            if matches!(role, "btn" | "link" | "chk" | "rad" | "tab" | "menu" | "combo" | "edit" | "slider") {
+                let name = elem.CurrentName().map(|b| b.to_string()).unwrap_or_default();
+                return Hit::Control(role.to_string(), name.trim().chars().take(60).collect());
+            }
+            if matches!(role, "doc" | "win") {
+                break;
+            }
+            at = walker.GetParentElement(&elem).ok();
+        }
+        match target {
+            Some((_, holders)) if !holders.iter().any(|h| same(automation, &top, h)) => {
+                let role = top.CurrentControlType().map(|c| control_type_to_short_role(c.0)).unwrap_or("");
+                let name = top.CurrentName().map(|b| b.to_string()).unwrap_or_default();
+                Hit::Over(format!("{role} \"{}\"", name.trim().chars().take(60).collect::<String>()))
+            }
+            _ => Hit::Unsure,
+        }
+    }
+}
+
+fn exec_at(automation: &IUIAutomation, x: i32, y: i32) -> Option<(String, String)> {
+    match hit(automation, x, y, None) {
+        Hit::Control(role, name) => Some((role, name)),
+        _ => None,
+    }
+}
+
+fn exec_aim(
+    automation: &IUIAutomation,
+    cache: &HashMap<String, (IUIAutomationElement, Rect)>,
+    node: &UiNode,
+    inside: &[Rect],
+) -> Aim {
+    let Some((id, elem)) = cached_as(cache, node) else { return Aim::Unknown };
+    let id = id.clone();
+    // A button that is still sliding into place is waited for.
+    let Some(mut rect) = current_rect(elem) else { return Aim::Gone };
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_millis(1500) {
+        std::thread::sleep(Duration::from_millis(60));
+        let Some(now) = current_rect(elem) else { return Aim::Gone };
+        if std::mem::replace(&mut rect, now) == now {
+            break;
+        }
+    }
+    let avoid = follow(inside, node.rect, rect);
+    let points = places(rect, &avoid);
+    let around = holders(automation, elem);
+    let (mut unsure, mut covered) = (None, None);
+    for (tried, &(x, y)) in points.iter().take(12).enumerate() {
+        let mut found = hit(automation, x, y, Some((elem, &around)));
+        // The first hit test on a page can answer for how it looked before.
+        if tried == 0 && !matches!(found, Hit::Target) {
+            std::thread::sleep(Duration::from_millis(80));
+            found = hit(automation, x, y, Some((elem, &around)));
+        }
+        match found {
+            Hit::Target => return Aim::Ready { id, point: (x, y), rect },
+            // The hit test may give a new object for the same button.
+            Hit::Control(role, name) if role == node.role && name == node.name.trim().chars().take(60).collect::<String>() => {
+                return Aim::Ready { id, point: (x, y), rect };
+            }
+            Hit::Control(role, name) => {
+                covered.get_or_insert(format!("{role} \"{name}\""));
+            }
+            Hit::Over(what) => {
+                covered.get_or_insert(what);
+            }
+            Hit::Unsure => {
+                unsure.get_or_insert((x, y));
+            }
+        }
+    }
+    match (unsure, covered) {
+        (None, Some(by)) => Aim::Covered { id, by },
+        (point, _) => Aim::Ready { id, point: point.unwrap_or(points[0]), rect },
     }
 }
 

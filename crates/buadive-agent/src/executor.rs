@@ -13,7 +13,7 @@ use buadive_cursor::{
 };
 use buadive_cursor::input::{mouse_drag_drop_tracked, draw_paced};
 use buadive_providers::ChatImage;
-use buadive_uia::{BrowserTab, UiNode, UiSnapshot, UiaChangeSignal, UiaEngine, WindowInfo};
+use buadive_uia::{aim, Aim, BrowserTab, UiAction, UiNode, UiSnapshot, UiaChangeSignal, UiaEngine, WindowInfo};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
@@ -881,7 +881,22 @@ impl ToolExecutor {
                     });
                 summary = format!("Clicking \"{}\"", short_label(&target_label, 20));
 
-                let coords = matched_node.map(|n| n.center()).or(explicit_xy);
+                // The list may be a few seconds old: ask where the element is now.
+                let aimed = match matched_node {
+                    Some(node) => {
+                        let inside = last_snap.map(|s| aim::inside(node, &s.nodes)).unwrap_or_default();
+                        Some(self.uia.aim(node, inside).await.unwrap_or(Aim::Unknown))
+                    }
+                    None => None,
+                };
+                if let (Some(Aim::Gone), Some(node)) = (&aimed, matched_node) {
+                    return Err(anyhow!("\"{}\" is not on the screen any more, so nothing was clicked", node.name));
+                }
+                let point = match &aimed {
+                    Some(Aim::Ready { point, .. }) => Some(*point),
+                    _ => matched_node.map(|n| n.center()),
+                };
+                let coords = point.or(explicit_xy);
                 if let Some((cx, cy)) = coords {
                     if cfg.animate_cursor {
                         if let Some(ref animator) = self.cursor {
@@ -904,38 +919,52 @@ impl ToolExecutor {
                     // Chromium/Dia web apps (WhatsApp Web, Slack, Discord, Gmail) expose stub
                     // LegacyIAccessible.DoDefaultAction on `item`/`group`/`text`/`custom` rows
                     // that report S_OK without firing React onClick — use hardware mouse_click!
+                    let browser = last_snap.is_some_and(|s| is_chromium_or_browser(&s.window.process_name));
+                    let plain = matches!(node.role.as_str(), "btn" | "link" | "tab" | "menu" | "chk" | "rad");
+                    // Menu buttons of pages often open only for a real mouse.
                     let prefer_hw_click = double
                         || right
-                        || last_snap.is_some_and(|s| {
-                            is_chromium_or_browser(&s.window.process_name)
-                                && !matches!(
-                                    node.role.as_str(),
-                                    "btn" | "link" | "tab" | "menu" | "chk" | "rad"
-                                )
-                        });
-                    if !prefer_hw_click {
-                        // Prefer instant UIA pattern first, fall back cleanly to a targeted window message
-                        match self.uia.invoke(&node.id).await {
-                            Ok(res) if res.used_pattern => {
-                                output = format!("{} (\"{}\")", res.message, node.name);
-                            }
-                            _ => {
-                                ensure_foreground_pointer_allowed(cfg.pointer_independent_mode, "click fallback")?;
-                                let (cx, cy) = node.center();
-                                mouse_click(window, cx, cy, false, false)?;
-                                output = format!("Sent click to \"{}\" at ({},{})", node.name, cx, cy);
-                            }
-                        }
+                        || browser && (!plain || node.actions.contains(&UiAction::Expand) && !cfg.pointer_independent_mode);
+                    let (id, over) = match &aimed {
+                        Some(Aim::Ready { id, .. }) => (Some(id.as_str()), None),
+                        Some(Aim::Covered { id, by }) => (Some(id.as_str()), Some(by.as_str())),
+                        // Not in the latest snapshot: its number would reach something else.
+                        _ => (None, None),
+                    };
+                    // Under something else, only the program itself can still reach it.
+                    let by_program = !prefer_hw_click || over.is_some() && plain && !right && !double;
+                    let invoked = match id.filter(|_| by_program) {
+                        Some(id) => self.uia.invoke(id).await.ok().filter(|res| res.used_pattern),
+                        None => None,
+                    };
+                    if let Some(res) = invoked {
+                        let behind = over.map(|by| format!(", which was behind {by}")).unwrap_or_default();
+                        output = format!("{} (\"{}\"{behind})", res.message, node.name);
+                    } else if let Some(by) = over {
+                        return Err(anyhow!("\"{}\" is covered by {by}, so nothing was clicked. Close or scroll that first.", node.name));
                     } else {
                         ensure_foreground_pointer_allowed(cfg.pointer_independent_mode, "pointer click")?;
-                        let (cx, cy) = node.center();
+                        let (cx, cy) = point.unwrap_or_else(|| node.center());
                         mouse_click(window, cx, cy, right, double)?;
                         output = format!("Sent click to \"{}\" at ({},{})", node.name, cx, cy);
                     }
-                } else if let Some((cx, cy)) = explicit_xy {
+                } else if let Some((mut cx, mut cy)) = explicit_xy {
                     ensure_foreground_pointer_allowed(cfg.pointer_independent_mode, "coordinate click")?;
+                    // A place chosen on a picture: tell what is there, and if it is just beside
+                    // a small button, take the button.
+                    let mut on = String::new();
+                    if let Some(snap) = last_snap.filter(|s| is_chromium_or_browser(&s.window.process_name)) {
+                        if let Ok(Some((role, name))) = self.uia.control_at(cx, cy).await {
+                            on = format!(", on {role} \"{name}\"");
+                        } else if let Some(node) = aim::near(&snap.nodes, cx, cy, NEAR_MISS) {
+                            if let Ok(Aim::Ready { point, .. }) = self.uia.aim(node, aim::inside(node, &snap.nodes)).await {
+                                (cx, cy) = point;
+                                on = format!(", moved onto {} \"{}\" just beside it", node.role, node.name);
+                            }
+                        }
+                    }
                     mouse_click(window, cx, cy, right, double)?;
-                    output = format!("Sent click to ({},{})", cx, cy);
+                    output = format!("Sent click to ({},{}){on}", cx, cy);
                 } else {
                     return Err(anyhow!(
                         "click target not found (id={:?}, name={:?}); check latest UIA IDs or pass (x,y)",
@@ -2844,6 +2873,9 @@ fn is_web_browser_process(process_name: &str) -> bool {
         .iter()
         .any(|k| p.contains(k))
 }
+
+/// How far beside a button a click may land and still mean it, in pixels.
+const NEAR_MISS: i32 = 12;
 
 fn is_chromium_or_browser(process_name: &str) -> bool {
     let p = process_name.to_ascii_lowercase();

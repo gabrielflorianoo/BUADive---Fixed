@@ -1,0 +1,28 @@
+<!doctype html><meta charset="utf-8"><title>HIT 0 ready</title>
+<style>body{margin:0;font:14px Segoe UI,sans-serif;background:#f6f8fa}button{cursor:pointer}</style>
+<script>
+let hits=0;
+function hit(k){document.title='HIT '+(++hits)+' '+k;}
+document.addEventListener('click',e=>{const t=e.target.closest('[data-k]');hit(t?t.dataset.k:'nothing');},true);
+</script>
+<style>
+ul{list-style:none;margin:0;padding:0}
+li{position:relative;height:60px;margin:0 20px;border:1px solid #d0d7de;background:#fff}
+li .t{position:absolute;left:16px;top:10px}
+li .b{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:#ddf4ff;padding:2px 14px}
+li .m{position:absolute;right:12px;top:14px;width:32px;height:30px}
+#banner{height:56px;background:#dafbe1;padding:0 20px;line-height:56px}
+#menu{position:absolute;right:60px;background:#fff;border:1px solid #888;padding:6px;z-index:3;display:none}
+</style>
+<div id="banner">Workflow run was successfully requested. <button data-k="dismiss" aria-label="Dismiss this message" onclick="banner.remove()">x</button></div>
+<ul id="list"></ul><div id="menu"><button data-k="cancel">Cancel run</button></div>
+<script>
+for(const n of [31,30,29,28,27]){
+ const li=document.createElement('li');li.setAttribute('aria-label','Run '+n+' row');li.tabIndex=0;li.dataset.k='row'+n;
+ li.innerHTML=`<a class="t" href="#" data-k="title${n}">Build ${n} of the app</a><a class="b" href="#" data-k="branch${n}">branch-${n}</a>`+
+  `<button class="m" data-k="more${n}" aria-label="More actions for run ${n}" aria-haspopup="true" aria-expanded="false">...</button>`;
+ li.querySelector('.m').addEventListener('click',e=>{menu.style.display='block';menu.style.top=(e.target.getBoundingClientRect().bottom+scrollY)+'px';e.target.setAttribute('aria-expanded','true');});
+ list.appendChild(li);
+}
+document.addEventListener('click',e=>{if(e.target.tagName==='A')e.preventDefault();});
+</script>

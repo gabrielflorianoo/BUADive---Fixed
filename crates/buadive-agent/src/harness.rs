@@ -2368,6 +2368,9 @@ impl AgentHarness {
                         // copied would send a picture of the chat.
                         let mut s_act = s_act;
                         crate::pace::aim_at(&mut s_act.step.args, sight);
+                        if streamed_actions_in_turn == 0 {
+                            rebind_id(&mut s_act.step.args, turn_snap.as_ref(), last_snap.as_ref());
+                        }
                         let going = matches!(s_act.step.tool.as_str(), "open_url" | "open_app" | "switch_tab" | "list_apps");
                         let id = s_act.step.args["id"].as_str().map(str::to_owned);
                         let label = turn_snap.as_ref().filter(|_| id.is_some()).and_then(|s| s.find_node(id.as_deref(), None)).map(|n| n.name.clone())
@@ -2415,7 +2418,8 @@ impl AgentHarness {
                         };
                         // Whatever could destroy something is decided on the complete reply.
                         let said = thinking.map_or(input.text.as_str(), |i| live.text(i));
-                        if s_act.step.tool == "listen" || crate::guard::check(&s_act.step.tool, &s_act.step.args, said, thinking.is_none() && input.is_final, last_snap.as_ref().map(|s| &s.window)) != Verdict::Go {
+                        let meant = named_click(&s_act.step.tool, &s_act.step.args, last_snap.as_ref());
+                        if s_act.step.tool == "listen" || crate::guard::check(&s_act.step.tool, &meant, said, thinking.is_none() && input.is_final, last_snap.as_ref().map(|s| &s.window)) != Verdict::Go {
                             stream_waits = true;
                             continue;
                         }
@@ -3216,6 +3220,13 @@ impl AgentHarness {
                                 break;
                             }
                         }
+                        // An id is a place in the list that the model read. The list of now may
+                        // number things differently.
+                        if !ready_made && !rebind_id(&mut planned.args, pre_batch_snap.as_ref(), last_snap.as_ref()) {
+                            batch_reports.push(format!("- {} not run: that element is not on the screen any more. Use the current elements.", planned.tool));
+                            batch_failed = true;
+                            break;
+                        }
                         // A pasted picture goes out only after a look at it, because sending can't be undone.
                         if let Some(from) = copied_picture.as_ref().filter(|_| picture_pasted && sends(&planned)) {
                             batch_reports.push(format!(
@@ -3238,7 +3249,8 @@ impl AgentHarness {
                         }
                         let said = thinking.map_or(input.text.clone(), |i| live.text(i).to_string());
                         let said = with_earlier(&prior_history, &said).map_or(said, |(whole, _)| whole);
-                        match crate::guard::check(&planned.tool, &planned.args, &said, thinking.is_none() && input.is_final, last_snap.as_ref().map(|s| &s.window)) {
+                        let meant = named_click(&planned.tool, &planned.args, last_snap.as_ref());
+                        match crate::guard::check(&planned.tool, &meant, &said, thinking.is_none() && input.is_final, last_snap.as_ref().map(|s| &s.window)) {
                             Verdict::Go => {}
                             Verdict::Wait => {
                                 self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision,
@@ -4862,6 +4874,30 @@ fn excalidraw_canvas_hint(snap: &UiSnapshot) -> Option<String> {
         "EXCALIDRAW: ALWAYS select tools by stable name (`click {{\"name\":\"Ellipse\"}}`, `\"Rectangle\"`, `\"Line\"`, `\"Text\"`, `\"Selection\"`, `\"transparent\"`, `\"Send to back — Ctrl+Shift+[\"` — NEVER numeric IDs that shift when panels open!). Batch clear (`ctrl+a`, `delete`) + ALL shapes & labels in ONE single sweep! Draw enclosing circles/boxes FIRST with `\"transparent\"` fill (or switch to `\"Selection\"`, click its border, and invoke `Send to back`). Connect boxes using `[RECENT CANVAS SHAPES]` exact edge midpoints. Press `escape` or click empty canvas to deselect cleanly. CANVAS LAYOUT (doc [{},{}..{},{}]): Paste lands at Center=({cx},{cy}). For side-by-side comparison: Left slot=({left_x},{cy}), Center VS=({cx},{cy}), Right slot=({right_x},{cy}), Below-Left label=({left_x},{label_y}), Below-Right label=({right_x},{label_y}).\n",
         r.left, r.top, r.right, r.bottom
     ))
+}
+
+/// Puts into `args` the number that the element the model meant has now. False if it is gone.
+fn rebind_id(args: &mut serde_json::Value, seen_in: Option<&UiSnapshot>, now: Option<&UiSnapshot>) -> bool {
+    let Some((seen_in, now)) = seen_in.zip(now) else { return true };
+    let Some(id) = args["id"].as_str() else { return true };
+    let Some(seen) = seen_in.find_node(Some(id), None) else { return true };
+    if let Some(node) = buadive_uia::aim::same_element(seen, &seen_in.nodes, &now.nodes) {
+        args["id"] = serde_json::json!(node.id);
+        return true;
+    }
+    // Renamed where it was, as "Play" becomes "Pause".
+    now.find_node(Some(id), None).is_some_and(|n| n.role == seen.role && n.rect == seen.rect)
+}
+
+/// A click by number with the element's name added, so that its risk can be judged.
+fn named_click(tool: &str, args: &serde_json::Value, snap: Option<&UiSnapshot>) -> serde_json::Value {
+    let mut meant = args.clone();
+    if tool == "click" && meant["name"].is_null() {
+        if let Some(node) = meant["id"].as_str().and_then(|id| snap?.find_node(Some(id), None)) {
+            meant["name"] = serde_json::json!(node.name);
+        }
+    }
+    meant
 }
 
 fn is_canvas_app_snap(snap: &UiSnapshot) -> bool {

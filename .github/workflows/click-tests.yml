@@ -1,0 +1,58 @@
+name: BUA Dive click tests
+
+# Opens confusing pages in Edge on a real Windows desktop and checks where each click lands and
+# what the agent is told when the page changes.
+on:
+  workflow_dispatch:
+  push:
+    branches: [voz-ptbr-alta-precisao]
+    paths:
+      - "crates/buadive-agent/**"
+      - "crates/buadive-uia/**"
+      - "crates/buadive-cursor/**"
+      - ".github/workflows/click-tests.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: click-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  clicks:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug
+          key: win-clicks-v1-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.sha }}
+          restore-keys: win-clicks-v1-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
+      - name: Clicks on confusing pages
+        run: cargo test --locked -p buadive-agent --test real_clicks -j 2 -- --ignored --nocapture --test-threads=1
+      - name: Changes on a real page
+        if: success() || failure()
+        run: cargo test --locked -p buadive-agent --lib real_eye -j 2 -- --ignored --nocapture
+      - name: The other tests of the agent and of UI Automation
+        if: success() || failure()
+        run: cargo test --locked -p buadive-agent -p buadive-uia --lib -j 2 -- --test-threads=1
+      - name: Keep the pictures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: click-shots
+          if-no-files-found: ignore
+          retention-days: 7
+          path: |
+            target/click-shots
+            ~/AppData/Roaming/BUADive-Computer/logs/screens

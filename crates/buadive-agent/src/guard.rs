@@ -47,6 +47,8 @@ fn risk(tool: &str, args: &Value, front: Option<&WindowInfo>) -> Option<(Risk, b
                 Some((Risk::Buy, true))
             } else if begins(&["send", "enviar", "post", "publicar", "postar", "publish", "comentar", "comment"]) {
                 Some((Risk::Send, false))
+            } else if begins(&["run workflow", "run job", "run all jobs", "re-run", "rerun", "merge pull request", "confirm merge", "deploy", "redeploy"]) {
+                Some((Risk::Start, true))
             } else {
                 None
             }
@@ -107,6 +109,8 @@ pub(crate) fn check(tool: &str, args: &Value, said: &str, ended: bool, front: Op
         Risk::Close if !whole => asked || asks_for(said, Risk::Erase),
         Risk::Close => asked && (tool == "click" || named()),
         Risk::Erase | Risk::Buy => asked,
+        // "Clique em Run workflow" names the button. "Clique em a work flow" does not.
+        Risk::Start => asked || said.to_lowercase().contains(&args["name"].as_str().unwrap_or("").trim().to_lowercase()),
     };
     if fine || confirmed(said, risk) {
         return Verdict::Go;
@@ -120,6 +124,7 @@ pub(crate) fn check(tool: &str, args: &Value, said: &str, ended: bool, front: Op
             Risk::Erase => "delete something",
             Risk::Buy => "spend money",
             Risk::Send => "send something",
+            Risk::Start => "start something that runs on the site",
         }
     ))
 }
@@ -181,6 +186,17 @@ mod tests {
         assert_eq!(check("window_control", &json!({"action": "close"}), "Feche o navegador", true, Some(&brave)), Verdict::Go);
         assert_eq!(tabs_closed("hotkey", &json!({"keys": "Ctrl + W"}), false), 1);
         assert_eq!((tabs_closed("click", &json!({"name": "Close"}), true), tabs_closed("click", &json!({"name": "Close"}), false)), (1, 0));
+    }
+
+    #[test]
+    fn a_build_is_not_started_by_a_misheard_sentence() {
+        let (run, page) = (json!({"name": "Run workflow"}), window("BUA Dive Windows x64 - Brave", "brave.exe"));
+        let ask = |said: &str| check("click", &run, said, true, Some(&page));
+        // From a real session: this started a build.
+        assert!(matches!(ask("Clique em a Work flow."), Verdict::Ask(_)));
+        for said in ["Clique em Run workflow", "Rode o workflow", "Pode compilar de novo?", "Quero que você execute essa ação"] {
+            assert_eq!(ask(said), Verdict::Go, "{said}");
+        }
     }
 
     #[test]
