@@ -16,7 +16,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 const THINKS: Duration = Duration::from_millis(1200);
-const SECOND_AI: &str = "You prepare the NEXT part";
+const SECOND_AI: &str = "You prepare the parts of a request";
 
 fn uia() -> UiaEngine {
     static UIA: OnceLock<UiaEngine> = OnceLock::new();

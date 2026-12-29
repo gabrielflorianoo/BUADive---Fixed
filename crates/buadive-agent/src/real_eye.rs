@@ -8,6 +8,15 @@ async fn wait(ms: u64) {
     tokio::time::sleep(Duration::from_millis(ms)).await;
 }
 
+/// Closes the page even when a check fails, so it cannot get in the way of the next tests.
+struct Page(isize);
+
+impl Drop for Page {
+    fn drop(&mut self) {
+        let _ = buadive_cursor::manage_window_hwnd(self.0, WindowAction::Close);
+    }
+}
+
 async fn look(uia: &UiaEngine, hwnd: isize, album: &mut Album) -> (String, UiSnapshot) {
     settle(hwnd).await;
     let print = ScreenPrint::capture(hwnd).expect("the window cannot be read");
@@ -48,6 +57,7 @@ async fn changes_of_a_real_page_are_told() {
         }
     }
     assert!(hwnd != 0, "the page did not open");
+    let _page = Page(hwnd);
     let _ = buadive_cursor::manage_window_hwnd(hwnd, WindowAction::Focus);
     wait(2000).await;
     let mut album = Album::default();
@@ -77,7 +87,13 @@ async fn changes_of_a_real_page_are_told() {
         wait(100).await;
     }
     assert!(album.moved_at(hopper.0, hopper.1), "the old place of the button still counts as the same");
-    let (moved, _) = look(&uia, hwnd, &mut album).await;
+    // The browser may draw the new place a moment before it says so in its element list.
+    let (mut moved, mut looks) = (String::new(), 0);
+    while !moved.contains("moved: ") && looks < 4 {
+        (moved, _) = look(&uia, hwnd, &mut album).await;
+        looks += 1;
+        wait(300).await;
+    }
+    eprintln!("[eye] the move was told at look {looks}");
     assert!(moved.contains("moved: ") && moved.contains("Hopper"), "the move was not told: {moved}");
-    let _ = buadive_cursor::manage_window_hwnd(hwnd, WindowAction::Close);
 }

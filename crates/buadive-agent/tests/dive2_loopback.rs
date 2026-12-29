@@ -728,7 +728,7 @@ async fn two_agents_server(description: &'static str, script: &'static [&'static
                     description.to_string()
                 } else if request.contains("Connection check only") {
                     "{\"done\":\"READY\"}".to_string()
-                } else if request.contains("You prepare the NEXT part") {
+                } else if request.contains("You prepare the parts of a request") {
                     "{\"look\":\"the screen\"}".to_string()
                 } else {
                     let mut calls = hand.lock().unwrap();
