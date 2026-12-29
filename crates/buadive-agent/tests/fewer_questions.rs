@@ -20,6 +20,8 @@ use tokio::net::TcpListener;
 const BUTTONS: [(&str, u64); 4] = [("Entrar", 0), ("Pedidos", 900), ("Pendentes", 700), ("Exportar", 700)];
 const FILE: &str = "BUA_TEST_PRESSED_FILE";
 const STOPS_AT: &str = "BUA_TEST_STOPS_AT";
+/// How long each button takes to show up instead, for a program that loads slowly.
+const SLOW: &str = "BUA_TEST_SLOW_MS";
 
 fn uia() -> UiaEngine {
     static UIA: OnceLock<UiaEngine> = OnceLock::new();
@@ -46,7 +48,10 @@ fn stand_in_program() {
                 let before = std::fs::read_to_string(OUT.get().unwrap()).unwrap_or_default();
                 std::fs::write(OUT.get().unwrap(), format!("{before}{}\n", BUTTONS[i].0)).unwrap();
                 let stops = std::env::var(STOPS_AT).ok().and_then(|n| n.parse().ok()).unwrap_or(BUTTONS.len());
-                if i + 1 < BUTTONS.len() && i + 1 < stops { SetTimer(hwnd, 200 + i + 1, BUTTONS[i + 1].1 as u32, None); }
+                if i + 1 < BUTTONS.len() && i + 1 < stops {
+                    let after = std::env::var(SLOW).ok().and_then(|ms| ms.parse().ok()).unwrap_or(BUTTONS[i + 1].1 as u32);
+                    SetTimer(hwnd, 200 + i + 1, after, None);
+                }
                 if i + 1 == BUTTONS.len() { let _ = SetWindowTextW(hwnd, w!("Exportado com sucesso")); }
             }
             if message == WM_TIMER {
@@ -145,6 +150,10 @@ fn whole_plan(done: &[String], _: &str) -> String {
 }
 
 async fn desk(name: &str, stops_at: usize, plan: impl Fn(&[String], &str) -> String + Send + Sync + 'static) -> Desk {
+    desk_slow(name, stops_at, None, plan).await
+}
+
+async fn desk_slow(name: &str, stops_at: usize, slow_ms: Option<u32>, plan: impl Fn(&[String], &str) -> String + Send + Sync + 'static) -> Desk {
     let dir = std::env::temp_dir().join(format!("bua-fewer-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -164,7 +173,12 @@ async fn desk(name: &str, stops_at: usize, plan: impl Fn(&[String], &str) -> Str
     (cfg.provider, cfg.model) = (ProviderKind::OpenAiByok, "gpt-6-luna".into());
     (cfg.byok.openai_base_url, cfg.byok.openai_api_key) = (url, "test-key".into());
     (cfg.animate_cursor, cfg.network_health_monitoring, cfg.screen_watcher, cfg.think_ahead, cfg.reply_bubble) = (false, false, false, false, false);
-    let program = std::process::Command::new(&exe).args(["--ignored", "--exact", "stand_in_program"]).env(FILE, &pressed).env(STOPS_AT, stops_at.to_string()).spawn().unwrap();
+    let mut command = std::process::Command::new(&exe);
+    command.args(["--ignored", "--exact", "stand_in_program"]).env(FILE, &pressed).env(STOPS_AT, stops_at.to_string());
+    if let Some(ms) = slow_ms {
+        command.env(SLOW, ms.to_string());
+    }
+    let program = command.spawn().unwrap();
     for _ in 0..100 {
         tokio::time::sleep(Duration::from_millis(100)).await;
         if uia().list_windows().await.unwrap_or_default().iter().any(|w| w.is_foreground && w.title.contains("Loja")) {
@@ -202,6 +216,17 @@ async fn one_plan_does_a_request_across_screens_that_load() {
     assert!(out.success);
     assert_eq!(desk.pressed(), BUTTONS.map(|b| b.0), "each once, in order");
     assert_eq!(desk.asked.lock().unwrap().len(), 1);
+}
+
+/// "Click Confirm" while the page is still loading: the program waits some seconds for it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens a stand-in program"]
+async fn a_button_that_takes_seconds_is_waited_for() {
+    let desk = desk_slow("slow", BUTTONS.len(), Some(2300), whole_plan).await;
+    let (out, _) = desk.ask("Entra nos pedidos e exporta os pendentes").await;
+    assert!(out.success);
+    assert_eq!(desk.pressed(), BUTTONS.map(|b| b.0), "each once, in order");
+    assert_eq!(desk.asked.lock().unwrap().len(), 1, "it waited instead of asking the model again");
 }
 
 /// The same with a model that looks after each step, to compare the time.

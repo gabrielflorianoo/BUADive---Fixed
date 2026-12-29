@@ -612,19 +612,17 @@ impl ToolExecutor {
                         "BUA Dive is already running as the overlay agent — never launch or focus BUA Dive's own window; target the user's app or browser instead"
                     ));
                 }
-                let reuse_existing = extra_args.is_none() && is_reuse_window_app(&app_low);
-                let browser = browser_exe(&app_low).filter(|_| extra_args.is_none());
+                // "Abra uma nova janela": then none of the open ones counts.
+                let another = args.get("new").and_then(|v| v.as_bool()).unwrap_or(false);
+                let reuse_existing = extra_args.is_none() && !another;
+                let browser = browser_exe(&app_low).filter(|_| reuse_existing);
                 let existing_win = if let Some(exe) = browser {
                     // By its program, since a page title can also contain "Brave".
                     self.uia.list_windows().await.ok()
                         .and_then(|wins| wins.into_iter().find(|w| !w.title.is_empty() && w.process_name.eq_ignore_ascii_case(exe)))
                 } else if reuse_existing {
                     self.uia.list_windows().await.ok().and_then(|wins| {
-                        wins.into_iter().find(|w| {
-                            !w.title.is_empty()
-                                && (w.title.to_ascii_lowercase().contains(&app_low)
-                                    || w.process_name.to_ascii_lowercase().contains(&app_low))
-                        })
+                        wins.into_iter().find(|w| !buadive_uia::is_self_window(w) && is_window_of(&app_low, &w.title, &w.process_name))
                     })
                 } else {
                     None
@@ -633,7 +631,7 @@ impl ToolExecutor {
                     self.remember_browser(exe, existing_win.as_ref().map_or(0, |w| w.hwnd), None);
                 }
                 // "Open Discord" often means the tab that is already open in the browser.
-                let web = web_version(&app_low).filter(|_| extra_args.is_none());
+                let web = web_version(&app_low).filter(|_| reuse_existing);
                 let installed = web.is_some()
                     && self.apps.search(Some(app), 3).iter().any(|a| a.name.to_ascii_lowercase().contains(&app_low));
                 let open_tab = if web.is_some() && existing_win.is_none() {
@@ -2700,6 +2698,23 @@ fn is_reuse_window_app(app_low: &str) -> bool {
     ]
     .iter()
     .any(|k| app_low == *k)
+}
+
+/// Whether this window is that program already. Some are known to put anything in their title;
+/// for the others the program's own name, or a title that ends in "- Name", is asked for.
+fn is_window_of(app_low: &str, title: &str, process: &str) -> bool {
+    let (title, process) = (title.trim().to_lowercase(), process.to_ascii_lowercase());
+    if title.is_empty() {
+        return false;
+    }
+    if is_reuse_window_app(app_low) {
+        return title.contains(app_low) || process.contains(app_low);
+    }
+    let stem = process.trim_end_matches(".exe");
+    let joined = app_low.replace(' ', "");
+    stem == joined.trim_end_matches(".exe")
+        || title == app_low
+        || !buadive_uia::is_browser_process(&process) && title.ends_with(&format!(" - {app_low}"))
 }
 
 fn is_slow_launch_app(app_low: &str) -> bool {

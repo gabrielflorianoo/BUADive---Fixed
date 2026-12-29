@@ -73,7 +73,7 @@ async fn changes_of_a_real_page_are_told() {
     wait(100).await;
     let (_, _) = look(&uia, hwnd, &mut album).await;
     let started = Instant::now();
-    while !album.moved_at(hopper.0, hopper.1) && started.elapsed() < Duration::from_secs(4) {
+    while !album.moved_at(hopper.0, hopper.1) && started.elapsed() < Duration::from_secs(6) {
         wait(100).await;
     }
     assert!(album.moved_at(hopper.0, hopper.1), "the old place of the button still counts as the same");

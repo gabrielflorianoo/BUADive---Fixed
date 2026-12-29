@@ -12,7 +12,7 @@ use std::time::Duration;
 
 /// How long a button may take to show up after a page or program was opened, and on a screen that stays.
 const OPENING: Duration = Duration::from_millis(5000);
-const STAYING: Duration = Duration::from_millis(1200);
+const STAYING: Duration = Duration::from_millis(3000);
 
 // ---- Thinking ----
 

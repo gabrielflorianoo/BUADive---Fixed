@@ -137,6 +137,36 @@ fn by_id(snap: &UiSnapshot, name: &str) -> Value {
     json!({"id": find(snap, name).id})
 }
 
+/// "Abra o bloco de notas" with one open brings it forward. "Uma nova janela" opens another.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens Notepad"]
+async fn an_open_program_is_not_opened_twice() {
+    let uia = UiaEngine::start().unwrap();
+    let count = async || {
+        let windows = uia.list_windows().await.unwrap_or_default();
+        windows.iter().filter(|w| w.process_name.eq_ignore_ascii_case("notepad.exe")).count()
+    };
+    let exec = ToolExecutor::new(uia.clone(), None, AppCatalog::default());
+    let cfg = AppConfig { animate_cursor: false, ..AppConfig::default() };
+    let open = async |args: Value| {
+        let out = exec.execute_observed("open_app", &args, None, &cfg, true, None).await.unwrap().output;
+        wait(1500).await;
+        eprintln!("[apps] open_app {args}: {out}");
+        out
+    };
+    let _first = std::process::Command::new("notepad").spawn().unwrap();
+    wait(2000).await;
+    assert_eq!(count().await, 1);
+    let out = open(json!({"app": "notepad"})).await;
+    assert_eq!(count().await, 1, "a second one was opened: {out}");
+    assert!(out.contains("already-open"), "{out}");
+    open(json!({"app": "notepad", "new": true})).await;
+    assert_eq!(count().await, 2, "no new window although one was asked for");
+    for w in uia.list_windows().await.unwrap_or_default().into_iter().filter(|w| w.process_name.eq_ignore_ascii_case("notepad.exe")) {
+        let _ = buadive_cursor::manage_window_hwnd(w.hwnd, WindowAction::Close);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "Opens Edge"]
 async fn rows_with_a_link_in_the_middle() {
