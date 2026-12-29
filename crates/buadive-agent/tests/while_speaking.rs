@@ -238,7 +238,8 @@ async fn a_misheard_name_closes_nothing_and_no_doubt_closes_at_once() {
     let desk = desk(&url, "misheard").await;
     let (out, ..) = desk.hear(1, &[], (0, "Voce pode fechar o Boa Tor de, por favor?"), None).await;
     assert!(out.summary.contains('?') && desk.text().await != "CLOSED", "{}", out.summary);
-    assert!(asked.lock().unwrap()[1].2.contains("[NOT DONE]"));
+    let second = asked.lock().unwrap().iter().filter(|a| !a.1).nth(1).map(|a| a.2.clone());
+    assert!(second.is_some_and(|text| text.contains("[NOT DONE]")));
     // "E não salve" leaves no doubt, so it happens during the sentence.
     let whole = "Feche o bloco de notas e nao salve. Depois eu te conto uma historia bem comprida.";
     let begun = Instant::now();

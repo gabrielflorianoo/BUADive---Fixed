@@ -67,6 +67,9 @@ jobs:
         shell: pwsh
         run: |
           Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
+          cargo build --locked -p buadive-app -j 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:BUADIVE_TEST_EXE = "$PWD\target\debug\buadive.exe"
           $env:CARGO_HOME = "$env:USERPROFILE\.cargo"
           $env:RUSTUP_HOME = "$env:USERPROFILE\.rustup"
           $env:APPDATA = "$env:RUNNER_TEMP\buadive-test-ci"
