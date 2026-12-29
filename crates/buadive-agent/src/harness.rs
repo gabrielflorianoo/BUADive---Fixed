@@ -687,7 +687,7 @@ impl AgentHarness {
                     offset,
                     TraceEventKind::DomSnapshot,
                     format!("Initial UIA DOM ({} nodes)", snap.nodes.len()),
-                    snap.to_compact_prompt(90),
+                    snap.to_compact_prompt(120),
                 )
                 .with_duration(snap.captured_ms),
             );
@@ -765,6 +765,8 @@ impl AgentHarness {
         let precompact_slot: Arc<RwLock<Option<CompactedMemory>>> = Arc::new(RwLock::new(None));
         let mut precompact_launched = false;
         let mut pictures = crate::eye::Pictures::default();
+        // Where the last picture was taken: left, top, width and height of that part of the screen.
+        let mut sight: Option<[i32; 4]> = None;
         // What the picture on the clipboard shows.
         let mut copied_picture: Option<String> = None;
         let mut recent_actions: Vec<String> = resume
@@ -1909,6 +1911,7 @@ impl AgentHarness {
                 match pictures.view(snap.window.hwnd) {
                     crate::eye::View::New(shot) => {
                         auto_shot_note.push_str(&crate::eye::picture_note(&shot));
+                        sight = Some([shot.orig_left, shot.orig_top, shot.orig_width, shot.orig_height]);
                         screenshot_bytes_total += shot.base64_data.len() as u64;
                         pending_images.push(ChatImage { mime_type: shot.mime_type, base64_data: shot.base64_data });
                         watched = true;
@@ -1952,7 +1955,7 @@ impl AgentHarness {
                                 paper = shot.blank_paper();
                             }
                             auto_shot_note += &format!(
-                                "[AUTO-VISION {} FRAME ({}x{}, {}KB)]: Screen origin=({},{}), original size={}x{}. Convert image pixel (ix,iy) to screen coords: x = {} + ix*{}/{}, y = {} + iy*{}/{}.\n",
+                                "[AUTO-VISION {} FRAME ({}x{}, {}KB)]: To click a place seen here: click {{\"at\":[across,down]}} in thousandths of the picture. Screen origin=({},{}), original size={}x{}. Convert image pixel (ix,iy) to screen coords: x = {} + ix*{}/{}, y = {} + iy*{}/{}.\n",
                                 res.label(),
                                 shot.img_width,
                                 shot.img_height,
@@ -1968,6 +1971,7 @@ impl AgentHarness {
                                 shot.orig_height,
                                 shot.img_height.max(1),
                             );
+                            sight = Some([shot.orig_left, shot.orig_top, shot.orig_width, shot.orig_height]);
                             pending_images.push(ChatImage {
                                 mime_type: shot.mime_type,
                                 base64_data: shot.base64_data,
@@ -2117,7 +2121,7 @@ impl AgentHarness {
             }
             if let Some(ref snap) = last_snap {
                 turn_prompt.push_str("\nCURRENT SCREEN UIA DOM:\n");
-                turn_prompt.push_str(&snap.to_compact_prompt(90));
+                turn_prompt.push_str(&snap.to_compact_prompt(120));
             }
             if let Some(ref snap) = last_snap.as_ref().filter(|_| cfg.screen_watcher && pinned_hwnd.is_none()) {
                 if round == 1 || needs_session {
@@ -2332,6 +2336,7 @@ impl AgentHarness {
                         // after it: switching to the chat before the picture of the page is
                         // copied would send a picture of the chat.
                         let mut s_act = s_act;
+                        crate::pace::aim_at(&mut s_act.step.args, sight);
                         let going = matches!(s_act.step.tool.as_str(), "open_url" | "open_app" | "switch_tab" | "list_apps");
                         let id = s_act.step.args["id"].as_str().map(str::to_owned);
                         let label = turn_snap.as_ref().filter(|_| id.is_some()).and_then(|s| s.find_node(id.as_deref(), None)).map(|n| n.name.clone())
@@ -2952,7 +2957,8 @@ impl AgentHarness {
                     break;
                 }
 
-                AgentDecision::Steps { thought, steps } => {
+                AgentDecision::Steps { thought, mut steps } => {
+                    steps.iter_mut().for_each(|s| crate::pace::aim_at(&mut s.args, sight));
                     if let Some(th) = thought {
                         self.live_status.write().thinking_text = th.clone();
                         self.traces.push_event(

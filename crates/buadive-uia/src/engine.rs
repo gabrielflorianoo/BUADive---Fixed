@@ -639,6 +639,9 @@ fn build_cache_request(automation: &IUIAutomation) -> Result<IUIAutomationCacheR
     }
 }
 
+/// Links and list rows that are listed beyond the cap asked for.
+const EXTRA_ROWS: usize = 30;
+
 fn capture_window_snapshot(
     automation: &IUIAutomation,
     cache_req: &IUIAutomationCacheRequest,
@@ -726,9 +729,10 @@ fn capture_window_snapshot(
         let reserve_for_controls = (max_nodes / 4).min(24);
         let general_cap = max_nodes.saturating_sub(reserve_for_controls + reserve_for_compose);
         let control_cap = max_nodes.saturating_sub(reserve_for_compose);
+        let mut extra_rows = 0usize;
 
         for i in 0..len {
-            if nodes.len() >= max_nodes {
+            if nodes.len() >= max_nodes + EXTRA_ROWS {
                 break;
             }
             let Ok(elem) = (unsafe { arr.GetElement(i) }) else {
@@ -741,12 +745,18 @@ fn capture_window_snapshot(
                 let is_high_priority = is_compose_or_primary
                     || matches!(node.role.as_str(), "btn" | "chk" | "rad" | "slider");
 
+                // Past the general cap, links and rows of a list get room of their own. A browser's
+                // own buttons fill the cap alone, and the chats of a sidebar were left out.
+                let counted = nodes.len() - extra_rows;
+                let spare_row = !is_high_priority && counted >= general_cap && extra_rows < EXTRA_ROWS
+                    && matches!(node.role.as_str(), "link" | "item" | "tab" | "menu") && !node.name.is_empty();
+
                 // Reserve the final slots strictly for focused/compose/Send/Submit controls so a huge
                 // sidebar or conversation history NEVER crowds out the bottom input bar or Send button!
-                if nodes.len() >= control_cap && !is_compose_or_primary {
-                    continue;
-                }
-                if nodes.len() >= general_cap && !is_high_priority {
+                if !spare_row && (counted >= max_nodes
+                    || counted >= control_cap && !is_compose_or_primary
+                    || counted >= general_cap && !is_high_priority)
+                {
                     continue;
                 }
 
@@ -826,6 +836,7 @@ fn capture_window_snapshot(
                 element_cache.insert(node.id.clone(), (elem, rect));
                 nodes.push(node);
                 idx += 1;
+                extra_rows += usize::from(spare_row);
             }
         }
     }

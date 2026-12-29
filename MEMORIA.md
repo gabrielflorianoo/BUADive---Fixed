@@ -67,6 +67,14 @@ A integração nativa carrega `libvosk.dll` diretamente pelo nome da DLL e receb
 - `crates/buadive-cursor/src/reply.rs`: balão com a resposta escrita, fora das capturas, desligável em Settings > Controls.
 - Testado no Wine com Bloco de Notas, WordPad e uma janela que imita o Paint clássico. Não testado no Paint, Discord e Brave reais. Rodar `dive2_loopback` com `--test-threads=1` quando houver tela, pois os testes disputam a mesma janela.
 
+## Cliques errados (29/12/2026, à tarde)
+
+- Relato do usuário: "sempre que peço para clicar em alguma coisa, ela clica errado". O `latest-trace.md` mostrou "Clique naquele grupo do Pel" no Discord: nenhuma conversa na lista de elementos, clique por coordenada tirada da foto, sem raciocínio, e a tela não mudou.
+- A foto chegava (1 imagem, e o DeepSeek V4.1 Flash lê imagem).
+- Causa da lista: depois de 50 nós só entravam botões e campos. Os botões do navegador e os nomes dos servidores enchiam isso, e links e itens da página sumiam. Agora links, itens, abas e menus têm 30 vagas a mais (`EXTRA_ROWS` em `buadive-uia/src/engine.rs`).
+- Causa da conta: o modelo convertia pixel da foto em posição da tela de cabeça. Agora manda `"at":[horizontal,vertical]` em milésimos da foto, e `pace::aim_at` converte.
+- Não testado no PC: falta confirmar que o Discord expõe as conversas como link ou item.
+
 ## Segunda IA em fila e "como fazer" (29/12/2026, tarde)
 
 - Pedido do usuário: a segunda IA deve preparar tudo o que falta, entregar cada parte assim que ficar pronta e ensinar a primeira a fazer o que ela não sabe (ele não conseguiu que baixasse o som de um vídeo sem mandar usar o console).

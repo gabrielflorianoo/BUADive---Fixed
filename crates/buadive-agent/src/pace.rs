@@ -88,6 +88,24 @@ pub(crate) fn shows(snap: &UiSnapshot, expect: &str) -> bool {
     })
 }
 
+/// A place that the model saw in a picture, `"at":[across,down]` in thousandths of it, becomes
+/// the x and y of the screen. Models that answer without thinking got this sum wrong.
+pub(crate) fn aim_at(args: &mut Value, sight: Option<[i32; 4]>) {
+    let Some([left, top, width, height]) = sight else { return };
+    let Some([across, down]) = args.get("at").and_then(|at| at.as_array()).and_then(|at| <&[Value; 2]>::try_from(at.as_slice()).ok()) else { return };
+    let (Some(across), Some(down)) = (across.as_f64(), down.as_f64()) else { return };
+    if !(0.0..=1000.0).contains(&across) || !(0.0..=1000.0).contains(&down) {
+        return;
+    }
+    let on = |start: i32, size: i32, at: f64| start + (at / 1000.0 * f64::from(size - 1)).round() as i32;
+    let (x, y) = (on(left, width, across), on(top, height, down));
+    args["x"] = json!(x);
+    args["y"] = json!(y);
+    if let Some(map) = args.as_object_mut() {
+        map.remove("at");
+    }
+}
+
 /// The name of an element that this step needs and that only the screen can give.
 pub(crate) fn aims_at(step: &PlannedStep) -> Option<&str> {
     let by_place = step.args["x"].is_i64() && step.args["y"].is_i64();
@@ -283,6 +301,26 @@ mod tests {
         ] {
             assert!(!may_start(&step(tool, args.clone()), label), "{tool} {args}");
         }
+    }
+
+    #[test]
+    fn a_place_in_the_picture_becomes_a_place_on_the_screen() {
+        // A maximized window on a 1280x800 screen.
+        let sight = Some([-8, -8, 1296, 776]);
+        let mut args = json!({"at": [0, 1000]});
+        aim_at(&mut args, sight);
+        assert_eq!(args, json!({"x": -8, "y": 767}));
+        let mut args = json!({"at": [500, 500], "x": 3, "y": 4, "double": true});
+        aim_at(&mut args, sight);
+        assert_eq!(args, json!({"x": 640, "y": 380, "double": true}));
+        for kept in [json!({"at": [1200, 5]}), json!({"at": [5]}), json!({"at": "there"}), json!({"x": 1, "y": 2}), json!({"name": "Novo"})] {
+            let mut args = kept.clone();
+            aim_at(&mut args, sight);
+            assert_eq!(args, kept);
+        }
+        let mut args = json!({"at": [5, 5]});
+        aim_at(&mut args, None);
+        assert_eq!(args, json!({"at": [5, 5]}));
     }
 
     #[test]

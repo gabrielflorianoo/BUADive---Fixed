@@ -28,7 +28,7 @@ open_url {url,new_tab?,incognito?} loads in the tab that already shows the site.
 switch_tab {target,fallback_url?,fallback_app?} goes to an open tab or window (see TABS, RECENT TABS & APPS, OPEN).
 open_app {app,args?} | list_apps {query?} | open_path {path} opens a folder or file | list_files {path,query?,sort?:"newest|name"} | read_file {path}
 list_windows {} | window_control {action:"focus|minimize|maximize|restore|close",title}
-click {id|name|x,y,double?,right?} | type_text {text,id?|name?,clear?,press_enter?} | toggle {id|name} | select {id|name} | expand {id|name,expand}
+click {id|name|at|x,y,double?,right?} | type_text {text,id?|name?,clear?,press_enter?} | toggle {id|name} | select {id|name} | expand {id|name,expand}
 hotkey {keys:"ctrl+l",x?,y?} | scroll {direction,amount?:6,id?}
 wait {ms, wait_for?|wait_gone?|watch_id?|watch_name?+current_value?|watch_text?|until_change?|wait_for_button?:"A|B"} wakes the moment the text appears, disappears or changes, or a new chat reply comes after watch_text. Never while the user is speaking.
 clipboard_read {} | clipboard_write {text,paste?,x?,y?} paste:true for long text

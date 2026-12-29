@@ -189,7 +189,7 @@ pub(crate) const UNCHANGED: &str = "[WATCHER]: this window still looks exactly l
 
 pub(crate) fn picture_note(shot: &ScreenshotResult) -> String {
     format!(
-        "[WATCHER PICTURE, {}x{}, taken now]: the window in front. Screen position of picture pixel (ix,iy): x = {} + ix*{}/{}, y = {} + iy*{}/{}. The watcher sends a new one whenever the window changes, so never call screenshot.\n",
+        "[WATCHER PICTURE, {}x{}, taken now]: the window in front. To click something seen here that the UI list lacks, send click {{\"at\":[across,down]}}: its place in this picture in thousandths, [0,0] top left and [1000,1000] bottom right. Don't work out screen coords for a click. For drag only: x = {} + ix*{}/{}, y = {} + iy*{}/{}. The watcher sends a new picture whenever the window changes, so never call screenshot.\n",
         shot.img_width, shot.img_height,
         shot.orig_left, shot.orig_width, shot.img_width.max(1),
         shot.orig_top, shot.orig_height, shot.img_height.max(1),
