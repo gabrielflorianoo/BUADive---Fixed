@@ -335,9 +335,14 @@ fn run_gui(rt: tokio::runtime::Runtime) -> Result<()> {
                     }
                     continue;
                 }
-                // Only names that open something here may start a task before the sentence ends.
+                // Only an opening or a command that changes the view starts a task this early.
                 Ok(ev) if ev.signal == SteerSignal::FirstStep => {
-                    if runner.status().running || !runner.opens_something(&ev) { continue; }
+                    if runner.status().running || !runner.runs_early(&ev) { continue; }
+                    ev
+                }
+                // A long request still being said lets the agent get ready for it.
+                Ok(ev) if ev.signal == SteerSignal::Draft => {
+                    if runner.status().running || !settings.read().early_thinking { continue; }
                     ev
                 }
                 // Any other complete part of a sentence starts the work too, if it asks for something.

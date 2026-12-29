@@ -82,6 +82,11 @@ impl Ledger {
             return None;
         }
         let (made, what) = self.describe(&done, is_key.then_some(keys.as_str()))?;
+        // Scrolling five times in a row is one thing to remember, not five.
+        if let Some(last) = self.entries.back_mut().filter(|e| done.tool == "scroll" && !e.made && e.window == window && e.what == what) {
+            last.at = now;
+            return None;
+        }
         self.last_id += 1;
         self.entries.push_back(Entry { id: self.last_id, at: now, made, window, title: cut(title, 60), what, request: self.request.clone(), area });
         while self.entries.len() > MAX_ENTRIES || self.entries.front().is_some_and(|e| now.duration_since(e.at) > KEEP) {
@@ -145,6 +150,7 @@ impl Ledger {
             "drag" | "drag_drop" => (true, cut(done.output, 160)),
             "click" | "toggle" | "select" | "expand" => (false, format!("{} \"{}\"", if done.tool == "click" { "clicked" } else { done.tool }, name?)),
             "open_app" | "open_url" | "open_path" | "switch_tab" | "window_control" | "focus_window" => (false, cut(done.output, 140)),
+            "scroll" => (false, format!("scrolled {}", args["direction"].as_str().unwrap_or("the page"))),
             _ => match keys? {
                 "ctrl+v" => (true, format!("pasted {}", self.clipboard.as_deref().unwrap_or("what was on the clipboard"))),
                 "ctrl+c" => {
@@ -160,7 +166,8 @@ impl Ledger {
                 "ctrl+y" => (true, "redid a change (ctrl+y)".into()),
                 "ctrl+s" => (true, "saved (ctrl+s)".into()),
                 "delete" => (true, "deleted the selection".into()),
-                _ => return None,
+                "" => return None,
+                other => (false, format!("pressed {other}")),
             },
         })
     }

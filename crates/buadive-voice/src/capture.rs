@@ -746,6 +746,9 @@ fn run_continuous_listening(
                     heard.push(SteerEvent::first_step(command));
                 }
                 heard.extend(opening.next_parts());
+                if voiced {
+                    heard.extend(opening.draft(&last_partial, phrase.len()));
+                }
                 for event in heard {
                     if speech_epoch == hub.cancel_epoch()
                         && !speech_guard.is_likely_self_echo(&event.text, false)
@@ -898,6 +901,12 @@ struct Opening {
     parts_sent: usize,
     /// Something in the sentence is an order or a question.
     asked: bool,
+    /// What the precise model heard last.
+    heard: String,
+    /// Commands that change the view and were sent already, so that none goes twice.
+    instant: Vec<String>,
+    /// Parts, counted from the start, that the agent was told to get ready for.
+    drafted: usize,
 }
 
 impl Opening {
@@ -926,6 +935,7 @@ impl Opening {
         self.checking = false;
         self.cost = samples.saturating_sub(self.checked);
         self.answered = samples;
+        self.heard = text.to_string();
         self.steps = ready_steps(text, self.sent > 0);
         self.asked |= buadive_core::speech::parts(text).iter().any(|p| p.asks);
         let bare = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
@@ -969,19 +979,108 @@ impl Opening {
         new
     }
 
-    /// The next part to run. Live text is trusted only for the name of an app or site,
-    /// never for what to search.
+    /// The next part to run. Live text is trusted only for the name of an app or site and for
+    /// whole commands that change the view, never for what to search.
     fn next(&mut self, live: &str, voiced: bool) -> Option<String> {
-        use buadive_core::portuguese::{canonical, named_app, settled_steps};
-        let step = self.steps.get(self.sent).cloned().or_else(|| {
-            if self.sent > 0 { return None; }
-            let first = settled_steps(live).into_iter().next()
-                .filter(|s| canonical(s).is_some_and(|c| !c.contains('?') && !c.starts_with("search ") && c != "open browser"));
-            // 256 ms without a longer name, while the user is still talking.
-            first.or_else(|| (voiced && self.unchanged >= 8).then(|| named_app(live)).flatten())
-        })?;
-        self.sent += 1;
-        Some(step)
+        use buadive_core::portuguese::{canonical, is_instant, named_app, settled_steps, steps};
+        loop {
+            let step = self.steps.get(self.sent).cloned().or_else(|| self.next_instant(live)).or_else(|| {
+                if self.sent > 0 { return None; }
+                let first = settled_steps(live).into_iter().next()
+                    .filter(|s| canonical(s).is_some_and(|c| !c.contains('?') && !c.starts_with("search ") && c != "open browser"));
+                // 256 ms without a longer name, while the user is still talking.
+                first.or_else(|| (voiced && self.unchanged >= 8).then(|| named_app(live)).flatten())
+            })?;
+            self.sent += 1;
+            if is_instant(&step) {
+                // The live text and the precise model may split the sentence differently.
+                let command = canonical(&step).unwrap_or_default();
+                let said = |texts: &[String]| texts.iter().filter(|t| canonical(t).as_deref() == Some(command.as_str())).count();
+                let times = said(&steps(live)).max(said(&self.steps)).max(1);
+                if self.instant.iter().filter(|c| **c == command).count() >= times {
+                    continue;
+                }
+                self.instant.push(command);
+            }
+            return Some(step);
+        }
+    }
+
+    /// A command that changes the view, from the live text. Waiting for the precise model or
+    /// for the end of the sentence would only delay it.
+    fn next_instant(&self, live: &str) -> Option<String> {
+        use buadive_core::portuguese::{is_instant, is_instant_now, steps};
+        /// 320 ms in which the words did not change.
+        const SAME: usize = 10;
+        let all = steps(live);
+        let step = all.get(self.sent)?;
+        let ready = if self.sent + 1 < all.len() { is_instant(step) } else { self.unchanged >= SAME && is_instant_now(step) };
+        ready.then(|| step.clone())
+    }
+
+    /// A long request that only the model can do: it gets ready while the user goes on.
+    /// One per part, after 2 s of speech.
+    fn draft(&mut self, live: &str, samples: usize) -> Option<SteerEvent> {
+        use buadive_core::portuguese::{canonical, is_fragment};
+        use buadive_core::speech;
+        const LEAST: usize = 32_000;
+        // Without the precise model the live text has to do.
+        const NO_PRECISE: usize = 40_000;
+        let text = if !self.heard.is_empty() { self.heard.as_str() } else if samples >= NO_PRECISE { live } else { return None };
+        if samples < LEAST || speech::is_stop_all(text) || speech::is_stop_doing(text) {
+            return None;
+        }
+        let parts = speech::parts(text);
+        let index = parts.len().checked_sub(1)?;
+        let open = &parts[index];
+        let waits = index >= self.drafted && index >= self.parts_sent && index <= self.parts_sent.max(self.sent);
+        if !waits || !open.asks || open.text.split_whitespace().count() < 4 || canonical(&open.text).is_some()
+            || is_fragment(&open.text) || speech::closing(&open.text).is_some()
+        {
+            return None;
+        }
+        self.drafted = index + 1;
+        let so_far = speech::join_parts(parts.iter().map(|p| p.text.as_str()));
+        Some(SteerEvent::draft(open.text.clone(), so_far, index))
+    }
+}
+
+#[test]
+fn commands_that_change_the_view_run_as_they_are_said() {
+    let mut o = Opening::default();
+    assert_eq!(o.next("desce a página", true), None, "the words may still grow");
+    o.unchanged = 10;
+    assert_eq!(o.next("desce a página", true).as_deref(), Some("desce a página"));
+    assert_eq!(o.next("desce a página", true), None, "once only");
+    // The precise model hears the same command and it does not run again.
+    o.answer("Desce a página e abre uma nova aba", 32_000);
+    o.unchanged = 0;
+    assert_eq!(o.next("desce a página e abre uma nova aba", true), None);
+    o.unchanged = 10;
+    assert_eq!(o.next("desce a página e abre uma nova aba", true).as_deref(), Some("abre uma nova aba"));
+    // The next order began, so the one before runs without waiting.
+    let mut o = Opening::default();
+    assert_eq!(o.next("aumenta o volume e depois abre o spotify", true).as_deref(), Some("aumenta o volume"));
+    // One word may become anything, and what writes or destroys always waits.
+    for live in ["desce", "cola o texto", "fecha a aba", "salva o arquivo", "aperta enter", "volta a página", "minimiza a janela"] {
+        let mut o = Opening::default();
+        o.unchanged = 20;
+        assert_eq!(o.next(live, true), None, "{live}");
+    }
+}
+
+#[test]
+fn a_long_request_is_prepared_before_it_ends() {
+    let second = 16_000;
+    let mut o = Opening::default();
+    let said = "escreve um e-mail para o meu chefe dizendo que";
+    assert!(o.draft(said, second).is_none(), "too soon");
+    assert!(o.draft(said, 2 * second).is_none(), "the precise model may still answer");
+    let event = o.draft(said, 3 * second).expect("a draft");
+    assert_eq!((event.signal, event.revision), (buadive_core::SteerSignal::Draft, 0));
+    assert!(o.draft(said, 4 * second).is_none(), "one per part");
+    for said in ["ontem eu fui na padaria com a minha mãe", "para de escrever o e-mail agora", "fecha a aba do youtube agora", "abre o bloco de notas"] {
+        assert!(Opening::default().draft(said, 4 * second).is_none(), "{said}");
     }
 }
 

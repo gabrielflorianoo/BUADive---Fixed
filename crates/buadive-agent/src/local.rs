@@ -770,6 +770,11 @@ fn direct_folder_or_web_search(goal: &str, is_final: bool) -> Option<LocalLaunch
 /// "open google docs and", "open calculator and", or "open blender, delete the cube"
 /// so the browser or desktop app opens in <25ms WHILE the user keeps speaking!
 pub fn early_launch(input: &buadive_core::SteerEvent, apps: Option<&AppCatalog>) -> Option<LocalLaunch> {
+    // A whole command that only changes the view was heard. It needs no end of sentence.
+    if input.signal == buadive_core::SteerSignal::FirstStep && buadive_core::portuguese::is_instant(&input.text) {
+        let (tool, args) = launch_with_catalog_state(&input.text, true, apps)?;
+        return Some(LocalLaunch { tool, args, has_trailing_clause: true });
+    }
     if input.is_final {
         // Portuguese requests with several parts, such as "abre o eBay, pesquisa carros
         // antigos, até 5 mil". The first part runs now and the rest follows.
@@ -848,13 +853,19 @@ pub(crate) fn follow_up(step: &str, more: bool, apps: Option<&AppCatalog>) -> Op
         .then_some(LocalLaunch { has_trailing_clause: more, ..launch })
 }
 
+/// Whether two local actions ask for the same thing. "Desce" heard early and "desce um
+/// pouco" in the final words are one scroll, not two.
+pub(crate) fn same_action(tool: &str, args: &Value, other: &str, more: &Value) -> bool {
+    tool == other && (args == more || tool == "scroll" && args["direction"] == more["direction"])
+}
+
 /// Instructions still to run after `done`, the actions already taken while the user spoke.
 /// If the live text was wrong, the whole sentence runs, or `None` when that needs the model.
 pub(crate) fn remaining_steps(sentence: &str, done: &[(&'static str, Value)], apps: Option<&AppCatalog>) -> Option<Vec<String>> {
     let steps = buadive_core::portuguese::steps(sentence);
     for steps in [&steps, &buadive_core::portuguese::direct_steps(sentence)] {
         let matches = steps.len() >= done.len() && steps.iter().zip(done).all(|(step, done)| {
-            follow_up(step, false, apps).is_some_and(|l| (l.tool, &l.args) == (done.0, &done.1))
+            follow_up(step, false, apps).is_some_and(|l| same_action(l.tool, &l.args, done.0, &done.1))
         });
         if matches {
             return Some(steps[done.len()..].to_vec());
@@ -1050,6 +1061,22 @@ pub fn playback(goal: &str, snap: &UiSnapshot) -> Option<(&'static str, Value)> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_that_changes_the_view_runs_before_the_sentence_ends_and_only_once() {
+        use buadive_core::SteerEvent;
+        for words in ["desce a página", "rola para cima", "abre uma nova aba", "aumenta o volume", "próxima música", "atualiza a página", "scroll down"] {
+            let launch = early_launch(&SteerEvent::first_step(words.to_string()), None);
+            assert!(launch.is_some_and(|l| l.has_trailing_clause), "{words}");
+        }
+        for words in ["fecha a aba", "envia a mensagem", "apaga tudo"] {
+            assert!(!buadive_core::portuguese::is_instant(words), "{words}");
+        }
+        let first = early_launch(&SteerEvent::first_step("desce a página".to_string()), None).unwrap();
+        let done = [(first.tool, first.args)];
+        assert_eq!(remaining_steps("Desce um pouco a página.", &done, None).unwrap_or_default(), Vec::<String>::new());
+        assert!(!same_action("scroll", &json!({"direction": "down"}), "scroll", &json!({"direction": "up"})));
+    }
     #[test]
     fn location_questions_highlight_one_visible_match_without_opening_it() {
         let make = |name: &str, top| serde_json::from_value::<buadive_uia::UiNode>(json!({

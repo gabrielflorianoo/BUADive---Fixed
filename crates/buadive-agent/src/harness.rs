@@ -222,6 +222,13 @@ impl AgentHarness {
         crate::local::early_launch(ev, Some(&self.executor.apps)).is_some_and(|l| crate::local::is_opening(&l))
     }
 
+    /// True when the words may run before the sentence ends: they name an installed app, a
+    /// known site or a folder, or only change what is on view.
+    pub fn runs_early(&self, ev: &SteerEvent) -> bool {
+        crate::local::early_launch(ev, Some(&self.executor.apps))
+            .is_some_and(|l| crate::local::is_opening(&l) || buadive_core::portuguese::is_instant(&ev.text))
+    }
+
     /// A later part of the sentence being spoken that can run at once.
     /// Waits until the screen shows what the last step promised and has the element the next one
     /// needs. Costs nothing when both are there already.
@@ -484,6 +491,8 @@ impl AgentHarness {
         let steer_rx = &mut ears;
         // The number of the spoken part that the model works on.
         let mut thinking: Option<usize> = None;
+        // The model is asked to get ready for words still being said, and then that it was.
+        let (mut drafting, mut draft_asked) = (false, false);
         // What the model is asked to do now, if that is only a part of the request.
         let mut next_part: Option<String> = None;
         let mut asked_for: Option<String> = None;
@@ -493,7 +502,7 @@ impl AgentHarness {
         let mut opening: Option<Opened> = None;
         let mut ahead = Ahead::default();
         let mut trail = Trail::default();
-        if input.signal == SteerSignal::Part {
+        if matches!(input.signal, SteerSignal::Part | SteerSignal::Draft) {
             live.hear(&input);
         }
         {
@@ -705,7 +714,7 @@ impl AgentHarness {
         // Guides that this conversation already has.
         let mut guided: Vec<&'static str> = Vec::new();
         // First action of a spoken sentence, then the instructions after it that need no model.
-        let mut opened_while_speaking = input.signal == SteerSignal::Part;
+        let mut opened_while_speaking = matches!(input.signal, SteerSignal::Part | SteerSignal::Draft);
         let mut spoken_actions: Vec<(&'static str, serde_json::Value)> = Vec::new();
         let mut local_steps: std::collections::VecDeque<String> = Default::default();
         // The request whose drawing is on the canvas already. It is made once.
@@ -884,13 +893,14 @@ impl AgentHarness {
                     Change::Replace(next) => {
                         log("Left for a new request, it never comes back", &input.text);
                         steer_rx.more.clear();
-                        prior_history.push(SessionTurn { goal: input.text.clone(), summary: LEFT.into() });
+                        prior_history.push(SessionTurn { goal: input.text.clone(), summary: with_done(LEFT, &recent_actions) });
                         total_history_turns += 1;
                         input = next;
                     }
                 }
                 (live, thinking, opened_while_speaking) = (Live::default(), None, false);
                 (next_part, asked_for, trail) = (None, None, Trail::default());
+                (drafting, draft_asked) = (false, false);
                 ahead.cancel();
                 pending_images.clear();
                 parse_failures = 0;
@@ -1053,6 +1063,15 @@ impl AgentHarness {
 
             self.live_status.write().step = step;
 
+            // One turn to get ready, whatever came of it. Then back to listening.
+            if draft_asked {
+                if let Some(i) = thinking.take() {
+                    live.prepared(i);
+                }
+                (drafting, draft_asked, asked_for, trail) = (false, false, None, Trail::default());
+                recovery_note.clear();
+            }
+
             // The app opened while the user was talking. Hear the rest before planning.
             while opened_while_speaking && !input.is_final && thinking.is_none() && local_steps.is_empty() {
                 if input.signal == SteerSignal::FirstStep && !first_dispatch_recorded {
@@ -1068,6 +1087,7 @@ impl AgentHarness {
                     Next::Think(i) => {
                         // Think and act on this part now. The user may still be talking.
                         thinking = Some(i);
+                        drafting = live.is_draft(i);
                         input.signal = SteerSignal::Speech;
                         input.source = SteerSource::VoicePartial;
                         input.text = live.so_far(i).replace("?, ", "? ");
@@ -1089,7 +1109,7 @@ impl AgentHarness {
                     }
                     // The next part of the same sentence.
                     Some(ev) = next_heard(steer_rx) => {
-                        if ev.signal == SteerSignal::Part {
+                        if matches!(ev.signal, SteerSignal::Part | SteerSignal::Draft) {
                             continue;
                         } else if ev.signal == SteerSignal::FirstStep {
                             // An unknown name is left for the model, once the sentence is over.
@@ -1106,8 +1126,12 @@ impl AgentHarness {
                     }
                     // Nothing understandable followed. The app the user asked for is open.
                     _ = tokio::time::sleep(Duration::from_secs(30)) => {
-                        final_success = !last_action_report.is_empty();
+                        final_success = true;
+                        already_said = true;
                         final_summary = std::mem::take(&mut last_action_report);
+                        if final_summary.is_empty() {
+                            final_summary = "Nothing else was asked.".into();
+                        }
                         break 'planning;
                     }
                 }
@@ -1118,9 +1142,15 @@ impl AgentHarness {
                 let done = std::mem::take(&mut spoken_actions);
                 let rest = live.finish(&input.text, &done, Some(&self.executor.apps));
                 let note = live.note();
+                // Only got ready so far: the finished request is worked on as a whole.
+                let untouched = done.is_empty() && !live.has_worked();
                 (live, opened_while_speaking) = (Live::default(), false);
-                told = rest.told;
-                if rest.todo.is_empty() {
+                if !untouched {
+                    told = rest.told;
+                }
+                if untouched {
+                    next_part = Some(input.text.clone());
+                } else if rest.todo.is_empty() {
                     final_success = !gave_up;
                     verification_state = VerificationState::Verified;
                     final_summary = std::mem::take(&mut last_action_report);
@@ -1133,12 +1163,14 @@ impl AgentHarness {
                         "Done", &final_summary).with_duration(started.elapsed().as_millis() as u64));
                     break;
                 }
-                next_part = Some(rest.todo.join(" "));
-                recovery_note = format!(
-                    "The user finished the sentence. {note} Still to do now, all of it: {}.",
-                    rest.todo.iter().map(|s| format!("\"{s}\"")).collect::<Vec<_>>().join("; ")
-                );
-                trail.failed();
+                if !untouched {
+                    next_part = Some(rest.todo.join(" "));
+                    recovery_note = format!(
+                        "The user finished the sentence. {note} Still to do now, all of it: {}.",
+                        rest.todo.iter().map(|s| format!("\"{s}\"")).collect::<Vec<_>>().join("; ")
+                    );
+                    trail.failed();
+                }
             }
             if input.is_final && !spoken_actions.is_empty() {
                 let done = std::mem::take(&mut spoken_actions);
@@ -1181,7 +1213,8 @@ impl AgentHarness {
                     if opened_while_speaking && self.runs_locally(&ev, &input) {
                         local_steps.push_back(ev.text);
                     }
-                } else if ev.signal != SteerSignal::SpeechPause {
+                // Words still being said are not part of the request yet. `Ears` keeps them.
+                } else if !matches!(ev.signal, SteerSignal::SpeechPause | SteerSignal::Draft) {
                     if let Some(change) = agenda::route(&input, &ev) {
                         transition = Some(change);
                         continue 'planning;
@@ -1350,7 +1383,7 @@ impl AgentHarness {
                         })
                     });
                 let standalone = is_queued
-                    || direct.as_ref().is_some_and(|d| (!has_more || crate::local::is_opening(d)) && !needs_model_check(&input, d));
+                    || direct.as_ref().is_some_and(|d| (!has_more || crate::local::is_opening(d) || speaking && buadive_core::portuguese::is_instant(&input.text)) && !needs_model_check(&input, d));
                 if standalone && !model_ready && direct.as_ref().is_some_and(|d| d.has_trailing_clause) {
                     // The model is probably next, so get its session ready meanwhile.
                     let (p, kind, model, effort) = (providers.clone(), cfg.provider.clone(), cfg.model.clone(), cfg.reasoning_effort);
@@ -1577,6 +1610,14 @@ impl AgentHarness {
                         if !rest.is_empty() {
                             next_part = Some(rest.clone());
                             ahead.start(&self.eye, &cfg, Situation { request: &input.text, doing: &format!("{tool} {args}"), next: &rest, screen: crate::ahead::screen(last_snap.as_ref()) });
+                        }
+                    }
+                    // Keys and scrolling go to the window that was just called, once it is there.
+                    if matches!(tool, "hotkey" | "scroll") || tool == "window_control" && args["action"] != "focus" {
+                        if let Some(opened) = opening.take() {
+                            if opened.wait(&self.hub).await {
+                                last_snap = None;
+                            }
                         }
                     }
                     let local_res = {
@@ -1822,7 +1863,7 @@ impl AgentHarness {
             let mut auto_shot_note = String::new();
             let mut paper = None;
             // The same request again needs no model, and the second AI may have a plan by now.
-            let part = thinking.map(|i| live.text(i).to_string()).or_else(|| next_part.take());
+            let part = thinking.filter(|_| !drafting).map(|i| live.text(i).to_string()).or_else(|| next_part.take());
             let wanted = part.or_else(|| (round == 1 && input.is_final).then(|| input.text.clone()));
             if asked_for.is_none() {
                 asked_for = wanted.clone();
@@ -1842,7 +1883,7 @@ impl AgentHarness {
                     }
                 }
                 let key = wanted.as_deref().unwrap_or(WHAT_IS_LEFT);
-                if prepared.is_none() {
+                if prepared.is_none() && !drafting {
                     match ahead.take(key).await {
                         Some((Prepared::Plan(plan), had)) => {
                             self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision,
@@ -1988,7 +2029,7 @@ impl AgentHarness {
                     turn_prompt.push_str(&mem_ctx);
                 }
             }
-            if pinned_hwnd.is_none() && (round == 1 || needs_session) {
+            if pinned_hwnd.is_none() && (round == 1 || needs_session || model_calls_count == 0) {
                 if let Some(made) = self.executor.made_note() {
                     turn_prompt.push_str(&made);
                 }
@@ -2028,7 +2069,12 @@ impl AgentHarness {
                     prev.summary
                 ));
             }
-            if let Some(i) = thinking {
+            if let Some(i) = thinking.filter(|_| drafting) {
+                turn_prompt.push_str(&format!(
+                    "[THE USER IS STILL SPEAKING AND HAS NOT FINISHED THIS REQUEST]. So far: \"{}\". {} Only get ready for it: open or bring to the front the app, window or page it will need, and nothing more. Don't click, type, search with words that may change, send, close or answer. Then call {{\"tool\":\"listen\",\"args\":{{}}}}. If nothing needs to be opened, call listen at once.\n",
+                    live.text(i), live.note(),
+                ));
+            } else if let Some(i) = thinking {
                 let sentence_over = input.is_final;
                 turn_prompt.push_str(&format!(
                     "[{}]. Do only this part now, completely: \"{}\". {} Other parts come to you by themselves: don't guess them, wait for them or mention them. If this part is a question, find the answer (use what is already open, such as a browser tab) and give it with done: it is shown while the user goes on talking. If it can't be done without words that are still missing, such as the text to write, prepare what you can and then call {{\"tool\":\"listen\",\"args\":{{}}}}. Closing, deleting, buying and sending may be held back until the sentence ends.\n",
@@ -2039,6 +2085,10 @@ impl AgentHarness {
             }
             if continuous_mode {
                 turn_prompt.push_str("[CONTINUOUS MODE — RUN FOREVER UNTIL USER SAYS STOP]: Do NOT call done! Keep the conversation/task going continuously. After sending a message or completing a turn, call wait({\"ms\":15000,\"until_change\":true}) so CV passively watches for the next reply/update (0 wasted turns, instant cancel when user says 'stop'), then respond again.\n");
+            }
+            // Memory of this request: what ran already, however it ran.
+            if !needs_session && !recent_actions.is_empty() {
+                turn_prompt.push_str(&format!("[DONE SO FAR FOR THIS REQUEST, never repeat]: {}.\n", recent_actions.join("; ")));
             }
             let task_block = task_record.to_prompt_block();
             if !task_block.is_empty() {
@@ -2244,6 +2294,7 @@ impl AgentHarness {
             let slow_turn = tokio::time::sleep(std::time::Duration::from_secs(6));
             tokio::pin!(slow_turn);
             let mut slow_shown = false;
+            draft_asked = drafting;
             let turn_res = loop {
                 if self.hub.is_cancelled() {
                     let cancel_t0 = Instant::now();
@@ -2284,6 +2335,7 @@ impl AgentHarness {
                         let label = turn_snap.as_ref().filter(|_| id.is_some()).and_then(|s| s.find_node(id.as_deref(), None)).map(|n| n.name.clone())
                             .or_else(|| s_act.step.args["name"].as_str().filter(|_| id.is_none()).map(str::to_owned));
                         if stream_waits || owed.is_some() || s_act.is_consequential || copied_picture.is_some()
+                            || drafting && !crate::pace::may_prepare(&s_act.step.tool, &s_act.step.args)
                             || !going && (!whole_request || interrupted_by_steer.is_some() || !crate::pace::may_start(&s_act.step, label.as_deref()))
                         {
                             stream_waits = true;
@@ -2398,6 +2450,9 @@ impl AgentHarness {
                                 trail.add(&s_act.step.tool, &s_act.step.args, name.as_deref(), last_snap.as_ref().map_or("", |s| &s.window.process_name));
                                 streamed_batch_reports.push(format!("- {}: {}", exec.tool, exec.output));
                                 task_record.record_effect(step, &exec.tool, &exec.summary, VerificationState::Executed);
+                                recent_actions.push(format!("{}: {}", exec.summary, exec.output.chars().take(120).collect::<String>()));
+                                total_actions_count += 1;
+                                if recent_actions.len() > 10 { recent_actions.remove(0); }
                                 if let Some(s) = exec.new_snapshot {
                                     self.record_snapshot_visit(&s);
                                     exec_gate.note_dom_refreshed();
@@ -2434,6 +2489,22 @@ impl AgentHarness {
                             break None;
                         }
                         if let Ok(ev) = ev_res {
+                            if drafting && (ev.is_user_intent() || ev.signal == SteerSignal::Part) {
+                                // What the model was asked is out of date. Start again with all of it.
+                                (drafting, draft_asked, thinking, asked_for) = (false, false, None, None);
+                                if ev.is_user_intent() {
+                                    if let Some(change) = agenda::route(&input, &ev) {
+                                        transition = Some(change);
+                                    } else {
+                                        self.apply_steer_event(&run_id, step, &ev, &mut input, &mut committed_prefix, &mut steer_notes);
+                                        task_record.ingest_utterance(&input);
+                                    }
+                                }
+                                let _ = tokio::time::timeout(std::time::Duration::from_millis(800),
+                                    providers.cancel_inflight(&cfg.provider)).await;
+                                restarted_for_steer = true;
+                                break None;
+                            }
                             if ev.is_user_intent() {
                                 let correction = is_explicit_correction(&ev.text);
                                 let same_session = ev.session.is_some() && ev.session == input.session;
@@ -2526,6 +2597,12 @@ impl AgentHarness {
                         st.network_prompt = None;
                     }
                     r
+                }
+                // Getting ready is optional. The finished sentence tries again and reports problems.
+                Some(Err(e)) if drafting => {
+                    self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::StatusUpdate, "Could not get ready early", format!("{e:#}")));
+                    needs_session = true;
+                    continue;
                 }
                 Some(Err(e)) => {
                     let error = format!("{e:#}");
@@ -2628,6 +2705,10 @@ impl AgentHarness {
                         final_summary = msg;
                         break;
                     }
+                    // A reply about words still being said is not worth a second try.
+                    if drafting {
+                        continue;
+                    }
                     parse_failures += 1;
                     trouble = true;
                     if parse_failures >= 2 {
@@ -2708,6 +2789,10 @@ impl AgentHarness {
                             ),
                         );
                         recovery_note = "[GAME NOT OVER]: The Chess game is STILL ACTIVE (no Rematch / Checkmate / Game Over popup in DOM yet)! Do NOT claim checkmate early — inspect the live board image & move list and play your next move IMMEDIATELY!".into();
+                        continue;
+                    }
+                    // Nothing is said about getting ready.
+                    if drafting {
                         continue;
                     }
                     let mut summary = summary;
@@ -3093,6 +3178,9 @@ impl AgentHarness {
                             if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await {
                                 last_snap = Some(fresh);
                             }
+                            break;
+                        }
+                        if drafting && !crate::pace::may_prepare(&planned.tool, &planned.args) {
                             break;
                         }
                         if planned.tool == "listen" {
@@ -3753,7 +3841,7 @@ impl AgentHarness {
                             "Done", &final_summary).with_duration(started.elapsed().as_millis() as u64));
                         break;
                     }
-                    if let Some(i) = thinking {
+                    if let Some(i) = thinking.filter(|_| !drafting) {
                         steer_rx.tell(&mut live, input.utterance);
                         if part_held {
                             live.hold(i);
@@ -3895,7 +3983,7 @@ impl AgentHarness {
             history.push(SessionTurn {
                 goal: input.text.clone(),
                 // Otherwise the next answer may take it up again.
-                summary: if self.hub.is_cancelled() { STOPPED.into() } else { final_summary.clone() },
+                summary: if self.hub.is_cancelled() { with_done(STOPPED, &recent_actions) } else { final_summary.clone() },
             });
             total_history_turns += 1;
             if history.len() > 14 {
@@ -4055,6 +4143,11 @@ fn with_earlier(history: &[SessionTurn], text: &str) -> Option<(String, String)>
 const LEFT: &str = "Not finished. The user moved on to something else, so never take it up again unless asked.";
 const STOPPED: &str = "Stopped by the user. Never take it up again unless asked.";
 
+/// What was done before a request was left or stopped, so that "o que você já fez?" has an answer.
+fn with_done(note: &str, done: &[String]) -> String {
+    if done.is_empty() { note.into() } else { format!("{note} Done before that: {}.", done.join("; ")) }
+}
+
 /// What came of waiting for something on the screen.
 enum Watched {
     /// With the newer screen, if one was needed to find it.
@@ -4146,7 +4239,7 @@ impl Opened {
 async fn next_heard(rx: &mut Ears<'_>) -> Option<SteerEvent> {
     loop {
         match rx.recv().await {
-            Ok(ev) if ev.is_user_intent() || matches!(ev.signal, SteerSignal::FirstStep | SteerSignal::Part) => return Some(ev),
+            Ok(ev) if ev.is_user_intent() || matches!(ev.signal, SteerSignal::FirstStep | SteerSignal::Part | SteerSignal::Draft) => return Some(ev),
             Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
             _ => {}
         }
@@ -4205,7 +4298,8 @@ fn needs_model_check(input: &SteerEvent, launch: &crate::local::LocalLaunch) -> 
     // show a result while the user is still talking. A typed one can wait for the check.
     let spoken_opening = matches!(input.source, SteerSource::VoicePartial | SteerSource::VoiceFinal)
         && crate::local::is_opening(launch);
-    crate::bot::requested(&input.text) || !spoken_opening && (!input.is_final || launch.has_trailing_clause)
+    let instant = input.signal == SteerSignal::FirstStep && buadive_core::portuguese::is_instant(&input.text);
+    crate::bot::requested(&input.text) || !spoken_opening && !instant && (!input.is_final || launch.has_trailing_clause)
 }
 
 #[test]

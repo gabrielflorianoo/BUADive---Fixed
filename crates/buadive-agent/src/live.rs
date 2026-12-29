@@ -1,6 +1,6 @@
 //! A sentence that is still being spoken, part by part. Each part is done as soon as the user
 //! moves on to the next one, and the end of the sentence only adds what is missing.
-use crate::local::{follow_up, LocalLaunch};
+use crate::local::{follow_up, same_action, LocalLaunch};
 use buadive_core::{portuguese, speech, SteerEvent, SteerSignal};
 use buadive_cursor::AppCatalog;
 use serde_json::Value;
@@ -14,6 +14,8 @@ enum State {
     Done(String),
     /// Must wait for the end of the sentence: it destroys something, or words are missing.
     Held,
+    /// The model got ready for it while it was still being said.
+    Prepared,
 }
 
 #[derive(Debug, Clone)]
@@ -21,6 +23,8 @@ struct Part {
     text: String,
     so_far: String,
     asks: bool,
+    /// Still being said.
+    draft: bool,
     state: State,
 }
 
@@ -53,12 +57,15 @@ impl Live {
         let index = ev.revision as usize;
         // Parts from before the agent listened ask for nothing it could still do.
         while self.parts.len() < index {
-            self.parts.push(Part { text: String::new(), so_far: String::new(), asks: false, state: State::New });
+            self.parts.push(Part { text: String::new(), so_far: String::new(), asks: false, draft: false, state: State::New });
         }
         let asks = speech::parts(&ev.text).iter().any(|p| p.asks);
-        let part = Part { text: ev.text.clone(), so_far: ev.stable_prefix.clone(), asks, state: State::New };
+        let draft = ev.signal == SteerSignal::Draft;
+        let part = Part { text: ev.text.clone(), so_far: ev.stable_prefix.clone(), asks, draft, state: State::New };
         match self.parts.get_mut(index) {
-            Some(old) if old.state == State::New => *old = part,
+            // A draft never takes the place of the finished part.
+            Some(old) if draft && !old.draft && !old.text.is_empty() => {}
+            Some(old) if old.state == State::New || old.state == State::Prepared && !draft => *old = part,
             Some(_) => {}
             None => self.parts.push(part),
         }
@@ -78,8 +85,12 @@ impl Live {
             if self.parts[i].state != State::New || !self.parts[i].asks {
                 continue;
             }
+            if self.parts[i].draft {
+                self.thought = true;
+                return Next::Think(i);
+            }
             match self.local(i, apps) {
-                Some((_, l)) if ran.iter().any(|(tool, args)| *tool == l.tool && *args == l.args) => {
+                Some((_, l)) if ran.iter().any(|(tool, args)| same_action(tool, args, l.tool, &l.args)) => {
                     self.parts[i].state = State::Done("done".into());
                 }
                 Some((step, l)) => {
@@ -97,11 +108,11 @@ impl Live {
 
     /// Whether another part waits after this one, for the second AI to prepare.
     pub(crate) fn after(&self, i: usize, apps: Option<&AppCatalog>) -> Option<usize> {
-        (i + 1..self.parts.len()).find(|&n| self.parts[n].asks && self.parts[n].state == State::New && self.local(n, apps).is_none())
+        (i + 1..self.parts.len()).find(|&n| self.parts[n].asks && !self.parts[n].draft && self.parts[n].state == State::New && self.local(n, apps).is_none())
     }
 
     pub(crate) fn waiting(&self) -> bool {
-        self.parts.iter().any(|p| p.asks && p.state == State::New)
+        self.parts.iter().any(|p| p.asks && !p.draft && p.state == State::New)
     }
 
     /// The local action for a part. "Pesquisa gatos" means the site that was opened before it.
@@ -109,6 +120,22 @@ impl Live {
         let part = &self.parts[i];
         let in_context = portuguese::steps(&part.so_far).pop();
         in_context.into_iter().chain([part.text.clone()]).find_map(|step| follow_up(&step, true, apps).map(|l| (step, l)))
+    }
+
+    /// True once a part was done or is being held. Getting ready for one is not doing it.
+    pub(crate) fn has_worked(&self) -> bool {
+        self.parts.iter().any(|p| matches!(p.state, State::Done(_) | State::Held))
+    }
+
+    pub(crate) fn is_draft(&self, i: usize) -> bool {
+        self.parts.get(i).is_some_and(|p| p.draft)
+    }
+
+    /// The model got ready for a part that is still being said. It is done later, in full.
+    pub(crate) fn prepared(&mut self, i: usize) {
+        if let Some(part) = self.parts.get_mut(i).filter(|p| p.draft) {
+            part.state = State::Prepared;
+        }
     }
 
     pub(crate) fn done(&mut self, i: usize, result: &str) {
@@ -139,7 +166,7 @@ impl Live {
                 continue;
             }
             let step = portuguese::steps(&so_far).pop().unwrap_or_default();
-            if [step.as_str(), &part.text].iter().any(|s| follow_up(s, true, apps).is_some_and(|l| ran.iter().any(|(t, a)| *t == l.tool && *a == l.args))) {
+            if [step.as_str(), &part.text].iter().any(|s| follow_up(s, true, apps).is_some_and(|l| ran.iter().any(|(t, a)| same_action(t, a, l.tool, &l.args)))) {
                 continue;
             }
             if part.asks {
@@ -186,7 +213,7 @@ impl<'a> Ears<'a> {
     }
 
     fn keep(&mut self, mut ev: SteerEvent) -> SteerEvent {
-        if ev.signal == SteerSignal::Part {
+        if matches!(ev.signal, SteerSignal::Part | SteerSignal::Draft) {
             self.parts.push(ev.clone());
         } else if ev.is_user_intent() && ev.is_final && ev.utterance.is_some() && ev.utterance != self.utterance && speech::is_story(&ev.text) {
             self.told.push(ev.text.clone());
@@ -256,6 +283,22 @@ mod tests {
         assert_eq!(rest.todo, ["pinte ela de rosa."]);
         assert!(live.note().contains("Flor desenhada"));
         assert!(live.finish("Abra o Paint e desenhe uma flor.", &ran, None).todo.is_empty());
+    }
+
+    #[test]
+    fn a_draft_is_prepared_and_still_done_in_full() {
+        let mut live = Live::default();
+        live.hear(&SteerEvent::draft("escreve um e-mail para o", "escreve um e-mail para o", 0));
+        assert_eq!(live.next(&[], None), Next::Think(0));
+        assert!(live.is_draft(0));
+        live.prepared(0);
+        assert_eq!(live.next(&[], None), Next::Nothing);
+        assert!(live.thought && !live.has_worked(), "getting ready is not doing");
+        assert_eq!(live.finish("Escreve um e-mail para o João.", &[], None).todo.len(), 1);
+        // The complete part takes its place and is worked on.
+        live.hear(&SteerEvent::part("escreve um e-mail para o João", "escreve um e-mail para o João", 0));
+        assert!(!live.is_draft(0));
+        assert_eq!(live.next(&[], None), Next::Think(0));
     }
 
     #[test]

@@ -436,9 +436,27 @@ pub fn paused_steps(text: &str, started: bool) -> Vec<String> {
     runnable(text, split(text), started)
 }
 
+/// Orders that only change what is on view or how loud it is. Nothing is written, sent or
+/// lost, so they run while the sentence goes on, without the model.
+pub fn is_instant(text: &str) -> bool {
+    canonical(text).is_some_and(|c| {
+        c.starts_with("scroll ") || c.starts_with("go to tab ") || matches!(c.as_str(),
+            "go back" | "go forward" | "refresh page" | "new tab" | "next tab" | "previous tab" | "reopen tab" | "zoom in" | "zoom out"
+                | "raise the volume" | "lower the volume" | "next song" | "previous song" | "minimize window" | "maximize window" | "show desktop")
+    })
+}
+
+/// Like [`is_instant`], for the words being said right now. "Desce" may become "desce o
+/// volume", and "volta a página" or "minimiza a janela" may go on to name another one.
+pub fn is_instant_now(text: &str) -> bool {
+    Words::new(text).trimmed().plain.len() >= 2 && is_instant(text) && canonical(text).is_some_and(|c| {
+        !matches!(c.as_str(), "go back" | "reopen tab" | "minimize window" | "maximize window" | "show desktop")
+    })
+}
+
 fn runnable(partial: &str, mut steps: Vec<String>, started: bool) -> Vec<String> {
-    // Keep only what may run mid-sentence: opening something and searching a site.
-    let local = steps.iter().take_while(|s| canonical(s).is_some_and(|c| c.starts_with("open ") || c.starts_with("search "))).count();
+    // Keep only what may run mid-sentence: opening, searching a site and changing the view.
+    let local = steps.iter().take_while(|s| is_instant(s) || canonical(s).is_some_and(|c| c.starts_with("open ") || c.starts_with("search "))).count();
     steps.truncate(local);
     // Google and YouTube home pages are useless when a search comes next.
     if !started && steps.first().is_some_and(|s| matches!(opened_site(s), Some("google" | "youtube"))) {
@@ -488,7 +506,7 @@ pub fn ready_steps(partial: &str, started: bool) -> Vec<String> {
 pub fn may_act_early(partial: &str) -> bool {
     split(partial).iter().any(|step| {
         let words = Words::new(step).trimmed();
-        words.after(OPEN).is_some() || words.after(SEARCH).is_some() || words.after(SELECT).is_some()
+        words.after(OPEN).is_some() || words.after(SEARCH).is_some() || words.after(SELECT).is_some() || is_instant(step)
     })
 }
 

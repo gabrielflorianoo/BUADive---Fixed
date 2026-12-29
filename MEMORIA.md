@@ -67,11 +67,20 @@ A integração nativa carrega `libvosk.dll` diretamente pelo nome da DLL e receb
 - `crates/buadive-cursor/src/reply.rs`: balão com a resposta escrita, fora das capturas, desligável em Settings > Controls.
 - Testado no Wine com Bloco de Notas, WordPad e uma janela que imita o Paint clássico. Não testado no Paint, Discord e Brave reais. Rodar `dive2_loopback` com `--test-threads=1` quando houver tela, pois os testes disputam a mesma janela.
 
+## Fazer mais durante a fala e lembrar o que fez (29/12/2026)
+
+- Pedido do usuário: só abrir um app acontecia na hora; o resto esperava a frase acabar. Ele também quer que o agente lembre o que está fazendo e o que já fez.
+- Comandos que só mudam a vista rodam assim que ditos, sem IA e sem esperar o modelo preciso (`portuguese::is_instant`, `Opening::next_instant`): rolar, ir para a aba N, nova aba, aba seguinte ou anterior, avançar, atualizar, zoom, volume e música. O último comando da frase espera 0,32 s sem as palavras mudarem. Voltar, reabrir aba, minimizar, maximizar e mostrar a área de trabalho só rodam com outra instrução depois ou no fim. Uma palavra sozinha ("desce") nunca roda cedo. Nada que escreve, fecha, envia ou apaga entrou nessa lista.
+- Pedido longo que só a IA faz (4 palavras ou mais, depois de 2 s de fala): `SteerSignal::Draft`. A IA ganha um turno para se preparar, só com o que abre ou traz para a frente (`pace::may_prepare`), e a frase pronta é feita inteira depois. Custa uma chamada a mais nesses pedidos; `"early_thinking": false` no `config.json` desliga. Se chegar mais da frase durante esse turno, ele é cancelado e recomeça com o texto completo. Falha nesse turno não é falada.
+- Memória: todo turno leva `[DONE SO FAR FOR THIS REQUEST]`, inclusive as ações feitas durante o streaming. Rolagens e atalhos entram no registro de `made.rs`. Pedido deixado ou parado guarda no histórico o que já tinha sido feito. O registro continua só na memória do programa: fechar o BUA Dive apaga.
+- Testado fora do Windows: `buadive-core` e `buadive-voice` em Linux, e `live`, `local`, `pace`, `made`, `guard` e `agenda` em um projeto temporário com substitutos para as partes do Windows. O projeto inteiro só passou na checagem de compilação para Windows. **Não** testado no PC, com microfone nem com a IA de verdade.
+- `guard::tests::a_yes_after_the_question_is_enough` falha às vezes quando os testes rodam em paralelo, porque divide a variável `ASKED` com outros.
+
 ## Agir durante a fala (28/12/2026)
 
 - Pedido do usuário: em "abrir este navegador Brave que já está aberto e entrar no site da Wikipédia", o Brave vem para a frente ao ouvir "Brave" e o site abre ao ouvir "Wikipédia".
 - O Vosk não conhece esses nomes ("grave", "da web", "petiscos"). Por isso o modelo preciso relê a frase durante a fala (`Opening::should_check` em `capture.rs`): primeira leitura com 0,9 s de áudio, depois a cada 0,3 s de áudio novo, descansando metade do tempo que a última levou. Para após 3 leituras se a frase não pede nada, e no máximo 16 por frase.
-- `portuguese.rs`: `named_thing` reduz "este navegador Brave que já está aberto" a "brave"; `ready_steps` diz o que já pode rodar; `growing_name` segura nomes que podem crescer (YouTube Music) por mais uma leitura. Só abrir e pesquisar rodam no meio da frase.
+- `portuguese.rs`: `named_thing` reduz "este navegador Brave que já está aberto" a "brave"; `ready_steps` diz o que já pode rodar; `growing_name` segura nomes que podem crescer (YouTube Music) por mais uma leitura. No meio da frase rodam abrir, pesquisar e comandos que só mudam a vista (seção de 29/12/2026).
 - "Você poderia abrir" era cortado em duas instruções e impedia qualquer ação antecipada. Corrigido com `is_filler`.
 - `open_url` abre no navegador citado ou já aberto (`open_in_user_browser`), que vem para a frente antes. Procurar a aba acontece uma vez só e desiste de cada janela após 1,2 s.
 - Medido com 10 áudios sintéticos (3 vozes): a primeira parte saiu durante a fala em todos e a Wikipédia nos 8 que a pediam, 0,1 a 0,25 s depois da palavra neste ambiente. Teste `browser_and_site_open_during_the_sentence` com um programa que imita o Brave. Falta medir no PC e no notebook do usuário, com a voz dele e o Brave real.

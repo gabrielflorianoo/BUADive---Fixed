@@ -34,6 +34,9 @@ pub enum SteerSignal {
     /// A part of a sentence that is still being spoken, complete because the next one began.
     /// `revision` counts the parts and `stable_prefix` holds the sentence up to its end.
     Part,
+    /// The request the user is still saying. It only lets the agent get ready, such as by
+    /// opening the app it is about. A `Part` or the final sentence takes its place.
+    Draft,
     DirectLocal,
     AppendDependency,
     ParallelPrep,
@@ -201,6 +204,10 @@ impl SteerEvent {
         Self { signal: SteerSignal::Part, stable_prefix: so_far.into(), revision: index as u64, ..Self::voice_partial(text.clone(), text, words) }
     }
 
+    pub fn draft(text: impl Into<String>, so_far: impl Into<String>, index: usize) -> Self {
+        Self { signal: SteerSignal::Draft, ..Self::part(text, so_far, index) }
+    }
+
     pub fn speech_pause(heard: impl Into<String>) -> Self {
         Self { signal: SteerSignal::SpeechPause, ..Self::prepare_session(heard) }
     }
@@ -318,7 +325,7 @@ impl SteerEvent {
     }
 
     pub fn is_user_intent(&self) -> bool {
-        !matches!(self.signal, SteerSignal::FirstStep | SteerSignal::Part) && matches!(
+        !matches!(self.signal, SteerSignal::FirstStep | SteerSignal::Part | SteerSignal::Draft) && matches!(
             self.source,
             SteerSource::VoicePartial
                 | SteerSource::VoiceFinal

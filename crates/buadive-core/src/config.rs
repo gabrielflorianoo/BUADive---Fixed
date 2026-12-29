@@ -526,6 +526,10 @@ pub struct AppConfig {
     /// A second, cheap model describes the screen after each change.
     #[serde(default = "default_true")]
     pub screen_watcher: bool,
+    /// Call the model while a long request is still being spoken, so that it opens what is
+    /// needed ahead. It costs one more model call for such requests.
+    #[serde(default = "default_true")]
+    pub early_thinking: bool,
     /// Dynamic Notch presentation style (`compact` animated pill or `detailed` 4-row HUD)
     #[serde(default)]
     pub notch_mode: NotchMode,
@@ -554,6 +558,7 @@ impl Default for AppConfig {
             readiness_ttl_secs: default_readiness_ttl_secs(),
             network_health_monitoring: true,
             screen_watcher: true,
+            early_thinking: true,
             reply_bubble: true,
             reply_thoughts: true,
             think_ahead: true,

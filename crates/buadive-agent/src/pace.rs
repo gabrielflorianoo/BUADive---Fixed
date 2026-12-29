@@ -159,6 +159,18 @@ pub(crate) fn is_tab_key(keys: &str) -> bool {
     keys == "ctrl+shift+t" || keys.strip_prefix("ctrl+").is_some_and(|k| matches!(k.as_bytes(), [b'1'..=b'9']))
 }
 
+/// Only brings up what a request will need. Allowed while the request is still being said.
+pub(crate) fn may_prepare(tool: &str, args: &Value) -> bool {
+    // A search or a filled address would use words that may still change.
+    let plain = |key: &str| args[key].as_str().is_none_or(|a| !a.contains('?') && !a.to_ascii_lowercase().contains("/search"));
+    match tool {
+        "open_app" | "switch_tab" | "list_apps" | "list_windows" | "focus_window" | "inspect" | "screenshot" => true,
+        "open_url" | "open_path" => plain("url") && plain("path"),
+        "window_control" => args["action"] == "focus",
+        _ => false,
+    }
+}
+
 /// Harmless enough to run before the rest of the reply is known. `label`: the name of its element.
 pub(crate) fn may_start(step: &PlannedStep, label: Option<&str>) -> bool {
     let args = &step.args;
@@ -184,6 +196,16 @@ mod tests {
 
     fn step(tool: &str, args: Value) -> PlannedStep {
         PlannedStep { tool: tool.into(), args }
+    }
+
+    #[test]
+    fn a_draft_only_brings_things_up() {
+        assert!(may_prepare("open_app", &json!({"app": "outlook"})) && may_prepare("open_url", &json!({"url": "https://mail.google.com/"})));
+        assert!(may_prepare("window_control", &json!({"action": "focus", "title": "Outlook"})));
+        for (tool, args) in [("type_text", json!({"text": "oi"})), ("click", json!({"name": "Novo"})), ("hotkey", json!({"keys": "ctrl+n"})),
+            ("open_url", json!({"url": "https://www.google.com/search?q=tenis"})), ("window_control", json!({"action": "close"})), ("done", json!({}))] {
+            assert!(!may_prepare(tool, &args), "{tool}");
+        }
     }
 
     #[test]
