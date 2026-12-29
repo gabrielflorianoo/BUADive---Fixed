@@ -228,6 +228,20 @@ async fn repeating_a_shortcut_at_once_loses_nothing() {
     assert_eq!(desk.calls.load(Ordering::SeqCst), 0, "no model is needed");
 }
 
+/// From a real session: the model clicked "Close", which was the X of the whole browser.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens a stand-in browser"]
+async fn the_x_of_the_browser_closes_one_tab_only() {
+    let desk = desk("x", "{\"steps\":[{\"tool\":\"click\",\"args\":{\"name\":\"Close\"}},{\"tool\":\"done\",\"args\":{\"summary\":\"Fechei.\"}}]}", Duration::from_millis(600)).await;
+    desk.say(&[(0, "Pode fechar de novo, e você já tinha aberto duas.")]).await;
+    let left = desk.tabs();
+    assert!(left == TABS[..5] || left == TABS[..4], "{left:?}");
+    // "Feche o navegador" means all of it.
+    let whole = self::desk("whole", "{\"steps\":[{\"tool\":\"click\",\"args\":{\"name\":\"Close\"}},{\"tool\":\"done\",\"args\":{\"summary\":\"Fechei.\"}}]}", Duration::from_millis(600)).await;
+    whole.say(&[(0, "Feche o navegador inteiro, pode ser?")]).await;
+    assert_eq!(whole.tabs(), ["WINDOW CLOSED"]);
+}
+
 /// Took three questions and eight seconds in that session.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "Opens a stand-in browser"]

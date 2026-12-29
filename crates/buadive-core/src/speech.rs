@@ -168,6 +168,23 @@ fn paint_heard(words: &[&str], i: usize) -> bool {
     i >= 2 && HEARD.contains(&word(i).as_str()) && word(i - 1) == "o" && VERBS.contains(&word(i - 2).as_str())
 }
 
+/// "Qual é melhor para três de?": 3D, as the recognizers write it. "De" at the end of a sentence
+/// looks like one that is not finished, and the program then waited for the rest. "As três de" is.
+fn dimensions(words: &[&str], i: usize) -> Option<&'static str> {
+    let word = |i: usize| fold(&words[i].to_lowercase()).trim_matches(|c: char| !c.is_alphanumeric()).to_owned();
+    let next = words.get(i + 1)?;
+    let ends = i + 2 == words.len() || next.ends_with(['.', '?', '!', ',']);
+    let counted = i > 0 && matches!(word(i - 1).as_str(), "as" | "os" | "essas" | "esses" | "estas" | "estes" | "das" | "dos" | "nas" | "nos" | "outras" | "outros" | "ultimas" | "ultimos" | "umas" | "uns");
+    if !ends || counted || !matches!(word(i + 1).as_str(), "de" | "d") || words[i].ends_with(['.', '?', '!', ',']) {
+        return None;
+    }
+    match word(i).as_str() {
+        "tres" | "3" => Some("3D"),
+        "dois" | "2" => Some("2D"),
+        _ => None,
+    }
+}
+
 /// Writes BUA Dive's names the way they are spelled: "Harness, feche o Boa Dor ve".
 pub fn fix_names(text: &str) -> String {
     let words: Vec<&str> = text.split_whitespace().collect();
@@ -193,6 +210,11 @@ pub fn fix_names(text: &str) -> String {
                 let tail: String = words[i].chars().skip_while(|c| c.is_alphanumeric()).collect();
                 out.push(format!("Paint{tail}"));
                 i += 1;
+            }
+            None if dimensions(&words, i).is_some() => {
+                let tail: String = words[i + 1].chars().skip_while(|c| c.is_alphanumeric()).collect();
+                out.push(format!("{}{tail}", dimensions(&words, i).unwrap_or_default()));
+                i += 2;
             }
             None => {
                 out.push(words[i].to_string());
@@ -329,6 +351,44 @@ fn denies_first(part: &str) -> bool {
     words.plain.first().is_some_and(|w| w == "continua") && words.plain.get(1).is_some_and(|w| !w.ends_with("ndo") && !matches!(w.as_str(), "o" | "a" | "com" | "de"))
 }
 
+/// "Tá bom?", "Taí a resposta.", "Gente pagar.": a few words that ask for nothing. In a real
+/// session such a scrap of talk made the agent drop what it was doing. English orders are not
+/// recognized by [`parts`], so they are listed here.
+pub fn is_remark(text: &str) -> bool {
+    const ENGLISH: &[&str] = &[
+        "open", "close", "draw", "paint", "make", "play", "pause", "search", "find", "go", "click", "type", "write", "launch", "show", "start", "run", "send",
+        "delete", "remove", "create", "add", "look", "read", "tell", "what", "where", "when", "who", "how", "why", "which", "can", "could", "is", "are", "do", "does",
+        "move", "copy", "paste", "save", "undo", "redo", "scroll", "minimize", "maximize", "switch", "use", "change", "turn", "set", "give", "check", "stop", "cancel",
+    ];
+    const NODS: &[&str] = &[
+        "ta bom", "ta", "ta certo", "certo", "correto", "beleza", "blz", "valeu", "obrigado", "obrigada", "legal", "show", "perfeito", "entendi", "ok", "okay", "uhum", "aham",
+        "isso ai", "isso mesmo", "e isso", "ta ai", "tai", "que bom", "muito bom", "otimo", "boa",
+    ];
+    let words = Words::new(text).trimmed();
+    let plain = words.plain();
+    if NODS.contains(&plain.as_str()) {
+        return true;
+    }
+    let first = words.plain.first().map(String::as_str).unwrap_or_default();
+    // A correction: "não era esse", "tá errado".
+    if words.plain.iter().any(|w| matches!(w.as_str(), "nao" | "errado" | "errada" | "no" | "not" | "wrong")) {
+        return false;
+    }
+    // One word may be the name of what is wanted: "Spotify".
+    (2..=4).contains(&words.plain.len()) && !ENGLISH.contains(&first) && !text.trim_end().ends_with('?')
+        && parts(text).iter().all(|p| !p.asks) && !crate::portuguese::is_unfinished(text)
+        && !is_stop_all(text) && !denies(text) && !asks_for(text, Risk::Close) && !words.plain.iter().any(|w| crate::portuguese::is_known(w) || ORDERS.contains(&w.as_str()) || NEXT_STEP.contains(&w.as_str()))
+}
+
+/// "Feche o navegador", "feche o Brave", "feche tudo": the whole browser and not only a page of it.
+pub fn names_browser(text: &str, process: &str) -> bool {
+    let words = Words::new(text);
+    let process = process.to_lowercase();
+    let process = process.trim_end_matches(".exe");
+    let has = |list: &[&str]| words.plain.iter().any(|w| list.contains(&w.as_str()));
+    !has(PAGE) && (has(&["navegador", "browser", "janela", "window", "tudo", "everything"]) || !process.is_empty() && has(&[process]) || process == "msedge" && has(&["edge"]))
+}
+
 /// How much a request asks to close.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Closing {
@@ -355,7 +415,7 @@ const PAGE: &[&str] = &["aba", "guia", "site", "pagina", "tab", "page"];
 fn closed_things(part: &Words) -> Vec<&str> {
     const POINTING: &[&str] = &[
         "o", "a", "um", "uma", "esse", "essa", "este", "esta", "isso", "isto", "outro", "outra", "mais", "tambem", "atual", "aberto", "aberta", "so",
-        "agora", "aqui", "ai", "pode", "pra", "para", "mim", "por", "favor", "do", "no", "navegador", "ja", "the", "this", "that", "it", "current", "please", "too",
+        "agora", "aqui", "ai", "de", "novo", "novamente", "again", "apenas", "somente", "only", "just", "pode", "pra", "para", "mim", "por", "favor", "do", "no", "navegador", "ja", "the", "this", "that", "it", "current", "please", "too",
     ];
     // "Feche mais, aí pode deixar esse aberto": what stays open is not closed.
     part.plain.iter().skip(1).map(String::as_str).take_while(|w| !w.starts_with("deix")).filter(|w| !POINTING.contains(w)).collect()
@@ -506,6 +566,33 @@ mod tests {
 
     fn texts(text: &str) -> Vec<String> {
         parts(text).into_iter().map(|p| p.text).collect()
+    }
+
+    #[test]
+    fn three_dimensions_are_not_an_unfinished_sentence() {
+        use crate::portuguese::is_unfinished;
+        // From a real session: each of these waited three seconds for the rest.
+        for (said, meant) in [("Qual que é melhor para três de?", "Qual que é melhor para 3D?"), ("Não, somente para três de.", "Não, somente para 3D."),
+            ("Três de objetos três de.", "Três de objetos 3D."), ("abra o jogo em dois de", "abra o jogo em 2D")] {
+            assert_eq!(fix_names(said), meant);
+            assert!(!is_unfinished(meant), "{meant}");
+        }
+        for same in ["Feche as três de", "Quero três de cada", "abra a pasta de"] {
+            assert_eq!(fix_names(same), same);
+        }
+    }
+
+    #[test]
+    fn a_scrap_of_talk_is_a_remark_and_an_order_is_not() {
+        for said in ["Gente pagar.", "Taí a resposta.", "Tá bom?", "Beleza.", "Correto?"] {
+            assert!(is_remark(said), "{said}");
+        }
+        for said in ["Feche a aba.", "Abra o Discord", "Spotify", "open my file", "Quarenta e seis correto?", "Não era esse", "Qual o melhor?", "Pare", "Desenha uma flor",
+            "Agora o Discord", "Coloca no Notepad", "Pode fechar"] {
+            assert!(!is_remark(said), "{said}");
+        }
+        assert!(names_browser("Feche o Brave", "brave.exe") && names_browser("Feche o navegador", "brave.exe"));
+        assert!(!names_browser("Feche a aba do navegador", "brave.exe") && !names_browser("Pode fechar de novo, e você já tinha aberto duas.", "brave.exe"));
     }
 
     #[test]

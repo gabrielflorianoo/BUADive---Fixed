@@ -30,7 +30,7 @@ open_app {app,args?,new?} brings the open window forward; new:true only for anot
 list_windows {} | window_control {action:"focus|minimize|maximize|restore|close",title}
 click {id|name|at|x,y,double?,right?} | type_text {text,id?|name?,clear?,press_enter?} | toggle {id|name} | select {id|name} | expand {id|name,expand}
 hotkey {keys:"ctrl+l",x?,y?} | scroll {direction,amount?:6,id?}
-wait {ms, wait_for?|wait_gone?|watch_id?|watch_name?+current_value?|watch_text?|until_change?|wait_for_button?:"A|B"} wakes the moment the text appears, disappears or changes, or a new chat reply comes after watch_text. Never while the user is speaking.
+wait {ms, wait_for?|wait_gone?|watch_id?|watch_name?+current_value?|watch_text?|until_change?|wait_for_button?:"A|B"} wakes the moment the text appears, disappears or changes, or a new chat reply comes after watch_text. Never while the user is speaking. Not after a click just to let the screen settle: the next look waits for that by itself.
 clipboard_read {} | clipboard_write {text,paste?,x?,y?} paste:true for long text
 clipboard_copy_files {paths,paste?,as_image?} | drag_drop {from_id|from_name,to_window?,to_id?,to_x?,to_y?}
 snippet {window?,crop?:"photo|canvas|content",name?,id?,x?,y?,width?,height?,max_width?,attach?,copy_to_clipboard?,save_path?} cuts out a picture and copies it

@@ -285,6 +285,7 @@ impl ToolExecutor {
         let mut need_dom_refresh = false;
         let mut settle_ms: u64 = 24;
         let mut refresh_budget = 0;
+        let mut watch_may_give_up = false;
         let mut wait_until_change = false;
         let mut dom_watch_spec: Option<DomWatchSpec> = None;
         let mut aborted_by_user = false;
@@ -1622,10 +1623,21 @@ impl ToolExecutor {
                     format!("Copied {} chars", text.chars().count())
                 };
                 clipboard_write_text(text)?;
+                // Another program may take the clipboard at the same moment. Pasting then gives the
+                // picture that was on it before, or nothing.
+                for _ in 0..3 {
+                    if buadive_cursor::clipboard_holds_text(text) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                    clipboard_write_text(text)?;
+                }
+                let mut typed_instead = false;
                 if paste {
                     if window != 0 {
                         let _ = focus_window_by_hwnd(window);
                     }
+                    let field_before = self.uia.focused_text().await;
                     if let Some((hx, hy)) = hover_xy {
                         let _scope = BatchCursorScope::enter();
                         let _ = hover_point(window, hx, hy);
@@ -1634,9 +1646,30 @@ impl ToolExecutor {
                     } else {
                         send_hotkey("ctrl+v")?;
                     }
+                    // A field that shows its text also shows whether the paste arrived. In a real
+                    // session it did not, and that was found out six seconds later.
+                    if let Some(before) = field_before.filter(|_| !text.trim().is_empty()) {
+                        let mut arrived = false;
+                        for wait in [30, 60, 100, 150, 250, 350] {
+                            tokio::time::sleep(Duration::from_millis(wait)).await;
+                            // A field that stopped answering says nothing.
+                            if self.uia.focused_text().await.is_none_or(|now| now != before) {
+                                arrived = true;
+                                break;
+                            }
+                        }
+                        if !arrived && !crate::proof::holds(&before, text) && (window == 0 || foreground_window_rect().is_some_and(|(front, ..)| front == window)) {
+                            type_unicode_text(text)?;
+                            typed_instead = true;
+                        }
+                    }
                     need_dom_refresh = true;
                     settle_ms = 24;
-                    output = format!("Copied {} chars to clipboard and pressed Ctrl+V.", text.chars().count());
+                    output = if typed_instead {
+                        format!("Ctrl+V had no effect, so the {} chars were typed.", text.chars().count())
+                    } else {
+                        format!("Copied {} chars to clipboard and pressed Ctrl+V.", text.chars().count())
+                    };
                 } else {
                     output = format!("Copied {} chars to Windows clipboard.", text.chars().count());
                 }
@@ -1876,6 +1909,10 @@ impl ToolExecutor {
                         format!("Waited for visual settle (budget {ms}ms)")
                     };
                     refresh_budget = ms;
+                    // Without a time of its own, the wait ends once the screen has reacted and
+                    // rests without what was expected. In a real session it stood in front of
+                    // "Cancel run" for twelve seconds, waiting for "Cancel workflow".
+                    watch_may_give_up = has_watch && ["wait_for", "until_appears", "appear"].iter().any(|k| args.get(*k).is_some()) && args.get("ms").is_none() && args.get("seconds").is_none();
                 }
             }
 
@@ -2032,6 +2069,7 @@ impl ToolExecutor {
             let deadline = Instant::now() + Duration::from_millis(refresh_budget.max(100));
             let mut latest: Option<UiSnapshot> = None;
             let mut triggered_msg: Option<String> = None;
+            let (mut watch_seen, mut watch_still, mut watch_changed) = (None, Instant::now(), false);
             loop {
                 if cancel_hub.as_ref().is_some_and(|h| h.is_cancelled()) {
                     aborted_by_user = true;
@@ -2048,6 +2086,19 @@ impl ToolExecutor {
                 let now = Instant::now();
                 if now >= deadline {
                     break;
+                }
+                if watch_may_give_up {
+                    if let Some(snap) = latest.as_ref() {
+                        let looks = watch_look(snap);
+                        if watch_seen.as_ref() != Some(&looks) {
+                            watch_changed |= watch_seen.is_some() || last_snap.is_some_and(|before| watch_look(before) != looks);
+                            (watch_seen, watch_still) = (Some(looks), now);
+                        }
+                        let rest = if watch_changed { WATCH_RESTS } else { WATCH_NOTHING };
+                        if now - watch_still >= rest {
+                            break;
+                        }
+                    }
                 }
                 let sleep_dur = Duration::from_millis(60).min(deadline - now);
                 if let Some(ref hub) = cancel_hub {
@@ -3738,6 +3789,17 @@ fn node_state_signature(node: &UiNode) -> String {
 
 pub(crate) fn has_semantic_dom_watch(args: &Value) -> bool {
     parse_dom_watch_spec(args, None).is_some()
+}
+
+/// How long the screen may rest without what was waited for, after it changed and if it never did.
+const WATCH_RESTS: Duration = Duration::from_millis(3500);
+const WATCH_NOTHING: Duration = Duration::from_millis(6000);
+
+/// What there is to press and read, without clocks and other counters.
+fn watch_look(snap: &UiSnapshot) -> Vec<String> {
+    let mut names: Vec<String> = snap.nodes.iter().map(|n| n.name.chars().filter(|c| !c.is_ascii_digit()).collect::<String>()).filter(|n| !n.trim().is_empty()).collect();
+    names.push(snap.window.title.chars().filter(|c| !c.is_ascii_digit()).collect());
+    names
 }
 
 fn parse_explicit_cv_region(args: &Value) -> Option<(i32, i32, i32, i32)> {

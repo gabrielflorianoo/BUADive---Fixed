@@ -2,7 +2,7 @@
 //! deleting and buying wait for the end, unless the words leave no doubt. After the end, the
 //! request must still ask for it and name the window.
 use buadive_core::speech::{asks_for, closes_without_doubt, closing, names_window, Closed, Risk};
-use buadive_uia::WindowInfo;
+use buadive_uia::{UiNode, WindowInfo};
 use serde_json::Value;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -81,6 +81,26 @@ pub(crate) fn tabs_closed(tool: &str, args: &Value, asked: bool) -> usize {
 pub(crate) fn clicks_close(args: &Value) -> bool {
     let name = args["name"].as_str().unwrap_or("").trim().to_lowercase();
     matches!(name.as_str(), "close" | "fechar" | "close tab" | "fechar aba" | "fechar guia")
+}
+
+/// The X in the corner of the window. In a browser it closes every tab, and it has the same name
+/// as the X of a tab and of a notice.
+pub(crate) fn is_window_x(node: &UiNode, window: &WindowInfo) -> bool {
+    let (x, y) = node.center();
+    matches!(node.name.trim().to_lowercase().as_str(), "close" | "fechar")
+        && (window.rect.right - 100..=window.rect.right).contains(&x) && (window.rect.top - 10..=window.rect.top + 60).contains(&y)
+}
+
+/// "Pode fechar de novo, e você já tinha aberto duas": the page in front, and the rest is talk.
+pub(crate) fn closes_what_is_in_front(said: &str) -> bool {
+    asks_for(said, Risk::Close) && [said, said.split(',').next().unwrap_or(said)].iter().any(|s| closing(s).is_some_and(|c| c.what != Closed::Named))
+}
+
+/// Whether the sentence went on to take a part of it back: "feche o Paint. Não, deixa aberto."
+pub(crate) fn taken_back(whole: &str, part: &str) -> bool {
+    let count = |text: &str| buadive_core::portuguese::fold(&text.to_lowercase()).split(|c: char| !c.is_alphanumeric())
+        .filter(|w| matches!(*w, "nao" | "deixa" | "deixe" | "espera" | "espere" | "pera" | "cancela" | "cancele" | "esquece" | "para" | "pare" | "not" | "wait" | "no" | "stop" | "cancel")).count();
+    count(whole) > count(part)
 }
 
 /// `said` is what the user asked: the part being done, or the whole request once `ended`.
@@ -186,6 +206,33 @@ mod tests {
         assert_eq!(check("window_control", &json!({"action": "close"}), "Feche o navegador", true, Some(&brave)), Verdict::Go);
         assert_eq!(tabs_closed("hotkey", &json!({"keys": "Ctrl + W"}), false), 1);
         assert_eq!((tabs_closed("click", &json!({"name": "Close"}), true), tabs_closed("click", &json!({"name": "Close"}), false)), (1, 0));
+    }
+
+    #[test]
+    fn the_x_of_the_browser_is_not_the_x_of_a_tab() {
+        use buadive_uia::Rect;
+        let at = |name: &str, x: i32, y: i32| UiNode { name: name.into(), rect: Rect { left: x - 10, top: y - 10, right: x + 10, bottom: y + 10 }, ..Default::default() };
+        // Places from a real session, where the first of them closed the whole browser.
+        let win = WindowInfo { rect: Rect { left: -8, top: -8, right: 1288, bottom: 768 }, ..window("404: NOT_FOUND - Brave", "brave.exe") };
+        assert!(is_window_x(&at("Close", 1257, 20), &win));
+        assert!(!is_window_x(&at("Close", 1018, 20), &win) && !is_window_x(&at("Close", 1240, 400), &win) && !is_window_x(&at("Minimize", 1165, 20), &win));
+    }
+
+    #[test]
+    fn closing_again_is_asked_for_in_other_words_too() {
+        let brave = window("404: NOT_FOUND - Brave", "brave.exe");
+        for said in ["Pode fechar de novo, e você já tinha aberto duas.", "Pode fechar agora, aba.", "Feche a aba apenas."] {
+            assert_eq!(check("hotkey", &json!({"keys": "ctrl+w"}), said, true, Some(&brave)), Verdict::Go, "{said}");
+            assert!(closes_what_is_in_front(said), "{said}: {:?}", closing(said));
+        }
+        assert!(!closes_what_is_in_front("Feche o Discord") && !closes_what_is_in_front("Abra o Discord"));
+    }
+
+    #[test]
+    fn what_was_taken_back_is_not_closed() {
+        assert!(taken_back("Feche o Paint. Não, deixa aberto.", "Feche o Paint"));
+        assert!(!taken_back("Feche a aba apenas.", "Feche a aba apenas."));
+        assert!(!taken_back("Feche o bloco de notas e não salve. Ontem eu fui lá.", "Feche o bloco de notas e não salve"));
     }
 
     #[test]

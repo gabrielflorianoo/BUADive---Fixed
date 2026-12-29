@@ -18,7 +18,7 @@ impl Drop for Page {
 }
 
 async fn look(uia: &UiaEngine, hwnd: isize, album: &mut Album) -> (String, UiSnapshot) {
-    settle(hwnd).await;
+    settle(hwnd, None).await;
     let print = ScreenPrint::capture(hwnd).expect("the window cannot be read");
     let shot = capture_screenshot(ScreenResolution::P480, ScreenshotScope::Window, &[]).expect("no picture");
     let snap = uia.snapshot_window(hwnd, 90).await.expect("no element list");

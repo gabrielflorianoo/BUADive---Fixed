@@ -23,12 +23,70 @@ pub(crate) struct Before {
     pub windows: Vec<WindowInfo>,
 }
 
+/// What a step leaves behind that Windows itself can confirm, without a picture and a second model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Act {
+    Typed(String),
+    SelectedAll,
+    Emptied,
+    /// The title of the page that was in front.
+    Closed(String),
+    Click,
+    /// Moves around and changes nothing.
+    Quiet,
+    Other,
+}
+
+fn act(tool: &str, args: &Value, last: Option<&Act>) -> Vec<Act> {
+    let keys = args["keys"].as_str().or_else(|| args["key"].as_str()).unwrap_or("").replace(' ', "").to_ascii_lowercase();
+    match tool {
+        "type_text" if args["press_enter"] == true => vec![Act::Other],
+        "type_text" => {
+            let text = args["text"].as_str().unwrap_or("");
+            let replaces = args["clear"] == true || last == Some(&Act::SelectedAll);
+            let mut acts = if replaces { vec![Act::Emptied] } else { Vec::new() };
+            if !text.is_empty() { acts.push(Act::Typed(text.into())); }
+            acts
+        }
+        "clipboard_write" if args["paste"] == true => {
+            let mut acts = if last == Some(&Act::SelectedAll) { vec![Act::Emptied] } else { Vec::new() };
+            acts.push(Act::Typed(args["text"].as_str().unwrap_or("").into()));
+            acts
+        }
+        "click" => vec![Act::Click],
+        "hotkey" | "press" | "press_key" | "keypress" | "key" => vec![match keys.as_str() {
+            "ctrl+a" => Act::SelectedAll,
+            "delete" | "backspace" if last == Some(&Act::SelectedAll) => Act::Emptied,
+            "ctrl+w" | "ctrl+f4" => Act::Closed(String::new()),
+            "ctrl+end" | "ctrl+home" | "end" | "home" => Act::Quiet,
+            _ => Act::Other,
+        }],
+        "open_app" | "switch_tab" | "open_url" | "wait" | "watch_dom" | "inspect" | "screenshot" | "snippet" | "scroll" | "recall" | "listen" | "done" => vec![Act::Quiet],
+        _ => vec![Act::Other],
+    }
+}
+
+/// Words only, so that line ends and spaces written another way by the program don't matter.
+fn squeezed(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether the field has the text: its start and its end, in that order.
+pub(crate) fn holds(field: &str, text: &str) -> bool {
+    let (field, text) = (squeezed(field), squeezed(text));
+    let letters: Vec<char> = text.chars().collect();
+    let part = |from: usize, to: usize| letters[from..to].iter().collect::<String>();
+    let n = letters.len().min(80);
+    !letters.is_empty() && field.find(&part(0, n)).is_some_and(|at| field[at..].contains(&part(letters.len() - n, letters.len())))
+}
+
 /// What is known about one request while it is carried out.
 #[derive(Default)]
 pub(crate) struct Proof {
     pub before: Option<Before>,
     /// What was really done for it, and whether any of it can be seen.
     pub did: Vec<String>,
+    acts: Vec<Act>,
     visible: bool,
     pub misses: usize,
     /// Said while the check ran.
@@ -48,10 +106,75 @@ impl Proof {
             _ => false,
         };
         self.visible |= shows;
+        let acts = act(tool, args, self.acts.last());
+        self.acts.extend(acts);
         if !matches!(tool, "done" | "wait" | "inspect" | "screenshot" | "list_windows" | "list_apps") {
             let args: String = args.to_string().chars().take(110).collect();
             self.did.push(format!("{tool} {args}"));
         }
+    }
+
+    /// The page that the last step closed.
+    pub(crate) fn closed(&mut self, title: &str) {
+        match self.acts.last_mut() {
+            Some(last @ (Act::Closed(_) | Act::Click)) => *last = Act::Closed(title.into()),
+            _ => {}
+        }
+    }
+
+    /// Whether the facts could settle this request, so that looking them up is worth it.
+    pub(crate) fn has_facts(&self, request: &str) -> bool {
+        self.facts(request).is_some()
+    }
+
+    /// Whether what was done is all that was asked, and Windows confirms every bit of it: the text
+    /// is in the field, the field is empty, the page is gone. Anything else needs eyes.
+    pub(crate) fn confirmed(&self, request: &str, field: Option<&str>, front: &str) -> bool {
+        let Some((text, closed)) = self.facts(request) else { return false };
+        let written = match text {
+            None => true,
+            Some(texts) if texts.is_empty() => field.is_some_and(|f| f.trim().is_empty()),
+            Some(texts) => field.is_some_and(|f| texts.iter().all(|t| holds(f, t))),
+        };
+        written && closed.is_none_or(|title| !front.is_empty() && title != front)
+    }
+
+    /// The texts that the field must hold now (none for an empty field), and the last page closed.
+    #[allow(clippy::type_complexity)]
+    fn facts(&self, request: &str) -> Option<(Option<Vec<&str>>, Option<&str>)> {
+        const WRITE: &[&str] = &["escrev", "digit", "coloc", "coloq", "ponha", "bota", "bote", "refa", "reescrev", "traduz", "cole", "anot", "redij", "write", "type", "put", "paste", "translate", "rewrite"];
+        const ERASE: &[&str] = &["apag", "limp", "delet", "remov", "erase", "clear"];
+        const OPEN: &[&str] = &["abr", "vai", "volt", "open", "go"];
+        const CLOSE: &[&str] = &["fech", "encerr", "close"];
+        // More than the words themselves, or something that is done with them afterwards.
+        const MORE: &[&str] = &[
+            "salv", "envi", "mand", "clic", "cliq", "negrit", "italic", "sublinh", "fonte", "cor", "tamanh", "titul", "maiusc", "print", "foto", "imag", "save", "send", "click", "bold", "font",
+        ];
+        if speech::denies(request) || self.acts.contains(&Act::Other) {
+            return None;
+        }
+        let begins = |text: &str, roots: &[&str]| fold(&text.to_lowercase()).split(|c: char| !c.is_alphanumeric()).any(|w| roots.iter().any(|r| w.starts_with(r)));
+        let typed = self.acts.iter().rposition(|a| matches!(a, Act::Typed(_)));
+        let emptied = self.acts.iter().rposition(|a| *a == Act::Emptied);
+        let closed: Vec<&str> = self.acts.iter().filter_map(|a| match a { Act::Closed(t) => Some(t.as_str()), _ => None }).collect();
+        // A click only counts as the way into the field that was written in.
+        if begins(request, MORE) || self.acts.iter().rposition(|a| *a == Act::Click).is_some_and(|c| typed.max(emptied).is_none_or(|t| t < c)) || closed.contains(&"") {
+            return None;
+        }
+        let asked: Vec<speech::Part> = speech::parts(request).into_iter().filter(|p| p.asks).collect();
+        let answered = |p: &speech::Part| {
+            // "Apague isso e coloque aquilo" may be one part with two verbs, and each needs its own proof.
+            let (write, erase, close) = (begins(&p.text, WRITE), begins(&p.text, ERASE), begins(&p.text, CLOSE));
+            (write || erase || close || begins(&p.text, OPEN)) && (!write || typed.is_some()) && (!erase || emptied.is_some())
+                && (!close || speech::closing(request).and_then(|c| c.at_most).is_some_and(|n| n > 0 && closed.len() >= n))
+        };
+        if asked.is_empty() || !asked.iter().all(answered) || typed.is_none() && emptied.is_none() && closed.is_empty() {
+            return None;
+        }
+        let texts = typed.max(emptied).map(|_| {
+            self.acts[emptied.map_or(0, |e| e + 1)..].iter().filter_map(|a| match a { Act::Typed(t) => Some(t.as_str()), _ => None }).collect()
+        });
+        Some((texts, closed.last().copied()))
     }
 
     /// Whether the words need proof. Answers, questions and small talk do not.
@@ -151,6 +274,43 @@ mod tests {
 
     fn window(hwnd: isize, title: &str, process: &str) -> WindowInfo {
         WindowInfo { hwnd, title: title.into(), process_name: process.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn what_windows_can_confirm_needs_no_second_look() {
+        let done = |steps: &[(&str, Value)]| { let mut p = Proof::default(); for (t, a) in steps { p.add(t, a); } p };
+        let keys = |k: &str| ("hotkey", json!({"keys": k}));
+        // From a real session, each of these took two to three seconds more.
+        let wrote = done(&[("type_text", json!({"text": "O que eu vi na tela:\n\n- Bloco de Notas"}))]);
+        assert!(wrote.confirmed("Abra o bloco de notas e me escreva o que que você viu nessa tela agora.", Some("O que eu vi na tela:\r\n\r\n- Bloco de Notas"), "x"));
+        assert!(!wrote.confirmed("Escreva o que você viu", Some("O que eu"), "x") && !wrote.confirmed("Escreva o que você viu", None, "x"));
+        let erased = done(&[keys("ctrl+a"), keys("delete")]);
+        assert!(erased.confirmed("Apaga tudo.", Some("\r\n"), "x") && !erased.confirmed("Apaga tudo.", Some("ainda aqui"), "x"));
+        assert!(!erased.confirmed("Apaga tudo e escreva um poema", Some(""), "x"), "the poem is missing");
+        // The paste that never arrived.
+        let pasted = done(&[("snippet", json!({})), ("switch_tab", json!({"target": "Notepad"})), ("click", json!({"x": 562, "y": 248})), keys("ctrl+a"), keys("delete"),
+            ("clipboard_write", json!({"text": "COMPARAÇÃO", "paste": true}))]);
+        let ask = "Coloca no Notepad, apague o que tá no Notepad agora e coloque por cima a comparação entre os dois.";
+        assert!(pasted.has_facts(ask) && !pasted.confirmed(ask, Some(""), "x") && pasted.confirmed(ask, Some("COMPARAÇÃO"), "x"));
+        let mut tab = done(&[("switch_tab", json!({"target": "BenchLeader"})), keys("ctrl+w")]);
+        let ask = "Perfeito, então feche a aba que você acabou de abrir.";
+        assert!(!tab.has_facts(ask), "nobody said which page that was");
+        tab.closed("BenchLeader");
+        assert!(tab.confirmed(ask, None, "Google Search") && !tab.confirmed(ask, None, "BenchLeader") && !tab.confirmed("Feche as duas abas", None, "Google Search"));
+    }
+
+    #[test]
+    fn whatever_else_was_asked_still_needs_eyes() {
+        let mut p = Proof::default();
+        p.add("type_text", &json!({"text": "oi"}));
+        for ask in ["Escreva oi e salve na área de trabalho", "Mande oi para o João", "Escreva oi em negrito", "Clique em responder e escreva oi", "Qual é a capital da França?", "Você não escreveu"] {
+            assert!(!p.confirmed(ask, Some("oi"), "x"), "{ask}");
+        }
+        p.add("hotkey", &json!({"keys": "ctrl+b"}));
+        assert!(!p.confirmed("Escreva oi", Some("oi"), "x"));
+        let mut search = Proof::default();
+        search.add("type_text", &json!({"text": "gatos", "press_enter": true}));
+        assert!(!search.has_facts("Escreva gatos na busca"), "the results count, not the words");
     }
 
     #[test]

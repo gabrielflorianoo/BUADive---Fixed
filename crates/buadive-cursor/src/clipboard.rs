@@ -78,6 +78,12 @@ pub fn clipboard_write_text(text: &str) -> Result<()> {
         .context("failed to write text to Windows clipboard")
 }
 
+/// Whether the clipboard has exactly this text now.
+pub fn clipboard_holds_text(text: &str) -> bool {
+    let plain = |t: &str| t.replace("\r\n", "\n");
+    Clipboard::new().and_then(|mut cb| cb.get_text()).is_ok_and(|now| plain(&now) == plain(text))
+}
+
 /// Copies RGBA8 image bytes directly to the Windows clipboard (ready for instant Ctrl+V paste!).
 pub fn clipboard_write_image_rgba(width: usize, height: usize, rgba: Vec<u8>) -> Result<()> {
     let expected = width

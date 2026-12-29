@@ -257,6 +257,41 @@ async fn a_misheard_name_closes_nothing_and_no_doubt_closes_at_once() {
     assert!(closed.is_some_and(|t| t < Duration::from_millis(3000)), "{closed:?}");
 }
 
+/// Text in a field is looked up in the field. The second AI needed two to three seconds for that.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens Notepad"]
+async fn what_was_written_is_confirmed_at_once() {
+    let write = "{\"steps\":[{\"tool\":\"type_text\",\"args\":{\"text\":\"primeira linha\\nsegunda linha\"}},{\"tool\":\"done\",\"args\":{\"summary\":\"Escrevi.\"}}]}";
+    let over = "{\"steps\":[{\"tool\":\"hotkey\",\"args\":{\"keys\":\"ctrl+a\"}},{\"tool\":\"hotkey\",\"args\":{\"keys\":\"delete\"}},{\"tool\":\"clipboard_write\",\"args\":{\"text\":\"uma comparação\",\"paste\":true}},{\"tool\":\"done\",\"args\":{\"summary\":\"Troquei.\"}}]}";
+    let (url, _) = server([write, over], "{}").await;
+    let mut desk = desk(&url, "confirmed").await;
+    desk.cfg.screen_watcher = true;
+    let mut before = None;
+    for (n, ask) in ["Escreva duas linhas", "Apague tudo e coloque uma comparação"].into_iter().enumerate() {
+        let (out, ..) = desk.hear(n as u64 + 1, &[], (0, ask), before.as_ref()).await;
+        assert!(out.success, "{}", out.summary);
+        let titles: Vec<String> = desk.traces.get_run(&out.run_id).unwrap().events.iter().map(|e| e.title.clone()).collect();
+        assert!(titles.iter().any(|t| t == "Checked: it is there") && !titles.iter().any(|t| t.starts_with("Second AI saw")), "{titles:?}");
+        eprintln!("[MEASURED] \"{ask}\": {} ms", out.total_ms);
+        before = Some(out);
+    }
+    assert_eq!(desk.text().await.trim(), "uma comparação");
+}
+
+/// "Três de" is 3D, so nothing is missing at the end. It used to wait three seconds.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens Notepad"]
+async fn a_question_is_not_taken_for_an_unfinished_one() {
+    let (url, asked) = server(["{\"done\":\"O Grok.\"}"], "{}").await;
+    let desk = desk(&url, "whole-question").await;
+    let begun = Instant::now();
+    let (out, ..) = desk.hear(1, &[], (0, &buadive_core::speech::fix_names("Qual que é melhor para três de?")), None).await;
+    assert!(out.success, "{}", out.summary);
+    let first = asked.lock().unwrap()[0].0 - begun;
+    eprintln!("[MEASURED] the model was asked after {} ms", first.as_millis());
+    assert!(first < Duration::from_millis(1500), "{first:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "Opens Notepad"]
 async fn the_second_time_needs_no_model() {

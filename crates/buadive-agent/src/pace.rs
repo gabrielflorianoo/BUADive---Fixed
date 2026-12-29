@@ -137,6 +137,27 @@ pub(crate) fn patience(opened: bool) -> Duration {
     if opened { OPENING } else { STAYING }
 }
 
+/// Long enough for a button that is only late, if one with nearly the same name is there already.
+pub(crate) const ALIKE_AFTER: Duration = Duration::from_millis(1000);
+
+/// "Cancel run", when "Cancel workflow" was looked for.
+pub(crate) fn alike<'a>(snap: &'a UiSnapshot, name: &str) -> Option<&'a str> {
+    let first = |name: &str| plain(name).split(|c: char| !c.is_alphanumeric()).find(|w| !w.is_empty()).map(str::to_owned).filter(|w| w.len() >= 4);
+    let wanted: Vec<String> = name.split('|').filter_map(first).collect();
+    snap.nodes.iter().filter(|n| n.is_interactive() && n.name.chars().count() <= 40)
+        .find(|n| first(&n.name).is_some_and(|f| wanted.contains(&f))).map(|n| n.name.trim())
+}
+
+/// A pause at the end of a plan. The program waits by itself until the screen has come to rest,
+/// before it shows it to the model, so the pause only costs time.
+pub(crate) fn drop_last_pause(steps: &mut Vec<PlannedStep>) {
+    while steps.len() > 1 && steps.last().is_some_and(|s| {
+        s.tool == "wait" && s.args.as_object().is_none_or(|a| a.keys().all(|k| k == "ms" || k == "expect" && a[k].is_null())) && s.args["ms"].as_u64().unwrap_or(0) <= 1500
+    }) {
+        steps.pop();
+    }
+}
+
 pub(crate) fn opens(tool: &str) -> bool {
     matches!(tool, "open_url" | "open_app" | "open_path" | "switch_tab")
 }

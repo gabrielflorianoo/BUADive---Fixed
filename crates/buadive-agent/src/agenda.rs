@@ -289,6 +289,10 @@ pub(crate) fn route(active: &SteerEvent, ev: &SteerEvent) -> Option<Change> {
     {
         return None;
     }
+    // Talk beside the work. It is heard, but the work goes on.
+    if buadive_core::speech::is_remark(&ev.text) {
+        return None;
+    }
     Some(Change::Replace(ev.clone()))
 }
 
@@ -321,6 +325,10 @@ mod tests {
         assert!(route(&part, &voice(2, "open my file explorer")).is_none());
         assert!(route(&first, &voice(2, "and add a chimney")).is_none());
         assert!(is_one_more("also open Blender") && is_one_more("Também abre o Discord.") && !is_one_more("abre o Discord"));
+        // From a real session: both of these made it drop what it was doing.
+        assert!(route(&voice(1, "copia essa imagem e abra o site"), &voice(2, "Gente pagar.")).is_none());
+        assert!(route(&voice(1, "Cancele o que você acabou de fazer, por favor."), &voice(2, "Tá bom?")).is_none());
+        assert!(matches!(route(&voice(1, "copia essa imagem"), &voice(2, "Abra o Discord")), Some(Change::Replace(_))));
         assert!(matches!(
             route(&first, &voice(2, "scratch the first task")),
             Some(Change::DropWaiting)

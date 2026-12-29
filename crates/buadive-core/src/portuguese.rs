@@ -642,7 +642,7 @@ pub fn is_risky_button(label: &str) -> bool {
     })
 }
 
-fn is_known(name: &str) -> bool {
+pub(crate) fn is_known(name: &str) -> bool {
     site(name).is_some() || WEB_NAMES.contains(&name) || APPS.contains(&name) || BROWSERS.contains(&name)
 }
 

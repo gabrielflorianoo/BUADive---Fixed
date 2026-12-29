@@ -169,6 +169,11 @@ impl Pictures {
         self.sent = None;
     }
 
+    /// What the model saw last.
+    pub(crate) fn last(&self) -> Option<&ScreenPrint> {
+        self.sent.as_ref()
+    }
+
     /// Next time, send one with small text readable even if nothing changed.
     pub(crate) fn ask_larger(&mut self) {
         self.sent = None;
@@ -192,23 +197,32 @@ impl Pictures {
 const KEEP: usize = 30;
 const HISTORY: usize = 6;
 /// How long the screen has to hold still before a picture, and how long that is waited for.
-const STILL_EVERY: Duration = Duration::from_millis(150);
-const STILL_TIMES: usize = 3;
+const STILL_EVERY: Duration = Duration::from_millis(100);
+const STILL_TIMES: usize = 2;
+/// How long to wait for any change at all. Some menus and pages take most of a second to react,
+/// and the agent would be told that its click did nothing.
+const REACTS: Duration = Duration::from_millis(850);
 const STILL_LIMIT: Duration = Duration::from_millis(1500);
 
 /// Waits until what a step set off has stopped moving. A page that is still loading gives a
 /// picture of the page before, and the agent then thinks that its click failed. True if it moved.
-pub(crate) async fn settle(hwnd: isize) -> bool {
+/// `before` is what the agent saw last, to tell whether anything happened yet.
+pub(crate) async fn settle(hwnd: isize, before: Option<&ScreenPrint>) -> bool {
     let Some(mut last) = ScreenPrint::capture(hwnd) else { return false };
     let (started, mut still, mut moved) = (Instant::now(), 0, false);
-    while still < STILL_TIMES && started.elapsed() < STILL_LIMIT {
+    let mut reacted = before.is_none_or(|b| b.hwnd != hwnd || b.changed_tiles(&last) & !under_bar(&last) != 0);
+    while (still < STILL_TIMES || !reacted && started.elapsed() < REACTS) && started.elapsed() < STILL_LIMIT {
         tokio::time::sleep(STILL_EVERY).await;
         let Some(now) = ScreenPrint::capture(hwnd) else { break };
-        if (now.changed_tiles(&last) & !under_bar(&now)).count_ones() <= 2 {
+        let changed = now.changed_tiles(&last) & !under_bar(&now);
+        // A small menu counts too, as long as nothing else has happened.
+        moved |= changed != 0 && !reacted;
+        if changed.count_ones() <= 2 && (reacted || changed == 0) {
             still += 1;
         } else {
             (still, moved) = (0, true);
         }
+        reacted |= changed != 0;
         last = now;
     }
     moved
@@ -227,7 +241,7 @@ struct Frame {
 /// What the album says about a picture just added.
 pub(crate) struct Added {
     pub note: String,
-    /// The picture before it, if something that matters changed since.
+    /// The picture before it, if some of it changed since.
     pub before: Option<ScreenshotResult>,
 }
 
@@ -263,7 +277,8 @@ impl Album {
                 Size::Part => format!("[SCREEN CHANGE since the look {ago}s ago]: {said}. Check that this is what your step should have done.\n"),
                 Size::Whole => format!("[BIG SCREEN CHANGE since the look {ago}s ago]: {said}. Places seen before are not valid any more.\n"),
             };
-            if size != Size::Nothing {
+            // Another page has nothing in common with the one before, and a second picture takes time.
+            if size == Size::Part {
                 before = Some(last.shot.clone());
             }
             told = said;

@@ -14,7 +14,7 @@ pub use annotate::{clear_screen_annotations, show_screen_annotations, Annotation
 pub use apps::{AppCatalog, FileEntry, InstalledApp};
 pub use clipboard::{
     clipboard_read, clipboard_write_files, clipboard_write_image_file, clipboard_write_image_rgba,
-    clipboard_write_text, ClipboardContent,
+    clipboard_holds_text, clipboard_write_text, ClipboardContent,
 };
 pub use cv_watch::{
     capture_cv_frame, capture_cv_region, wait_for_visual_transition,

@@ -20,7 +20,7 @@ use windows::Win32::UI::Accessibility::{
     CUIAutomation, ExpandCollapseState_Collapsed, ExpandCollapseState_Expanded, IUIAutomation,
     IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationScrollPattern,
-    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern,
+    IUIAutomationSelectionItemPattern, IUIAutomationTextPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern,
     ScrollAmount_LargeDecrement, ScrollAmount_LargeIncrement, ScrollAmount_NoAmount,
     ToggleState_On, TreeScope_Children, TreeScope_Element, TreeScope_Subtree,
     UIA_AutomationIdPropertyId,
@@ -38,7 +38,7 @@ use windows::Win32::UI::Accessibility::{
     UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_PaneControlTypeId,
     UIA_RadioButtonControlTypeId, UIA_ScrollPatternId, UIA_SelectionItemIsSelectedPropertyId,
     UIA_SelectionItemPatternId, UIA_SliderControlTypeId, UIA_SplitButtonControlTypeId,
-    UIA_TabControlTypeId, UIA_TabItemControlTypeId, UIA_TextControlTypeId, UIA_TogglePatternId,
+    UIA_TabControlTypeId, UIA_TabItemControlTypeId, UIA_TextControlTypeId, UIA_TextPatternId, UIA_TogglePatternId,
     UIA_ToggleToggleStatePropertyId, UIA_ToolBarControlTypeId, UIA_TreeControlTypeId,
     UIA_TreeItemControlTypeId, UIA_ValuePatternId, UIA_ValueValuePropertyId,
     UIA_WindowControlTypeId,
@@ -62,6 +62,9 @@ enum UiaCommand {
     },
     QueryFocused {
         reply: oneshot::Sender<Result<Option<UiNode>>>,
+    },
+    FocusedText {
+        reply: oneshot::Sender<Result<Option<String>>>,
     },
     QueryControls {
         hwnd: isize,
@@ -228,6 +231,9 @@ impl UiaEngine {
                                 }
                             })();
                             let _ = reply.send(result);
+                        }
+                        UiaCommand::FocusedText { reply } => {
+                            let _ = reply.send(Ok(focused_text(&automation)));
                         }
                         UiaCommand::QueryFocused { reply } => {
                             let res = query_focused_element(&automation, &cache_req, &mut element_cache);
@@ -440,6 +446,14 @@ impl UiaEngine {
             .send(UiaCommand::QueryFocused { reply })
             .map_err(|_| anyhow!("UIA worker disconnected"))?;
         Self::await_reply(rx, "query_focused", Duration::from_millis(1200)).await
+    }
+
+    /// All the text in the field that has the focus. `None` when it doesn't tell, as games and
+    /// canvas programs do, and for passwords.
+    pub async fn focused_text(&self) -> Option<String> {
+        let (reply, rx) = oneshot::channel();
+        self.tx.send(UiaCommand::FocusedText { reply }).ok()?;
+        Self::await_reply(rx, "focused_text", Duration::from_millis(400)).await.ok().flatten()
     }
 
     /// Targeted native C++ UIA role query (e.g. `["edit", "combo", "btn"]` + optional name hint).
@@ -2107,6 +2121,24 @@ fn build_roles_condition(
             cond = automation.CreateOrCondition(&cond, &next)?;
         }
         Ok(cond)
+    }
+}
+
+fn focused_text(automation: &IUIAutomation) -> Option<String> {
+    const MOST: i32 = 60_000;
+    unsafe {
+        let field = automation.GetFocusedElement().ok()?;
+        if field.CurrentIsPassword().is_ok_and(|p| p.as_bool()) {
+            return None;
+        }
+        let document = field.CurrentControlType().is_ok_and(|t| t.0 == UIA_DocumentControlTypeId.0);
+        // The document of a browser is the whole page, and its value is the address.
+        if document && field.CurrentFrameworkId().is_ok_and(|f| f.to_string() == "Chrome") {
+            return None;
+        }
+        let value = || Some(field.GetCurrentPattern(UIA_ValuePatternId).ok()?.cast::<IUIAutomationValuePattern>().ok()?.CurrentValue().ok()?.to_string());
+        let text = || Some(field.GetCurrentPattern(UIA_TextPatternId).ok()?.cast::<IUIAutomationTextPattern>().ok()?.DocumentRange().ok()?.GetText(MOST).ok()?.to_string());
+        if document { text().or_else(value) } else { value().or_else(text) }
     }
 }
 
