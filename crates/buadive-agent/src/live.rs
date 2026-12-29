@@ -111,6 +111,11 @@ impl Live {
         (i + 1..self.parts.len()).find(|&n| self.parts[n].asks && !self.parts[n].draft && self.parts[n].state == State::New && self.local(n, apps).is_none())
     }
 
+    /// The parts after that one which wait too, so that all of them are prepared at once.
+    pub(crate) fn rest_after(&self, i: usize, apps: Option<&AppCatalog>) -> Vec<String> {
+        std::iter::successors(self.after(i, apps), |&n| self.after(n, apps)).skip(1).map(|n| self.parts[n].text.clone()).collect()
+    }
+
     pub(crate) fn waiting(&self) -> bool {
         self.parts.iter().any(|p| p.asks && !p.draft && p.state == State::New)
     }

@@ -446,17 +446,25 @@ pub fn is_instant(text: &str) -> bool {
     })
 }
 
+fn is_volume(text: &str) -> bool {
+    canonical(text).is_some_and(|c| matches!(c.as_str(), "raise the volume" | "lower the volume"))
+}
+
 /// Like [`is_instant`], for the words being said right now. "Desce" may become "desce o
 /// volume", and "volta a página" or "minimiza a janela" may go on to name another one.
 pub fn is_instant_now(text: &str) -> bool {
     Words::new(text).trimmed().plain.len() >= 2 && is_instant(text) && canonical(text).is_some_and(|c| {
         !matches!(c.as_str(), "go back" | "reopen tab" | "minimize window" | "maximize window" | "show desktop")
-    })
+    }) && !is_volume(text)
 }
 
 fn runnable(partial: &str, mut steps: Vec<String>, started: bool) -> Vec<String> {
     // Keep only what may run mid-sentence: opening, searching a site and changing the view.
-    let local = steps.iter().take_while(|s| is_instant(s) || canonical(s).is_some_and(|c| c.starts_with("open ") || c.starts_with("search "))).count();
+    let last = steps.len().saturating_sub(1);
+    let local = steps.iter().enumerate()
+        // "Abaixa o som" may go on with "do vídeo", which is another volume. The last words wait.
+        .take_while(|(i, s)| is_instant(s) && !(*i == last && is_volume(s)) || canonical(s).is_some_and(|c| c.starts_with("open ") || c.starts_with("search ")))
+        .count();
     steps.truncate(local);
     // Google and YouTube home pages are useless when a search comes next.
     if !started && steps.first().is_some_and(|s| matches!(opened_site(s), Some("google" | "youtube"))) {

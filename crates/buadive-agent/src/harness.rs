@@ -1609,7 +1609,7 @@ impl AgentHarness {
                         let rest = left_for_the_model(&input.text, Some(&self.executor.apps));
                         if !rest.is_empty() {
                             next_part = Some(rest.clone());
-                            ahead.start(&self.eye, &cfg, Situation { request: &input.text, doing: &format!("{tool} {args}"), next: &rest, screen: crate::ahead::screen(last_snap.as_ref()) });
+                            ahead.start(&self.eye, &cfg, Situation { request: &input.text, doing: &format!("{tool} {args}"), next: &rest, later: &[], advice_only: false, screen: crate::ahead::screen(last_snap.as_ref()) });
                         }
                     }
                     // Keys and scrolling go to the window that was just called, once it is there.
@@ -1894,6 +1894,8 @@ impl AgentHarness {
                         None => {}
                     }
                 }
+            } else if let Some(advice) = ahead.advice(wanted.as_deref().unwrap_or(WHAT_IS_LEFT)) {
+                auto_shot_note.push_str(&advice);
             }
             let ready_made = prepared.is_some();
             // The watcher supplies the pictures. Canvas apps have their own below.
@@ -2520,7 +2522,7 @@ impl AgentHarness {
                                     steer_notes.clear();
                                     steer_rx.tell(&mut live, input.utterance);
                                     if let Some(rest) = live.finish(&input.text, &spoken_actions, Some(&self.executor.apps)).todo.iter().find(|t| !buadive_core::speech::same_part(t, live.text(i))) {
-                                        ahead.start(&self.eye, &cfg, Situation { request: &input.text, doing: live.text(i), next: rest, screen: crate::ahead::screen(last_snap.as_ref()) });
+                                        ahead.start(&self.eye, &cfg, Situation { request: &input.text, doing: live.text(i), next: rest, later: &[], advice_only: false, screen: crate::ahead::screen(last_snap.as_ref()) });
                                     }
                                     continue;
                                 }
@@ -2552,7 +2554,8 @@ impl AgentHarness {
                             } else if let (SteerSignal::Part, Some(i)) = (ev.signal, thinking) {
                                 steer_rx.tell(&mut live, input.utterance);
                                 if let Some(n) = live.after(i, Some(&self.executor.apps)) {
-                                    ahead.start(&self.eye, &cfg, Situation { request: live.so_far(n), doing: live.text(i), next: live.text(n), screen: crate::ahead::screen(last_snap.as_ref()) });
+                                    let later = live.rest_after(i, Some(&self.executor.apps));
+                            ahead.start(&self.eye, &cfg, Situation { request: live.so_far(n), doing: live.text(i), next: live.text(n), later: &later, advice_only: false, screen: crate::ahead::screen(last_snap.as_ref()) });
                                 }
                             } else if ev.source == SteerSource::DomChange {
                                 dom_changed_mid_turn = true;
@@ -2800,13 +2803,13 @@ impl AgentHarness {
                         let said = thinking.map_or(input.text.clone(), |i| live.text(i).to_string());
                         let said = with_earlier(&prior_history, &said).map_or(said, |(whole, _)| whole);
                         // Both helpers share one program there, which does one thing at a time.
-                        if cfg.screen_watcher && !cfg.provider.is_byok() && proof.is_needed(&said, &summary) { ahead.cancel(); }
+                        if cfg.screen_watcher && !cfg.provider.is_byok() && proof.is_needed(&said, &summary) { ahead.stop(); }
                         match self.prove(&mut proof, steer_rx, &cfg, &run_id, step, &said, &summary, &mut drawn, &input).await {
                             Proved::Yes(say) => summary = say,
                             Proved::GaveUp(say) => { summary = say; gave_up = true; }
                             Proved::No(note) => {
                                 recovery_note = note;
-                                ahead.cancel();
+                                ahead.failed();
                                 trouble = true;
                                 last_snap = None;
                                 continue;
@@ -2982,14 +2985,20 @@ impl AgentHarness {
                     if let Some(i) = thinking {
                         steer_rx.tell(&mut live, input.utterance);
                         if let Some(n) = live.after(i, Some(&self.executor.apps)) {
-                            ahead.start(&self.eye, &cfg, Situation { request: live.so_far(n), doing: live.text(i), next: live.text(n), screen: crate::ahead::screen(last_snap.as_ref()) });
+                            let later = live.rest_after(i, Some(&self.executor.apps));
+                            ahead.start(&self.eye, &cfg, Situation { request: live.so_far(n), doing: live.text(i), next: live.text(n), later: &later, advice_only: false, screen: crate::ahead::screen(last_snap.as_ref()) });
                         }
                     } else if input.is_final && !ready_made && !batch_steps.iter().any(|s| s.tool == "done")
                         && batch_steps.iter().any(|s| matches!(s.tool.as_str(), "open_url" | "open_app" | "switch_tab" | "wait" | "click"))
                         && buadive_core::speech::parts(&input.text).iter().filter(|p| p.asks).count() > 1
                     {
                         let doing: String = batch_steps.iter().map(|s| format!("{} {}; ", s.tool, s.args)).collect::<String>().chars().take(700).collect();
-                        ahead.start(&self.eye, &cfg, Situation { request: &input.text, doing: &doing, next: WHAT_IS_LEFT, screen: crate::ahead::screen(last_snap.as_ref()) });
+                        ahead.start(&self.eye, &cfg, Situation { request: &input.text, doing: &doing, next: WHAT_IS_LEFT, later: &[], advice_only: false, screen: crate::ahead::screen(last_snap.as_ref()) });
+                    } else if !ready_made && !drafting && !batch_steps.iter().any(|s| s.tool == "done") && !batch_steps.is_empty() {
+                        // The plan does not finish the request, so there will be another look at it.
+                        // Meanwhile the second AI thinks about how the rest is done.
+                        let doing: String = batch_steps.iter().map(|s| format!("{} {}; ", s.tool, s.args)).collect::<String>().chars().take(700).collect();
+                        ahead.start(&self.eye, &cfg, Situation { request: &input.text, doing: &doing, next: WHAT_IS_LEFT, later: &[], advice_only: true, screen: crate::ahead::screen(last_snap.as_ref()) });
                     }
                     // Don't transform outlines independently of subsequent bucket fills.
                     if batch_steps.iter().skip_while(|s| s.tool != "draw_strokes").skip(1)
@@ -3388,14 +3397,14 @@ impl AgentHarness {
                         if planned.tool == "done" && !continuous_mode && pinned_hwnd.is_none() {
                             let claim = planned.args["summary"].as_str().unwrap_or("Pronto.").to_string();
                             // Both helpers share one program there, which does one thing at a time.
-                            if cfg.screen_watcher && !cfg.provider.is_byok() && proof.is_needed(&said, &claim) { ahead.cancel(); }
+                            if cfg.screen_watcher && !cfg.provider.is_byok() && proof.is_needed(&said, &claim) { ahead.stop(); }
                             match self.prove(&mut proof, steer_rx, &cfg, &run_id, step, &said, &claim, &mut drawn, &input).await {
                                 Proved::Yes(say) => planned.args = serde_json::json!({"summary": say}),
                                 Proved::GaveUp(say) => { planned.args = serde_json::json!({"summary": say}); gave_up = true; }
                                 Proved::No(note) => {
                                     batch_reports.push("- done not accepted, see YOUR EYES.".into());
                                     recovery_note = note;
-                                ahead.cancel();
+                                ahead.failed();
                                     trouble = true;
                                     batch_failed = true;
                                     if from_memory { self.recipes.forget(asked_for.as_deref()); }
@@ -3856,7 +3865,7 @@ impl AgentHarness {
                                     Proved::GaveUp(say) => { part_done = Some(say); gave_up = true; }
                                     Proved::No(note) => {
                                         recovery_note = note;
-                                ahead.cancel();
+                                ahead.failed();
                                         trouble = true;
                                         last_snap = None;
                                         continue;
@@ -3883,7 +3892,7 @@ impl AgentHarness {
                             thinking = None;
                         }
                     } else if batch_failed {
-                        ahead.cancel();
+                        ahead.failed();
                     }
                 }
             }

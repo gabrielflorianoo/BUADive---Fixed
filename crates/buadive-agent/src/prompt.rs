@@ -67,6 +67,15 @@ pub struct Guide {
 /// Details for one kind of work. They go with a request only when it is about that.
 pub const GUIDES: &[Guide] = &[
     Guide {
+        name: "PLAYER",
+        words: &["volume", "som", "audio", "legenda", "velocidade", "subtitles", "speed", "louder", "quieter"],
+        fronts: &[],
+        text: r##"Sound, subtitles and speed of a video or song on a page.
+- They belong to the player on the page, not to Windows: for "o som do vídeo" don't use the volume keys.
+- Use the player's own control. YouTube, with the player focused: up and down arrows change the volume by 5%, m mutes, c toggles subtitles.
+- If the control can't be reached, open the browser console with ctrl+shift+j, run document.querySelector('video').volume = 0.3 (from 0 to 1) or .playbackRate = 1.5, and close it with ctrl+shift+j."##,
+    },
+    Guide {
         name: "CANVAS",
         words: &["desenh", "pinta", "pinte", "color", "rabisc", "diagram", "fluxogram", "draw", "sketch", "paint", "illustrat", "excalidraw", "figma", "canva", "blender", "whiteboard", "quadro", "flowchart", "circulo", "retangulo", "circle", "rectangle"],
         fronts: &["paint", "excalidraw", "figma", "tldraw", "miro", "canva", "whiteboard", "photopea", "photoshop", "krita", "gimp", "blender", "draw.io", "diagrams.net", "lucidchart", "illustrator"],

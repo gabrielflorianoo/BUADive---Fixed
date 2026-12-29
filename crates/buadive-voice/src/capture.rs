@@ -1062,7 +1062,8 @@ fn commands_that_change_the_view_run_as_they_are_said() {
     let mut o = Opening::default();
     assert_eq!(o.next("aumenta o volume e depois abre o spotify", true).as_deref(), Some("aumenta o volume"));
     // One word may become anything, and what writes or destroys always waits.
-    for live in ["desce", "cola o texto", "fecha a aba", "salva o arquivo", "aperta enter", "volta a página", "minimiza a janela"] {
+    // "Abaixa o som" may go on with "do vídeo".
+    for live in ["desce", "abaixa o som", "aumenta o volume", "cola o texto", "fecha a aba", "salva o arquivo", "aperta enter", "volta a página", "minimiza a janela"] {
         let mut o = Opening::default();
         o.unchanged = 20;
         assert_eq!(o.next(live, true), None, "{live}");

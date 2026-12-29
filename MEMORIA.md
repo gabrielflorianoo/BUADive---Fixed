@@ -67,6 +67,17 @@ A integração nativa carrega `libvosk.dll` diretamente pelo nome da DLL e receb
 - `crates/buadive-cursor/src/reply.rs`: balão com a resposta escrita, fora das capturas, desligável em Settings > Controls.
 - Testado no Wine com Bloco de Notas, WordPad e uma janela que imita o Paint clássico. Não testado no Paint, Discord e Brave reais. Rodar `dive2_loopback` com `--test-threads=1` quando houver tela, pois os testes disputam a mesma janela.
 
+## Segunda IA em fila e "como fazer" (29/12/2026, tarde)
+
+- Pedido do usuário: a segunda IA deve preparar tudo o que falta, entregar cada parte assim que ficar pronta e ensinar a primeira a fazer o que ela não sabe (ele não conseguiu que baixasse o som de um vídeo sem mandar usar o console).
+- `ahead.rs`: um pedido para todas as partes que faltam, uma linha JSON por parte, lida conforme chega. `"steps"` roda sozinho; `"how"` vira conselho. Parte além da primeira só roda sozinha se apenas abre algo. Parte que a primeira IA já começou nunca roda depois, só vira conselho.
+- Quando o primeiro plano não encerra o pedido, a segunda IA pensa no resto só como conselho (`advice_only`), uma vez por pedido e de novo depois de uma falha. Ninguém espera por conselho.
+- A segunda IA explica com o que sabe. Não pesquisa na internet.
+- Guia `PLAYER` em `prompt.rs`: som, legenda e velocidade de vídeo são do player, não do Windows.
+- Volume não roda no meio da frase quando é a última coisa dita, porque "abaixa o som" pode continuar com "do vídeo".
+- Risco conhecido: duas IAs perguntando ao mesmo tempo já atrasaram a principal (veja o observador). Se o programa ficar mais lento, desligar o `think_ahead`.
+- Não testado no PC nem com as IAs de verdade.
+
 ## Fazer mais durante a fala e lembrar o que fez (29/12/2026)
 
 - Pedido do usuário: só abrir um app acontecia na hora; o resto esperava a frase acabar. Ele também quer que o agente lembre o que está fazendo e o que já fez.
