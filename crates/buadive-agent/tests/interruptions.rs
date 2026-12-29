@@ -100,6 +100,8 @@ async fn exercise_interrupt(hwnd: isize, scenario: Scenario) {
     cfg.byok.openai_base_url = format!("http://{}", listener.local_addr().unwrap());
     cfg.byok.openai_api_key = "sandbox".into();
     cfg.animate_cursor = false;
+    // The script counts the questions of the acting agent only.
+    cfg.think_ahead = false;
 
     let server = async {
         let requests = match scenario {
@@ -136,7 +138,7 @@ async fn exercise_interrupt(hwnd: isize, scenario: Scenario) {
                 0 => json!({"steps":[{"tool":"list_apps","args":{"query":"calculator"}},
                     {"tool":"wait","args":{"wait_for":"IMPOSSIBLE_TEST_MARKER","ms":30000}}]}),
                 1 => {
-                    assert!(prompt.contains("USER GOAL: Check the second item"));
+                    assert!(prompt.contains("USER GOAL: Check the second item"), "{prompt}");
                     match scenario {
                         Scenario::Nested => hub.send(event(3, "Check the third item")),
                         Scenario::Discard => hub.send(event(3, "Scratch that")),
@@ -147,7 +149,7 @@ async fn exercise_interrupt(hwnd: isize, scenario: Scenario) {
                     continue;
                 }
                 _ => {
-                    assert!(prompt.contains("USER GOAL: Check the third item"));
+                    assert!(prompt.contains("USER GOAL: Check the third item"), "{prompt}");
                     json!({"steps":[{"tool":"done","args":{"summary":"Third item checked"}}]})
                 }
             };
