@@ -25,6 +25,8 @@ struct ByokSession {
 /// Anthropic, and Gemini REST APIs.
 pub struct WarmByokClient {
     http: reqwest::Client,
+    /// When the connection to the model was last used or opened.
+    used: std::sync::Mutex<Option<Instant>>,
     sessions: Arc<Mutex<HashMap<ProviderKind, ByokSession>>>,
     cancel_notify: Arc<Notify>,
 }
@@ -38,7 +40,12 @@ impl Default for WarmByokClient {
 impl WarmByokClient {
     pub fn new() -> Self {
         let http = reqwest::Client::builder()
-            .pool_idle_timeout(Duration::from_secs(90))
+            // One connection for everything, kept open between two requests of the user. Opening one
+            // costs three round trips, and without HTTP/2 every interrupted answer closed it.
+            .pool_idle_timeout(Duration::from_secs(600))
+            .http2_keep_alive_interval(Duration::from_secs(20))
+            .http2_keep_alive_timeout(Duration::from_secs(5))
+            .http2_keep_alive_while_idle(true)
             .pool_max_idle_per_host(4)
             .tcp_keepalive(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(10))
@@ -47,9 +54,32 @@ impl WarmByokClient {
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             http,
+            used: std::sync::Mutex::new(None),
             sessions: Arc::new(Mutex::new(HashMap::new())),
             cancel_notify: Arc::new(Notify::new()),
         }
+    }
+
+    /// Opens the connection while the user is still speaking, if it may have been closed since.
+    pub async fn open_connection(&self, kind: &ProviderKind, byok: &ByokConfig) {
+        let base = match kind {
+            ProviderKind::OpenCodeGo => crate::opencode_go::BASE,
+            ProviderKind::OpenAiByok if byok.openai_base_url.trim().is_empty() => "https://api.openai.com/v1",
+            ProviderKind::OpenAiByok => byok.openai_base_url.trim(),
+            ProviderKind::AnthropicByok if byok.anthropic_base_url.trim().is_empty() => "https://api.anthropic.com",
+            ProviderKind::AnthropicByok => byok.anthropic_base_url.trim(),
+            _ => return,
+        };
+        {
+            let mut used = self.used.lock().unwrap_or_else(|e| e.into_inner());
+            // A server on this computer needs no time to connect.
+            if used.is_some_and(|at| at.elapsed() < Duration::from_secs(45)) || !base.starts_with("https://") {
+                return;
+            }
+            *used = Some(Instant::now());
+        }
+        // Whatever it answers, the connection is there now. Nothing about the user is sent.
+        let _ = self.http.head(base).header(reqwest::header::USER_AGENT, crate::opencode_go::USER_AGENT).timeout(Duration::from_secs(5)).send().await;
     }
 
     pub fn cancel_inflight(&self) {
@@ -98,6 +128,7 @@ impl WarmByokClient {
         delta_tx: Option<mpsc::UnboundedSender<TurnDelta>>,
     ) -> Result<TurnResponse> {
         let started = Instant::now();
+        *self.used.lock().unwrap_or_else(|e| e.into_inner()) = Some(started);
         let (history, session) = {
             let mut guard = self.sessions.lock().await;
             let entry = guard.entry(kind.clone()).or_default();
@@ -431,17 +462,26 @@ async fn read_sse_or_json(
 
     let mut text = String::new();
     let mut thoughts = String::new();
-    let mut buf = String::new();
+    // Bytes, because "ã" may arrive in two pieces.
+    let mut raw: Vec<u8> = Vec::new();
 
     while let Some(chunk) = resp.chunk().await? {
-        buf.push_str(&String::from_utf8_lossy(&chunk));
-        while let Some(nl) = buf.find('\n') {
-            let line = buf[..nl].trim().to_string();
-            buf.drain(..=nl);
+        raw.extend_from_slice(&chunk);
+        while let Some(nl) = raw.iter().position(|b| *b == b'\n') {
+            let line = String::from_utf8_lossy(&raw[..nl]).trim().to_string();
+            raw.drain(..=nl);
             let Some(data) = line.strip_prefix("data:").map(str::trim) else {
                 continue;
             };
-            if data.is_empty() || data == "[DONE]" {
+            if data == "[DONE]" {
+                // The answer is complete. Some servers keep the line open a while longer, and it is
+                // read to its end elsewhere so that the connection can be used again.
+                tokio::spawn(async move {
+                    let _ = tokio::time::timeout(Duration::from_secs(5), async { while let Ok(Some(_)) = resp.chunk().await {} }).await;
+                });
+                return Ok((text, thoughts));
+            }
+            if data.is_empty() {
                 continue;
             }
             let Ok(evt) = serde_json::from_str::<Value>(data) else {
@@ -452,7 +492,8 @@ async fn read_sse_or_json(
     }
 
     // Drain any final line without trailing newline
-    if let Some(data) = buf.trim().strip_prefix("data:").map(str::trim) {
+    let rest = String::from_utf8_lossy(&raw).into_owned();
+    if let Some(data) = rest.trim().strip_prefix("data:").map(str::trim) {
         if !data.is_empty() && data != "[DONE]" {
             if let Ok(evt) = serde_json::from_str::<Value>(data) {
                 consume_sse_event(&evt, vendor, &mut text, &mut thoughts, delta_tx);
@@ -742,6 +783,32 @@ mod tests {
         assert!(reqs[0].contains("BASE64DATA") && reqs[0].contains("\"reasoning_effort\":\"none\""));
         assert!(!reqs[1].contains("BASE64DATA") && reqs[1].contains("NO PICTURE") && reqs[1].contains("\"reasoning_effort\":\"low\""));
         assert!(!reqs[2].to_ascii_lowercase().contains("x-opencode-session"), "nobody else gets it");
+    }
+
+    #[tokio::test]
+    async fn an_answer_counts_once_it_is_complete_and_letters_may_arrive_in_pieces() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut seen = [0u8; 8192];
+            let _ = sock.read(&mut seen).await;
+            let event = "data: {\"choices\":[{\"delta\":{\"content\":\"não\"}}]}\n\ndata: [DONE]\n\n".as_bytes();
+            let half = event.iter().position(|b| *b >= 0x80).unwrap() + 1;
+            let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n").await;
+            for piece in [&event[..half], &event[half..]] {
+                let _ = sock.write_all(piece).await;
+                let _ = sock.flush().await;
+                tokio::time::sleep(Duration::from_millis(60)).await;
+            }
+            // The server does not hang up.
+            tokio::time::sleep(Duration::from_secs(4)).await;
+        });
+        let ask = TurnRequest { system_prompt: "S".into(), prompt: "p".into(), images: vec![], model: "m".into(), effort: ReasoningEffort::Low, new_session: true };
+        let begun = Instant::now();
+        assert_eq!(WarmByokClient::new().send_chat(&base, "k", None, &ask, &[], None).await.unwrap().0, "não");
+        assert!(begun.elapsed() < Duration::from_secs(2), "{:?}", begun.elapsed());
     }
 
     #[tokio::test]

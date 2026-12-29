@@ -366,6 +366,14 @@ impl ProviderEngine {
         Ok(())
     }
 
+    /// Has the connection to a model on the internet open before the first question needs it.
+    pub fn open_connection(&self, kind: &ProviderKind, byok: &ByokConfig) {
+        if kind.is_byok() {
+            let (client, kind, byok) = (self.warm_byok.clone(), kind.clone(), byok.clone());
+            tokio::spawn(async move { client.open_connection(&kind, &byok).await });
+        }
+    }
+
     /// Pre-warms a persistent provider process in the background.
     pub async fn warm_up(&self, kind: ProviderKind) -> Result<()> {
         if matches!(kind, ProviderKind::Codex) {

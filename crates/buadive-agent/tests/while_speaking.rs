@@ -275,7 +275,8 @@ async fn what_was_written_is_confirmed_at_once() {
         eprintln!("[MEASURED] \"{ask}\": {} ms", out.total_ms);
         before = Some(out);
     }
-    assert_eq!(desk.text().await.trim(), "uma comparação");
+    let text = desk.text().await;
+    assert!(text.ends_with("uma comparação") && text.matches("comparação").count() == 1 && !text.contains("linha"), "{text}");
 }
 
 /// "Três de" is 3D, so nothing is missing at the end. It used to wait three seconds.

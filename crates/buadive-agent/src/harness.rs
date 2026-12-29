@@ -410,6 +410,7 @@ impl AgentHarness {
             Some(_) => self.prepare_for_activation(cfg).await,
             None => {
                 let providers = self.providers.for_account(cfg.account_id(&cfg.provider));
+                providers.open_connection(&cfg.provider, cfg.api());
                 let screen = self.preparer.snapshot(
                     &self.executor.uia,
                     Duration::from_millis(crate::prepare::SNAPSHOT_FRESH_MS),

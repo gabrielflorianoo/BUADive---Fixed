@@ -84,6 +84,7 @@ impl SessionPreparer {
     {
         let started = Instant::now();
         let ttl = Duration::from_secs(cfg.readiness_ttl_secs.max(15));
+        providers.open_connection(&cfg.provider, cfg.api());
         let snap_fut = async {
             if skip_snapshot {
                 return None;
