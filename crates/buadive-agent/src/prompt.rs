@@ -35,6 +35,7 @@ clipboard_read {} | clipboard_write {text,paste?,x?,y?} paste:true for long text
 clipboard_copy_files {paths,paste?,as_image?} | drag_drop {from_id|from_name,to_window?,to_id?,to_x?,to_y?}
 snippet {window?,crop?:"photo|canvas|content",name?,id?,x?,y?,width?,height?,max_width?,attach?,copy_to_clipboard?,save_path?} cuts out a picture and copies it
 screenshot {resolution?,copy_to_clipboard?,save_path?} only when the USER wants one to keep or share
+recall {back} shows you an earlier picture of the screen again (1 = the one before the newest)
 annotate_screen {id|name,label,color?,duration_ms?,items?:[{type:"box|circle|arrow|line|label",...}]} | clear_annotations {}
 drag {from_x,from_y,to_x,to_y|dx,dy,button?,modifiers?,duration_ms?} | hold_key {key,duration_ms} | relative_move {dx,dy,duration_ms?}
 draw_strokes {strokes?:[[[x,y],...]],shapes?,smooth?} | fill_drawing {color,areas:[1,2]|"all"}

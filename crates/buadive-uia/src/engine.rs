@@ -641,6 +641,8 @@ fn build_cache_request(automation: &IUIAutomation) -> Result<IUIAutomationCacheR
 
 /// Links and list rows that are listed beyond the cap asked for.
 const EXTRA_ROWS: usize = 30;
+/// Largest side of an unnamed item that takes the name of its text.
+const ICON: i32 = 100;
 
 fn capture_window_snapshot(
     automation: &IUIAutomation,
@@ -730,6 +732,8 @@ fn capture_window_snapshot(
         let general_cap = max_nodes.saturating_sub(reserve_for_controls + reserve_for_compose);
         let control_cap = max_nodes.saturating_sub(reserve_for_compose);
         let mut extra_rows = 0usize;
+        // An icon that waits for the text inside it to give it a name.
+        let mut unnamed: Option<(UiNode, IUIAutomationElement, Rect)> = None;
 
         for i in 0..len {
             if nodes.len() >= max_nodes + EXTRA_ROWS {
@@ -738,7 +742,25 @@ fn capture_window_snapshot(
             let Ok(elem) = (unsafe { arr.GetElement(i) }) else {
                 continue;
             };
-            if let Some((node, rect)) = extract_node(&elem, idx, &win_info.rect) {
+            if let Some((mut node, mut rect)) = extract_node(&elem, idx, &win_info.rect) {
+                // Icons in a rail, such as Discord's servers, have no name of their own, only a
+                // hidden text inside. Without this they were missing from the list.
+                let mut elem = elem;
+                if node.role == "item" && node.name.is_empty() && !node.has_focus && rect.width() <= ICON && rect.height() <= ICON {
+                    unnamed = Some((node, elem, rect));
+                    continue;
+                }
+                let mut named_by_text = false;
+                if let Some((mut item, item_elem, item_rect)) = unnamed.take() {
+                    let inside = rect.left < item_rect.right && rect.right > item_rect.left && rect.top < item_rect.bottom && rect.bottom > item_rect.top;
+                    if inside && node.role == "text" && !node.name.is_empty() {
+                        item.id = node.id;
+                        item.name = node.name;
+                        (node, elem, rect, named_by_text) = (item, item_elem, item_rect, true);
+                    } else if inside {
+                        unnamed = Some((item, item_elem, item_rect));
+                    }
+                }
                 let is_compose_or_primary = node.has_focus
                     || matches!(node.role.as_str(), "edit" | "combo" | "doc")
                     || (node.role == "btn" && is_primary_action_name(&node.name));
@@ -800,7 +822,7 @@ fn capture_window_snapshot(
                 }
 
                 // Cap repetitive list/grid `item` rows so sidebars leave room for the active conversation/page
-                if node.role == "item" && !node.has_focus {
+                if node.role == "item" && !node.has_focus && !named_by_text {
                     if node.name.is_empty() || item_count >= max_list_items {
                         continue;
                     }
@@ -1081,7 +1103,8 @@ fn extract_node(elem: &IUIAutomationElement, idx: usize, win_rect: &Rect) -> Opt
         {
             return None;
         }
-        if name.is_empty() && automation_id.is_empty() && value.is_none() && actions.is_empty() {
+        // An item without a name may still get one from its text.
+        if name.is_empty() && automation_id.is_empty() && value.is_none() && actions.is_empty() && role != "item" {
             return None;
         }
 

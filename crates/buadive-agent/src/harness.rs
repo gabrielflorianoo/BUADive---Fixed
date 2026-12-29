@@ -767,6 +767,15 @@ impl AgentHarness {
         let mut pictures = crate::eye::Pictures::default();
         // Where the last picture was taken: left, top, width and height of that part of the screen.
         let mut sight: Option<[i32; 4]> = None;
+        // Where the last click went, and whether a step ran since the last picture.
+        let mut clicked_at: Option<(i32, i32)> = None;
+        let mut acted = false;
+        // An earlier picture that the model asked to see again.
+        let mut recall: Option<usize> = None;
+        // A click was held back once because its place had changed.
+        let mut held_back = false;
+        // This request has a picture that a later one can be compared with.
+        let mut looked = false;
         // What the picture on the clipboard shows.
         let mut copied_picture: Option<String> = None;
         let mut recent_actions: Vec<String> = resume
@@ -1905,13 +1914,35 @@ impl AgentHarness {
             if needs_session || cfg.provider.is_byok() || !ProviderEngine::capabilities(&cfg.provider).supports_persistent_session {
                 pictures.forget();
             }
-            if let Some(snap) = last_snap.as_ref().filter(|s| !ready_made && cfg.screen_watcher && pinned_hwnd.is_none() && pending_images.is_empty()
-                && !is_canvas_app_snap(s) && !buadive_uia::is_self_window(&s.window))
-            {
+            let shows = last_snap.as_ref().filter(|s| !ready_made && cfg.screen_watcher && pinned_hwnd.is_none() && pending_images.is_empty()
+                && !is_canvas_app_snap(s) && !buadive_uia::is_self_window(&s.window)).map(|s| s.window.hwnd);
+            // What a step set off may still be loading. The list of elements is read again if so.
+            if let Some(hwnd) = shows.filter(|_| std::mem::take(&mut acted)) {
+                if crate::eye::settle(hwnd).await {
+                    if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await { last_snap = Some(fresh); }
+                }
+            }
+            if recall.is_some() {
+                pictures.forget();
+            }
+            if let Some(snap) = last_snap.as_ref().filter(|_| shows.is_some()) {
                 match pictures.view(snap.window.hwnd) {
-                    crate::eye::View::New(shot) => {
+                    crate::eye::View::New(shot, print) => {
                         auto_shot_note.push_str(&crate::eye::picture_note(&shot));
                         sight = Some([shot.orig_left, shot.orig_top, shot.orig_width, shot.orig_height]);
+                        let time_matters = crate::changes::asks_about_time(&input.text);
+                        let added = self.eye.album().add(shot.clone(), print, Some(snap), clicked_at, time_matters);
+                        if !added.note.is_empty() {
+                            self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision, "Screen since the last look", &added.note));
+                        }
+                        auto_shot_note.push_str(&added.note);
+                        let again = recall.take().and_then(|back| self.eye.album().earlier(back)).map(|(old, ago)| (old, format!("the screen {ago}s ago that you asked for")));
+                        if let Some((old, what)) = again.or_else(|| added.before.filter(|_| looked).map(|old| (old, "the screen before your last step".to_string()))) {
+                            auto_shot_note.push_str(&format!("[TWO PICTURES]: the first is {what}, the second is NOW. \"at\" always means a place in the second.\n"));
+                            screenshot_bytes_total += old.base64_data.len() as u64;
+                            pending_images.push(ChatImage { mime_type: old.mime_type, base64_data: old.base64_data });
+                        }
+                        looked = true;
                         screenshot_bytes_total += shot.base64_data.len() as u64;
                         pending_images.push(ChatImage { mime_type: shot.mime_type, base64_data: shot.base64_data });
                         watched = true;
@@ -3252,6 +3283,28 @@ impl AgentHarness {
                                 break;
                             }
                         }
+                        if planned.tool == "recall" {
+                            recall = Some(planned.args["back"].as_u64().unwrap_or(1).clamp(1, 29) as usize);
+                            progress.observe(&planned, false);
+                            batch_reports.push("- recall: the earlier picture comes with the next look.".into());
+                            continue;
+                        }
+                        // The place was chosen on a picture. If it looks different now, look again
+                        // instead of clicking whatever came there.
+                        let place = planned.args["x"].as_i64().zip(planned.args["y"].as_i64())
+                            .filter(|_| planned.tool == "click").map(|(x, y)| (x as i32, y as i32));
+                        if let Some((x, y)) = place {
+                            if idx == 0 && streamed_actions_in_turn == 0 && watched && !ready_made && !held_back && self.eye.album().moved_at(x, y) {
+                                held_back = true;
+                                batch_failed = true;
+                                self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision,
+                                    "Not clicked, that place changed while the model was deciding", &said).with_tool(&planned.tool, planned.args.clone()));
+                                batch_reports.push("- click not run: the screen at that place changed while you were deciding. Look at the new picture.".into());
+                                acted = true;
+                                break;
+                            }
+                            held_back = false;
+                        }
                         // Pictures are the watcher's job. One to keep or share is still taken here.
                         let to_keep = planned.args["copy_to_clipboard"] == true || planned.args["save_path"].is_string();
                         if planned.tool == "screenshot" && cfg.screen_watcher && pinned_hwnd.is_none() && !to_keep
@@ -3636,6 +3689,17 @@ impl AgentHarness {
                                     self.traces.update_metrics(&run_id, |m| m.first_effect_ms = Some(e_ms));
                                 }
                                 owed = crate::pace::expected(&planned.args);
+                                acted = true;
+                                if planned.tool == "click" {
+                                    let named = || planned.args["name"].as_str().or(planned.args["id"].as_str())
+                                        .and_then(|n| last_snap.as_ref()?.find_node(planned.args["id"].as_str(), Some(n))).map(|n| n.center());
+                                    clicked_at = place.or_else(named);
+                                    // A click by place that did nothing was aimed badly, so the next
+                                    // question gets more thought.
+                                    if place.is_some() && exec.output.contains("no visual screen change") {
+                                        trouble = true;
+                                    }
+                                }
                                 // Toolbars of canvas programs stay where they are.
                                 unseen = !observe_after && !in_static_canvas;
                                 let opened = crate::pace::opens(&planned.tool);

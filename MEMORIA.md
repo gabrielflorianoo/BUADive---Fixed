@@ -67,6 +67,16 @@ A integração nativa carrega `libvosk.dll` diretamente pelo nome da DLL e receb
 - `crates/buadive-cursor/src/reply.rs`: balão com a resposta escrita, fora das capturas, desligável em Settings > Controls.
 - Testado no Wine com Bloco de Notas, WordPad e uma janela que imita o Paint clássico. Não testado no Paint, Discord e Brave reais. Rodar `dive2_loopback` com `--test-threads=1` quando houver tela, pois os testes disputam a mesma janela.
 
+## Histórico de telas e aviso do que mudou (29/12/2026, à tarde)
+
+- Segundo relato de cliques errados ("abra o grupo PF", Discord). No registro: ícones de servidor fora da lista, pontaria ruim na foto sem raciocínio, e um clique que abriu o servidor certo seguido de outro, decidido com a foto da tela antiga, que saiu dele.
+- Pedido do usuário: comparar os pixels sem outra IA, guardar 30 telas, avisar a IA do que mudou e ignorar coisas como o relógio, salvo quando o horário importa.
+- `changes.rs` descreve a mudança (pixels e nomes dos elementos). `eye::Album` guarda 30 fotos em memória e em `logs/screens` (01.jpg a 30.jpg). A IA recebe a tela de antes e a de agora, um histórico em texto e a ferramenta `recall {"back":N}`.
+- `eye::settle` espera a tela parar depois de um passo (até 1,5 s) e relê a lista se ela se mexeu.
+- Clique por posição não roda se aquele lugar mudou enquanto a IA pensava (uma vez). Se não mudar nada na tela, a próxima pergunta leva raciocínio.
+- Ícones sem nome (servidores do Discord) recebem o nome do texto escondido dentro deles (`engine.rs`). É hipótese: o UIA do Discord não foi inspecionado.
+- Não testado no PC.
+
 ## Cliques errados (29/12/2026, à tarde)
 
 - Relato do usuário: "sempre que peço para clicar em alguma coisa, ela clica errado". O `latest-trace.md` mostrou "Clique naquele grupo do Pel" no Discord: nenhuma conversa na lista de elementos, clique por coordenada tirada da foto, sem raciocínio, e a tela não mudou.

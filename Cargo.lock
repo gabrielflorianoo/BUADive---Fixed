@@ -175,6 +175,7 @@ name = "buadive-agent"
 version = "2.0.1"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "buadive-core",
  "buadive-cursor",
  "buadive-providers",

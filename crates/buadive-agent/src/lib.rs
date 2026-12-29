@@ -3,6 +3,7 @@ mod bot;
 mod search;
 mod agenda;
 mod ahead;
+mod changes;
 mod drawing;
 mod local;
 mod guard;

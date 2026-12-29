@@ -20,7 +20,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::changes::{self, Facts, Item, Size};
 use crate::harness::AgentHarness;
+use base64::Engine as _;
+use buadive_uia::UiSnapshot;
 
 const TICK: Duration = Duration::from_millis(700);
 /// A look in progress is dropped this soon after a task starts.
@@ -148,7 +151,7 @@ pub(crate) fn under_bar(frame: &ScreenPrint) -> u64 {
 
 /// What the acting agent gets to see before its next decision.
 pub(crate) enum View {
-    New(ScreenshotResult),
+    New(ScreenshotResult, ScreenPrint),
     Unchanged,
     Hidden,
 }
@@ -180,8 +183,128 @@ impl Pictures {
         }
         let size = if std::mem::take(&mut self.larger) { ScreenResolution::P720 } else { ScreenResolution::P480 };
         let Ok(shot) = capture_screenshot(size, ScreenshotScope::Window, &[]) else { return View::Hidden };
-        self.sent = Some(now);
-        View::New(shot)
+        self.sent = Some(now.clone());
+        View::New(shot, now)
+    }
+}
+
+/// Pictures kept, and how many of them are summed up for the model.
+const KEEP: usize = 30;
+const HISTORY: usize = 6;
+/// How long the screen has to hold still before a picture, and how long that is waited for.
+const STILL_EVERY: Duration = Duration::from_millis(150);
+const STILL_TIMES: usize = 3;
+const STILL_LIMIT: Duration = Duration::from_millis(1500);
+
+/// Waits until what a step set off has stopped moving. A page that is still loading gives a
+/// picture of the page before, and the agent then thinks that its click failed. True if it moved.
+pub(crate) async fn settle(hwnd: isize) -> bool {
+    let Some(mut last) = ScreenPrint::capture(hwnd) else { return false };
+    let (started, mut still, mut moved) = (Instant::now(), 0, false);
+    while still < STILL_TIMES && started.elapsed() < STILL_LIMIT {
+        tokio::time::sleep(STILL_EVERY).await;
+        let Some(now) = ScreenPrint::capture(hwnd) else { break };
+        if (now.changed_tiles(&last) & !under_bar(&now)).count_ones() <= 2 {
+            still += 1;
+        } else {
+            (still, moved) = (0, true);
+        }
+        last = now;
+    }
+    moved
+}
+
+struct Frame {
+    shot: ScreenshotResult,
+    print: ScreenPrint,
+    title: String,
+    items: Vec<Item>,
+    at: Instant,
+    /// What had changed when it was taken.
+    told: String,
+}
+
+/// What the album says about a picture just added.
+pub(crate) struct Added {
+    pub note: String,
+    /// The picture before it, if something that matters changed since.
+    pub before: Option<ScreenshotResult>,
+}
+
+/// The last pictures, and what changed from one to the next. They stay in memory and, to find
+/// out later why a click went wrong, in `logs/screens` next to the settings, 30 files at most.
+#[derive(Default)]
+pub(crate) struct Album {
+    frames: VecDeque<Frame>,
+    added: usize,
+}
+
+impl Album {
+    /// `aim`: where the agent clicked last.
+    pub(crate) fn add(&mut self, shot: ScreenshotResult, print: ScreenPrint, snap: Option<&UiSnapshot>, aim: Option<(i32, i32)>, time_matters: bool) -> Added {
+        let title = window_title(print.hwnd);
+        let items: Vec<Item> = snap.map_or_else(Vec::new, |s| {
+            s.nodes.iter().filter(|n| n.is_interactive() && !n.name.trim().is_empty())
+                .map(|n| Item { name: n.name.trim().to_string(), at: n.center() }).collect()
+        });
+        self.frames.retain(|f| f.at.elapsed() < REMEMBER);
+        let (mut told, mut note, mut before) = ("first look".to_string(), String::new(), None);
+        if let Some(last) = self.frames.back() {
+            let aim = aim.map_or(0, |(x, y)| print.tiles_under((x - 6, y - 6, x + 6, y + 6)));
+            let facts = Facts {
+                title_before: &last.title, title: &title,
+                tiles: print.changed_tiles(&last.print) & !under_bar(&print),
+                aim, before: &last.items, now: &items, time_matters,
+            };
+            let (size, said) = changes::tell(&facts);
+            let ago = last.at.elapsed().as_secs();
+            note = match size {
+                Size::Nothing => format!("[SCREEN CHANGE since the look {ago}s ago]: NONE, {said}. If your last step should have changed something, it did not work: don't repeat it the same way.\n"),
+                Size::Part => format!("[SCREEN CHANGE since the look {ago}s ago]: {said}. Check that this is what your step should have done.\n"),
+                Size::Whole => format!("[BIG SCREEN CHANGE since the look {ago}s ago]: {said}. Places seen before are not valid any more.\n"),
+            };
+            if size != Size::Nothing {
+                before = Some(last.shot.clone());
+            }
+            told = said;
+            let skip = self.frames.len().saturating_sub(HISTORY);
+            let history: Vec<String> = self.frames.iter().skip(skip)
+                .map(|f| format!("{}s ago \"{}\": {}", f.at.elapsed().as_secs(), f.title.chars().take(40).collect::<String>(), f.told.chars().take(120).collect::<String>()))
+                .collect();
+            note += &format!("[SCREEN HISTORY, oldest first]: {}. To see one of the last {} pictures again: recall {{\"back\":N}}, 1 being the one before this.\n", history.join(" | "), self.frames.len());
+        }
+        self.save(&shot);
+        self.frames.push_back(Frame { shot, print, title, items, at: Instant::now(), told });
+        while self.frames.len() > KEEP {
+            self.frames.pop_front();
+        }
+        Added { note, before }
+    }
+
+    /// The picture that many looks before the newest one, and its age in seconds.
+    pub(crate) fn earlier(&self, back: usize) -> Option<(ScreenshotResult, u64)> {
+        let at = self.frames.len().checked_sub(back + 1)?;
+        self.frames.get(at).map(|f| (f.shot.clone(), f.at.elapsed().as_secs()))
+    }
+
+    /// Whether the place (x, y) looks different than on the newest picture, or another page is up.
+    pub(crate) fn moved_at(&self, x: i32, y: i32) -> bool {
+        let Some(last) = self.frames.back() else { return false };
+        let Some(now) = ScreenPrint::capture(last.print.hwnd) else { return true };
+        let here = now.tiles_under((x - 6, y - 6, x + 6, y + 6));
+        window_title(now.hwnd) != last.title || now.changed_tiles(&last.print) & here & !under_bar(&now) != 0
+    }
+
+    fn save(&mut self, shot: &ScreenshotResult) {
+        let (slot, shot) = (self.added % KEEP + 1, shot.base64_data.clone());
+        self.added += 1;
+        let Some(dir) = AppConfig::config_path().parent().map(|p| p.join("logs").join("screens")) else { return };
+        std::thread::spawn(move || {
+            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(shot) else { return };
+            if std::fs::create_dir_all(&dir).is_ok() {
+                let _ = std::fs::write(dir.join(format!("{slot:02}.jpg")), bytes);
+            }
+        });
     }
 }
 
@@ -206,6 +329,8 @@ pub struct ScreenEye {
     seen: Arc<Mutex<VecDeque<(Instant, String)>>>,
     /// The model that answered the last check.
     checker: Arc<AtomicUsize>,
+    /// The pictures that the acting agent got, over all requests.
+    album: Arc<Mutex<Album>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,6 +370,10 @@ struct Helper {
 }
 
 impl ScreenEye {
+    pub(crate) fn album(&self) -> parking_lot::MutexGuard<'_, Album> {
+        self.album.lock()
+    }
+
     pub(crate) fn helper(&self, cfg: &AppConfig) -> ProviderEngine {
         let account = cfg.account_id(&cfg.provider);
         let mut helper = self.helper.lock();
