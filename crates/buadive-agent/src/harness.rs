@@ -841,6 +841,8 @@ impl AgentHarness {
         let mut acted = false;
         // The button pressed last, until it is known what it opened, and what the model saw last.
         let mut pressed: Option<Pressed> = None;
+        // The row clicked last, in case that rows do nothing here.
+        let mut row_clicked: Option<buadive_uia::UiNode> = None;
         let mut seen: Option<buadive_uia::view::Seen> = None;
         // An earlier picture that the model asked to see again.
         let mut recall: Option<usize> = None;
@@ -1992,6 +1994,23 @@ impl AgentHarness {
             if let Some(hwnd) = shows.filter(|_| std::mem::take(&mut acted)) {
                 if crate::eye::settle(hwnd, pictures.last()).await {
                     if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await { last_snap = Some(fresh); }
+                }
+                if let Some((row, snap)) = row_clicked.take().zip(last_snap.as_ref()).filter(|(_, s)| buadive_uia::is_browser_process(&s.window.process_name)) {
+                    let nothing = pictures.last().zip(buadive_cursor::ScreenPrint::capture(hwnd).as_ref())
+                        .is_some_and(|(a, b)| a.hwnd == b.hwnd && a.changed_tiles(b) & !crate::eye::under_bar(b) == 0);
+                    let title = buadive_uia::aim::same_element(&row, &[], &snap.nodes).filter(|_| nothing)
+                        .and_then(|row| buadive_uia::aim::title_link(row, &snap.nodes)).filter(|n| !crate::guard::is_risky(&n.name));
+                    if let Some(title) = title {
+                        let args = serde_json::json!({"id": title.id});
+                        let name = title.name.clone();
+                        self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision,
+                            format!("The row did nothing, so its title \"{name}\" was clicked"), "").with_tool("click", args.clone()));
+                        if let Ok(done) = self.executor.execute_observed("click", &args, Some(snap), &cfg, true, Some(self.hub.clone())).await {
+                            last_action_report.push_str(&format!("\n- The row did nothing, so its title \"{name}\" was clicked: {}", done.output));
+                            crate::eye::settle(hwnd, pictures.last()).await;
+                            if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await { last_snap = Some(fresh); }
+                        }
+                    }
                 }
                 self.note_behind(&mut pressed, last_snap.as_ref());
                 if let Some((button, snap)) = pressed.take().zip(last_snap.as_ref()) {
@@ -3844,6 +3863,8 @@ impl AgentHarness {
                                 acted = true;
                                 pressed = button.or(pressed.take());
                                 if planned.tool == "click" {
+                                    row_clicked = last_snap.as_ref().and_then(|s| s.find_node(planned.args["id"].as_str(), planned.args["name"].as_str()))
+                                        .filter(|n| n.role == "item" && place.is_none() && planned.args["right"] != true).cloned();
                                     let named = || planned.args["name"].as_str().or(planned.args["id"].as_str())
                                         .and_then(|n| last_snap.as_ref()?.find_node(planned.args["id"].as_str(), Some(n))).map(|n| n.center());
                                     clicked_at = place.or_else(named);

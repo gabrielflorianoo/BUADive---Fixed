@@ -23,6 +23,15 @@ pub fn inside(target: &UiNode, nodes: &[UiNode]) -> Vec<Rect> {
         .collect()
 }
 
+/// The link that a row is about: the highest one, and of those the leftmost. A row often does
+/// nothing when it is clicked, and its title opens what was meant.
+pub fn title_link<'a>(row: &UiNode, nodes: &'a [UiNode]) -> Option<&'a UiNode> {
+    nodes.iter()
+        .filter(|n| n.role == "link" && n.is_enabled && n.name.trim().chars().count() >= 2)
+        .filter(|n| { let (x, y) = n.rect.center(); row.rect.contains_point(x, y) && x < row.rect.center().0 })
+        .min_by_key(|n| (n.rect.center().1 / 8, n.rect.left))
+}
+
 /// The same places after what holds them moved from `old` to `now`.
 pub fn follow(rects: &[Rect], old: Rect, now: Rect) -> Vec<Rect> {
     let (dx, dy) = (now.left - old.left, now.top - old.top);
@@ -116,6 +125,15 @@ mod tests {
         // Moved down by a banner, the link moves with its row.
         let now = Rect { left: 337, top: 486, right: 1215, bottom: 550 };
         assert_eq!(follow(&avoid, row.rect, now)[0].top, 503);
+    }
+
+    #[test]
+    fn the_title_of_a_row_is_its_first_link() {
+        let row = node("e1", "item", "Run 30 of the app", [0, 100, 900, 160]);
+        let mut nodes = vec![row.clone(), node("e2", "link", "main", [430, 118, 500, 136]), node("e3", "link", "me", [120, 134, 160, 150]), node("e4", "link", "The app", [16, 108, 200, 124]), node("e5", "link", "Other row", [16, 168, 200, 184])];
+        nodes.iter_mut().for_each(|n| n.is_enabled = true);
+        assert_eq!(title_link(&row, &nodes).map(|n| n.id.as_str()), Some("e4"));
+        assert!(title_link(&row, &nodes[4..]).is_none());
     }
 
     #[test]

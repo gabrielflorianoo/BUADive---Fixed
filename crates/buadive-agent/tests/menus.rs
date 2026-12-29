@@ -154,6 +154,19 @@ async fn a_menu_is_planned_before_it_is_seen_and_known_the_next_time() {
     assert_eq!((desk.hit().as_str(), desk.asked.lock().unwrap().len()), ("cancel30", 2));
 }
 
+/// A row that does nothing: its title is clicked, and the model is only asked to look.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens Edge"]
+async fn a_row_that_does_nothing_is_opened_by_its_title() {
+    let desk = desk("row", |n, _| match n {
+        0 => plan(&[step("click", json!({"name": "Run 28 of the app"}))]),
+        _ => json!({"done": "Abri o run 28."}).to_string(),
+    }).await;
+    let out = desk.ask("Abra o run 28", None).await;
+    assert!(out.success, "{}", out.summary);
+    assert_eq!((desk.hit().as_str(), desk.asked.lock().unwrap().len()), ("title28", 2));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "Opens Edge"]
 async fn what_deletes_is_never_guessed() {

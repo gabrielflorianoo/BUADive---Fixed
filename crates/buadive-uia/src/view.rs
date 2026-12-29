@@ -11,6 +11,8 @@ use std::collections::HashMap;
 const LISTED: usize = 100;
 /// Static text among them, unless the request talks about it.
 const TEXTS: usize = 34;
+/// Below this it only takes the model's time: the extensions of a browser, the names of areas.
+const WORTH: i32 = 6;
 /// So close, it is the same place.
 const NEAR: i32 = 14;
 
@@ -98,11 +100,10 @@ pub fn page(snap: &UiSnapshot) -> Option<Rect> {
 /// text on a button, a separator.
 fn redundant(node: &UiNode, nodes: &[UiNode]) -> bool {
     let name = node.name.trim();
-    if node.has_focus {
-        return false;
-    }
     match node.role.as_str() {
+        // The header names the window already.
         "win" | "pane" => true,
+        _ if node.has_focus => false,
         "custom" => node.actions.is_empty() && node.value.is_none() || name == "Separator",
         "item" | "text" | "group" => nodes.iter().any(|n| {
             let (x, y) = if node.role == "text" { node.center() } else { n.center() };
@@ -226,6 +227,7 @@ pub fn describe(snap: &UiSnapshot, focus: &Focus) -> String {
     ranked.sort_by_key(|(w, i)| (-w, *i));
     let mut texts = 0;
     let mut chosen: Vec<usize> = ranked.into_iter().filter(|(w, i)| {
+        if *w < WORTH { return false; }
         let plain = useful[*i].role == "text" && *w < 60;
         texts += usize::from(plain);
         !plain || texts <= TEXTS

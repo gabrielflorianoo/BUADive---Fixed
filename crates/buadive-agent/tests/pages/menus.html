@@ -19,7 +19,7 @@ for(let i=0;i<16;i++)link(nav,'Section '+i);
 for(let i=0;i<56;i++)link(side,'Workflow number '+i);
 for(let n=31;n>7;n--){
  const li=document.createElement('li');li.setAttribute('aria-label','Run '+n+' of the app');
- link(li,'The app');link(li,'main').className='b';
+ link(li,'The app').onclick=e=>{e.preventDefault();hit('title'+n)};link(li,'main').className='b';
  const b=document.createElement('button');b.textContent='…';b.setAttribute('aria-label','More actions for run '+n);b.setAttribute('aria-haspopup','menu');b.setAttribute('aria-expanded','false');
  b.onclick=()=>{
   if(n===20&&lost){lost=false;return}
