@@ -67,3 +67,31 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
           path: target/click-shots
+
+  # The same old desktop tests on the version from before these changes, to tell what was
+  # already failing. Temporary.
+  before:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 2845a1a91ac3b166cf1f6623f4cf23e2adf5d89b
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug
+          key: win-clicks-v1-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.sha }}
+          restore-keys: win-clicks-v1-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
+      - name: Whole requests on a desktop, before the changes
+        run: >
+          cargo test --locked --no-fail-fast -p buadive-agent -j 2
+          --test fewer_questions --test closing_tabs --test done_is_checked --test drawing_once
+          --test while_speaking --test dive2_loopback
+          -- --ignored --test-threads=1 --skip search_runs_during_the_sentence
