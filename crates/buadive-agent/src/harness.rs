@@ -361,7 +361,7 @@ impl AgentHarness {
                     return Some((snap, Some(item)));
                 }
             }
-            if last { break; }
+            if last || crate::choose::too_long(&snap) { break; }
             let names = |l: Option<Vec<(String, String)>>| l.map(|l| l.into_iter().map(|(_, n)| n).collect::<Vec<_>>());
             let before = names(list);
             let begun = Instant::now();

@@ -36,6 +36,11 @@ pub(crate) fn answer(reply: &str, count: usize) -> Option<usize> {
     (1..=count).contains(&n).then(|| n - 1)
 }
 
+/// Waiting cannot help a list that is already too long.
+pub(crate) fn too_long(snap: &UiSnapshot) -> bool {
+    candidates(snap).len() > MOST
+}
+
 /// The list as the model gets it, or nothing if it is empty or too long to be a small question.
 pub(crate) fn list(snap: &UiSnapshot) -> Option<Vec<(String, String)>> {
     Some(candidates(snap)).filter(|l| (1..=MOST).contains(&l.len()))
@@ -56,6 +61,8 @@ mod tests {
         let snap = UiSnapshot { nodes: vec![node("e1", "Fiat Uno R$ 20.000"), node("e2", "Comprar agora"), node("e3", "VW Gol R$ 30.000")], ..Default::default() };
         let list = list(&snap).unwrap();
         assert_eq!(list.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["e1", "e3"]);
+        assert!(!too_long(&snap));
+        assert!(too_long(&UiSnapshot { nodes: (0..=MOST).map(|i| node(&format!("e{i}"), "item")).collect(), ..Default::default() }));
         assert_eq!(answer(" 2. ", 2), Some(1));
         for unsure in ["0", "3", "the second", "2 or 1", ""] {
             assert_eq!(answer(unsure, 2), None, "{unsure}");
