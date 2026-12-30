@@ -176,6 +176,38 @@ async fn a_question_is_answered_during_the_story_after_it() {
     assert!(last.contains("casa da minha avo") && last.contains("Jarvis"), "{last}");
 }
 
+/// Turning the computer off needs a "sim", and a "para" within five seconds still stops it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens Notepad"]
+async fn the_computer_goes_off_only_after_a_yes() {
+    // Before anything else, so that no mistake here can turn the runner off.
+    unsafe { std::env::set_var("BUADIVE_KEEP_ON", "1") };
+    let (url, asked) = server([], "{}").await;
+    let desk = desk(&url, "power").await;
+    let told = |out: &AgentRunOutcome| desk.traces.get_run(&out.run_id).unwrap().events.iter().any(|e| e.content.contains("Windows was told"));
+    let (asks, ..) = desk.hear(1, &[], (0, "Desliga o computador."), None).await;
+    assert!(asks.summary.contains("Quer mesmo desligar") && !told(&asks), "{}", asks.summary);
+    let (no, ..) = desk.hear(2, &[], (0, "Não."), Some(&asks)).await;
+    assert!(!told(&no));
+    let (asks, ..) = desk.hear(3, &[], (0, "Desliga o computador."), None).await;
+    let hub = desk.hub.clone();
+    tokio::spawn(async move { tokio::time::sleep(Duration::from_millis(2500)).await; hub.request_cancel(); });
+    let begun = Instant::now();
+    let (stopped, ..) = desk.hear(4, &[], (0, "Sim."), Some(&asks)).await;
+    assert!(!told(&stopped) && begun.elapsed() < Duration::from_millis(4500), "{} {:?}", stopped.summary, begun.elapsed());
+    let (asks, ..) = desk.hear(5, &[], (0, "Desliga o computador."), None).await;
+    let models = asked.lock().unwrap().len();
+    // The words come while they are said, and then once more as a whole.
+    let mut events = desk.hub.subscribe();
+    let (hub, sure) = (desk.hub.clone(), SteerEvent::voice_final("Sim.", 1).in_session(9).in_utterance(6));
+    tokio::spawn(async move { tokio::time::sleep(Duration::from_millis(300)).await; hub.send(sure); });
+    let early = SteerEvent::voice_partial("Sim", "Sim", 1).in_session(9).in_utterance(6);
+    let yes = desk.harness.run_with_events(early, desk.cfg.clone(), None, Some(&asks), &mut events).await.unwrap();
+    for e in &desk.traces.get_run(&yes.run_id).unwrap().events { eprintln!("  {} | {}", e.title, e.content.chars().take(150).collect::<String>()); }
+    assert!(told(&yes) && yes.success, "{}", yes.summary);
+    assert!(asked.lock().unwrap().len() <= models + 1, "the model has nothing to decide");
+}
+
 /// After a longer pause the story is a sentence of its own, and still interrupts nothing.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "Opens Notepad"]

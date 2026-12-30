@@ -2053,8 +2053,8 @@ impl ToolExecutor {
 
             "power" => {
                 let action = args["action"].as_str().unwrap_or("").to_string();
-                // Only the program itself sets this, after the user said yes.
-                if args["confirmed"] != true { return Err(anyhow!("the user has to be asked first whether to turn the computer off")); }
+                // Only a yes from the user counts, not what a model writes.
+                if !crate::known::may_turn_off() { return Err(anyhow!("the user has to be asked first whether to turn the computer off")); }
                 if action != "sleep" {
                     // "Para" or "cancela" still helps for a moment.
                     let epoch = cancel_hub.as_ref().map(|h| h.cancel_epoch());

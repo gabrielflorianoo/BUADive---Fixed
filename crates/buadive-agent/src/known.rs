@@ -574,6 +574,17 @@ const ASKS_ABOUT_POWER: &str = "Quer mesmo";
 /// What a "sim" to that question becomes. Nobody says it like this by accident.
 const CONFIRMED: &str = ", confirmado por mim agora";
 
+/// When the user last said yes. The tool alone is no yes, whatever a model puts in its arguments.
+static MAY_TURN_OFF: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// When the question was asked. A "sim" much later is about something else.
+static ASKED_TO_TURN_OFF: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// Whether the user just allowed it. That counts once.
+pub(crate) fn may_turn_off() -> bool {
+    MAY_TURN_OFF.lock().unwrap_or_else(|e| e.into_inner()).take().is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(20))
+}
+
 /// "Desliga o computador", "reinicia o PC", "coloca o notebook para dormir", and whether the user
 /// was asked already.
 fn power(ask: &str) -> Option<(&'static str, bool)> {
@@ -594,10 +605,12 @@ fn power(ask: &str) -> Option<(&'static str, bool)> {
 
 /// The order that a "sim" stands for, if the last thing said was the question above.
 pub(crate) fn settles_no(asked: &str, answered: &str, reply: &str) -> Option<String> {
-    let order = if answered.starts_with(ASKS_ABOUT_POWER) && power(asked).is_some() { format!("{}{CONFIRMED}", asked.trim_end_matches(['.', '!', '?'])) }
+    let fresh = || ASKED_TO_TURN_OFF.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(90));
+    let order = if answered.starts_with(ASKS_ABOUT_POWER) && power(asked).is_some() && fresh() { format!("{}{CONFIRMED}", asked.trim_end_matches(['.', '!', '?'])) }
         else if answered.starts_with(ASKS_ABOUT_NO) { match opening_no(asked, None) { No::Unclear(order) => order, _ => return None } }
         else { return None };
     let said: Vec<String> = words(reply).into_iter().filter(|w| !matches!(w.as_str(), "e" | "isso" | "por" | "favor" | "jarvis" | "que" | "voce" | "ai" | "agora")).collect();
+    if said.iter().any(|w| matches!(w.as_str(), "nao" | "mas" | "espera" | "depois" | "pera" | "calma")) { return None; }
     let yes = matches!(said.iter().map(String::as_str).collect::<Vec<_>>()[..], ["sim"] | ["sim", _] | ["pode"] | ["pode", "fazer"] | ["pode", "sim"] | ["faz"] | ["faca"] | ["pra", "fazer"] | ["para", "fazer"] | ["quero"] | ["quero", _] | ["claro"]);
     yes.then_some(order)
 }
@@ -629,7 +642,9 @@ pub(crate) fn answer(ask: &str, now: chrono::DateTime<chrono::Local>) -> Option<
         return Some(write(vec![step("remind", json!({"due": one.due.to_rfc3339(), "text": one.text}))], &format!("Certo, te aviso {}{about}.", crate::remind::when(one.due, now)).replace("..", ".")));
     }
     if let Some((action, sure)) = power(ask) {
-        return Some(if action == "sleep" || sure { write(vec![step("power", json!({"action": action, "confirmed": true}))], "Até logo.") }
+        let yes = action == "sleep" || sure;
+        *if yes { &MAY_TURN_OFF } else { &ASKED_TO_TURN_OFF }.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+        return Some(if yes { write(vec![step("power", json!({"action": action}))], "Até logo.") }
             else { write(vec![], &format!("{ASKS_ABOUT_POWER} {} o computador agora?", if action == "restart" { "reiniciar" } else { "desligar" })) });
     }
     // Closing or deleting what was not to be closed is worse than a short question.
@@ -874,8 +889,10 @@ mod tests {
         assert_eq!(asks["steps"][0]["args"]["summary"], "Quer mesmo desligar o computador agora?");
         assert!(!asks.to_string().contains("power"));
         let yes = settles_no("Desliga o computador, por favor", "Quer mesmo desligar o computador agora?", "Sim").unwrap();
+        assert!(!may_turn_off(), "nobody said yes yet");
         assert!(answer(&yes, now).unwrap().contains(r#""action":"shutdown""#));
-        assert_eq!(settles_no("Desliga o computador", "Quer mesmo desligar o computador agora?", "Não"), None);
+        assert!(may_turn_off() && !may_turn_off(), "one yes is for one time");
+        for no in ["Não", "Sim, depois", "Quero não"] { assert_eq!(settles_no("Desliga o computador", "Quer mesmo desligar o computador agora?", no), None, "{no}"); }
         assert_eq!(settles_no("Abre o Discord", "Quer mesmo desligar o computador agora?", "Sim"), None);
         assert!(answer("Reinicia o PC", now).unwrap().contains("reiniciar"));
         assert!(answer("Coloca o notebook para dormir", now).unwrap().contains(r#""action":"sleep""#));

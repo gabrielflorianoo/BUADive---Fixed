@@ -150,6 +150,8 @@ pub struct AgentHarness {
     /// How requests were done before.
     recipes: Recipes,
     behind: Behind,
+    /// The last request and what was said to it, which a "sim" may answer.
+    before: Arc<RwLock<Option<(String, String)>>>,
 }
 
 impl AgentHarness {
@@ -165,6 +167,7 @@ impl AgentHarness {
         Self {
             recipes,
             behind,
+            before: Arc::default(),
             providers,
             preparer: executor.preparer.clone(),
             executor,
@@ -770,9 +773,8 @@ impl AgentHarness {
         let started = Instant::now();
         input.text = input.text.trim().to_string();
         // "Sim" to whether "não fecha o Discord" was meant as "não, fecha o Discord".
-        if let Some(order) = resume.and_then(|p| p.history.last()).and_then(|t| crate::known::settles_no(&t.goal, &t.summary, &input.text)) {
-            input.text = order;
-        }
+        *self.before.write() = resume.and_then(|p| p.history.last()).map(|t| (t.goal.clone(), t.summary.clone()));
+        self.settle_question(&mut input);
         settle_no(&mut input);
         let (mut ears, mut live) = (Ears::new(steer_rx, input.utterance), Live::default());
         let steer_rx = &mut ears;
@@ -5007,6 +5009,13 @@ impl AgentHarness {
         }
     }
 
+    /// "Sim" to the last question, once it is sure that nothing follows.
+    fn settle_question(&self, input: &mut SteerEvent) {
+        if !input.is_final { return; }
+        let order = self.before.read().as_ref().and_then(|(asked, answered)| crate::known::settles_no(asked, answered, &input.text));
+        if let Some(order) = order { input.text = order; }
+    }
+
     fn apply_steer_event(
         &self,
         run_id: &str,
@@ -5022,6 +5031,7 @@ impl AgentHarness {
             | SteerSource::TextPartial
             | SteerSource::TextFinal => {
                 apply_cumulative_voice_update(input, committed_prefix, ev);
+                self.settle_question(input);
                 settle_no(input);
                 self.traces.update_goal(run_id, &input.text);
                 self.live_status.write().goal = input.text.clone();
