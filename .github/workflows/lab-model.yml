@@ -1,0 +1,23 @@
+name: Lab model
+on:
+  push:
+    branches: ["lab/modelo"]
+permissions:
+  contents: read
+  models: read
+concurrency:
+  group: lab-model
+  cancel-in-progress: true
+jobs:
+  ask:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - run: |
+          curl -s -m 20 -H "Authorization: Bearer $TOKEN" https://models.github.ai/catalog/models | python3 -c "import json,sys; d=json.load(sys.stdin); print(len(d)); [print(m.get('id'), m.get('rate_limit_tier'), m.get('supported_input_modalities')) for m in d]" || true
+          for m in openai/gpt-4.1-mini openai/gpt-5-mini deepseek/DeepSeek-V3-0324 mistral-ai/mistral-small-2503 meta/Llama-4-Scout-17B-16E-Instruct; do
+            echo "== $m"
+            curl -s -m 40 -w '\n%{http_code} first byte %{time_starttransfer}s total %{time_total}s\n' -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" https://models.github.ai/inference/chat/completions -d "{\"model\":\"$m\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with the single word ok.\"}]}" | tail -c 700
+          done
