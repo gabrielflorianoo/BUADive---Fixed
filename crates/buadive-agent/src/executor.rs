@@ -145,7 +145,41 @@ fn switch_wait(tool: &str, args: &Value, on_shell: bool, from_start: bool, in_br
     Some(Duration::from_millis(ms))
 }
 
+/// Texts from this length on are put in as a whole. Letter by letter took up to 2.8 seconds in a
+/// real session.
+const AT_ONCE: usize = 120;
+
 impl ToolExecutor {
+    /// Writes a long text with one paste and gives the clipboard back. False if nothing arrived,
+    /// or if it could not be seen whether it did.
+    async fn type_at_once(&self, window: isize, text: &str) -> bool {
+        // Of a very long text only the beginning is read, and where the same words are there already
+        // nothing would seem to change.
+        let Some(before) = self.uia.focused_text().await.filter(|b| b.len() < 50_000 && !crate::proof::holds(b, text)) else { return false };
+        let Some(kept) = buadive_cursor::clipboard_keep() else { return false };
+        let Ok(lent) = buadive_cursor::clipboard_lend_text(text) else {
+            buadive_cursor::clipboard_give_back(kept, None);
+            return false;
+        };
+        let front = window == 0 || foreground_window_rect().is_some_and(|(front, ..)| front == window);
+        let mut arrived = false;
+        if front && send_hotkey("ctrl+v").is_ok() {
+            for wait in [15, 25, 40, 60, 100, 160, 250, 400] {
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+                if self.uia.focused_text().await.is_some_and(|now| now != before) {
+                    arrived = true;
+                    break;
+                }
+            }
+        }
+        // Some programs read the clipboard a second time for other formats.
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(350));
+            buadive_cursor::clipboard_give_back(kept, Some(lent));
+        });
+        arrived
+    }
+
     pub fn new(uia: UiaEngine, cursor: Option<CursorAnimator>, apps: AppCatalog) -> Self {
         Self {
             uia,
@@ -1040,7 +1074,13 @@ impl ToolExecutor {
                         if text.is_empty() { send_hotkey("backspace")?; }
                     }
                     if !value_set && !text.is_empty() {
-                        type_unicode_text(text)?;
+                        let into = matched_node.or_else(|| last_snap?.nodes.iter().find(|n| n.has_focus));
+                        // A console asks before it takes several lines, and runs them one by one.
+                        let console = last_snap.is_some_and(|s| ["windowsterminal", "cmd", "powershell", "pwsh", "conhost", "mintty"].iter().any(|p| s.window.process_name.to_ascii_lowercase().starts_with(p)));
+                        let at_once = text.chars().count() >= AT_ONCE && !console && into.is_some_and(|n| matches!(n.role.as_str(), "edit" | "doc" | "combo"));
+                        if !at_once || !self.type_at_once(window, text).await {
+                            type_unicode_text(text)?;
+                        }
                     }
                     if press_enter {
                         send_hotkey("enter")?;

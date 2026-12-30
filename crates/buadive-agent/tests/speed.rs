@@ -100,6 +100,41 @@ async fn what_is_clear_needs_no_model() {
     eprintln!("[MEASURED] volume: {:?}", tokio::task::spawn_blocking(|| buadive_cursor::volume::set(30)).await.unwrap());
 }
 
+/// A long text is there at once instead of letter by letter, exactly as it was meant, and what the
+/// user had copied is still on the clipboard afterwards.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens Edge and Notepad"]
+async fn a_long_text_is_written_at_once() {
+    fn long() -> String { (1..=9).map(|i| format!("{i}. Atenção: coração, maçã e “aspas” — linha {i} com um pouco mais de texto para ficar comprida. 🙂\n")).collect::<String>() + "Fim." }
+    let desk = desk_on("note", "note", |_, prompt| {
+        let into = if prompt.contains("Note") && !prompt.contains("Notepad") { json!({"name": "Note", "text": long()}) } else { json!({"text": long()}) };
+        plan(&[step("type_text", into), step("done", json!({"summary": "Escrevi."}))])
+    }).await;
+    let took = |out: &buadive_agent::AgentRunOutcome| desk.traces.get_run(&out.run_id).unwrap().events.iter().filter(|e| e.title.starts_with("Typing")).filter_map(|e| e.duration_ms).sum::<u64>();
+    buadive_cursor::clipboard_write_text("copied before").unwrap();
+    let out = desk.ask("Escreva o texto combinado na nota", None).await;
+    let sum = long().encode_utf16().fold(0u32, |s, c| (s * 31 + u32::from(c)) % 99_991);
+    let title = desk.hit();
+    eprintln!("[MEASURED] {} letters into a page in {} ms, {title}", long().encode_utf16().count(), took(&out));
+    assert_eq!(title, format!("{}-{sum}", long().encode_utf16().count()));
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(buadive_cursor::clipboard_holds_text("copied before"), "the clipboard is as it was");
+
+    let mut notepad = std::process::Command::new("notepad").spawn().unwrap();
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        if uia().list_windows().await.unwrap_or_default().iter().any(|w| w.is_foreground && w.title.contains("Notepad")) { break; }
+    }
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let out = desk.ask("Escreva aqui o texto combinado", Some(&out)).await;
+    let there = uia().focused_text().await.unwrap_or_default().replace("\r\n", "\n").replace('\r', "\n");
+    eprintln!("[MEASURED] into Notepad in {} ms, {}", took(&out), out.summary);
+    let _ = notepad.kill();
+    assert_eq!(there.trim_end(), long());
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(buadive_cursor::clipboard_holds_text("copied before"));
+}
+
 /// Twenty buttons all over the page, in one plan, in the right order. OpenAI says that Skydive
 /// clicks 300 times a minute at its fastest.
 #[tokio::test(flavor = "multi_thread")]

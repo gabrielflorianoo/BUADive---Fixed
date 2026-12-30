@@ -1,0 +1,7 @@
+<!doctype html><meta charset="utf-8"><title>HIT 0 ready</title>
+<style>body{margin:30px;font:15px Segoe UI,sans-serif}textarea{width:860px;height:420px;font:inherit}</style>
+<label>Note<br><textarea aria-label="Note" autofocus></textarea></label>
+<script>
+// How often something was written, how long the text is and a sum over its letters.
+let hits=0;document.querySelector('textarea').oninput=e=>{const v=e.target.value;let s=0;for(let i=0;i<v.length;i++)s=(s*31+v.charCodeAt(i))%99991;document.title='HIT '+(++hits)+' '+v.length+'-'+s}
+</script>

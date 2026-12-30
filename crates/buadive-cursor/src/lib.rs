@@ -17,6 +17,7 @@ pub mod typography;
 pub use annotate::{clear_screen_annotations, show_screen_annotations, AnnotationItem};
 pub use apps::{AppCatalog, FileEntry, InstalledApp};
 pub use clipboard::{
+    clipboard_give_back, clipboard_keep, clipboard_lend_text,
     clipboard_read, clipboard_write_files, clipboard_write_image_file, clipboard_write_image_rgba,
     clipboard_holds_text, clipboard_write_text, ClipboardContent,
 };
