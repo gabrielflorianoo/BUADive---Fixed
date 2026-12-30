@@ -222,7 +222,32 @@ fn main() -> Result<()> {
     }
 }
 
+/// Two copies would each hear the same words and do everything twice. After an update the old
+/// one may still be ending, so it gets a few seconds.
+fn only_one() -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateMutexW(security: *const std::ffi::c_void, owner: i32, name: *const u16) -> isize;
+        fn GetLastError() -> u32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+    const ALREADY_THERE: u32 = 183;
+    let name: Vec<u16> = "Local\\BUADive-running".encode_utf16().chain([0]).collect();
+    for _ in 0..50 {
+        // Kept open until the program ends.
+        let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        if handle == 0 || unsafe { GetLastError() } != ALREADY_THERE { return true; }
+        unsafe { CloseHandle(handle) };
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    false
+}
+
 fn run_gui(rt: tokio::runtime::Runtime) -> Result<()> {
+    if !only_one() {
+        tracing::info!("BUA Dive is running already");
+        return Ok(());
+    }
     let cfg = Arc::new(RwLock::new(AppConfig::load()));
     let hub = SteeringHub::new();
     let traces = TraceStore::new();

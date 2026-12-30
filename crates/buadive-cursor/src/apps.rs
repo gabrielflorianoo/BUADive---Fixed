@@ -315,12 +315,13 @@ impl AppCatalog {
         let lower = trimmed.to_ascii_lowercase();
         match lower.as_str() {
             "" | "~" | "home" | "user" => return PathBuf::from(&userprofile),
-            "desktop" => return PathBuf::from(&userprofile).join("Desktop"),
-            "downloads" => return PathBuf::from(&userprofile).join("Downloads"),
-            "documents" | "docs" => return PathBuf::from(&userprofile).join("Documents"),
-            "pictures" | "photos" => return PathBuf::from(&userprofile).join("Pictures"),
-            "videos" => return PathBuf::from(&userprofile).join("Videos"),
-            "music" => return PathBuf::from(&userprofile).join("Music"),
+            // OneDrive and moved folders are elsewhere than the usual place.
+            "desktop" => return known_folder(0xB4BFCC3A_DB2C_424C_B029_7FE99A87C641, "Desktop"),
+            "downloads" => return known_folder(0x374DE290_123F_4565_9164_39C4925E467B, "Downloads"),
+            "documents" | "docs" => return known_folder(0xFDD39AD0_238F_46AF_ADB4_6C85480369C7, "Documents"),
+            "pictures" | "photos" => return known_folder(0x33E28130_4E1E_4676_835A_98395C3BC3BB, "Pictures"),
+            "videos" => return known_folder(0x18989B1D_99B5_455B_841C_AB7C74E4DDFC, "Videos"),
+            "music" => return known_folder(0x4BD8D571_6D19_48D3_BE97_422220080E43, "Music"),
             _ => {}
         }
         if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix(r"~\")) {
@@ -599,5 +600,38 @@ mod tests {
         assert!(is_self_app_name("BUA Dive"));
         assert!(is_self_app_name("buadive.exe"));
         assert!(cat.launch_app("BUA Dive", None).is_err());
+    }
+}
+
+/// Where Windows says one of the user's folders is.
+fn known_folder(id: u128, usual: &str) -> PathBuf {
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SHGetKnownFolderPath(id: *const windows::core::GUID, flags: u32, token: isize, path: *mut *mut u16) -> i32;
+    }
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoTaskMemFree(memory: *mut std::ffi::c_void);
+    }
+    let id = windows::core::GUID::from_u128(id);
+    let mut path: *mut u16 = std::ptr::null_mut();
+    let done = unsafe { SHGetKnownFolderPath(&id, 0, 0, &mut path) };
+    if !path.is_null() {
+        let length = (0..).take_while(|i| unsafe { *path.add(*i) } != 0).count();
+        let found = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(path, length) });
+        unsafe { CoTaskMemFree(path.cast()) };
+        if done == 0 && !found.is_empty() { return PathBuf::from(found); }
+    }
+    PathBuf::from(std::env::var("USERPROFILE").unwrap_or_else(|_| r"C:\Users\Public".into())).join(usual)
+}
+
+#[cfg(test)]
+mod folders {
+    #[test]
+    fn windows_knows_where_the_folders_are() {
+        for name in ["desktop", "downloads", "documents", "pictures"] {
+            let path = super::AppCatalog::resolve_known_path(name);
+            assert!(path.is_absolute(), "{name}: {path:?}");
+        }
     }
 }
