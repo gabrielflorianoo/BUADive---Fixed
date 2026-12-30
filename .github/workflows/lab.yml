@@ -4,6 +4,7 @@ on:
     branches: ["lab/**"]
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: lab-${{ github.ref }}
   cancel-in-progress: true
@@ -18,14 +19,39 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: |
-          @"
-          [profile.dev.package.buadive-cursor]
-          opt-level = 3
-          [profile.dev.package.image]
-          opt-level = 3
-          [profile.dev.package.buadive-uia]
-          opt-level = 2
-          "@ | Out-File -Encoding ascii "$env:USERPROFILE/.cargo/config.toml"
-          foreach ($i in 1..2) { cargo test --locked -p buadive-agent --test speed -- --ignored --nocapture --test-threads=1 }
-          cargo test --locked -p buadive-agent --test menus -- --ignored --nocapture --test-threads=1
+      - name: The finished program
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 52713310058 -R $env:GITHUB_REPOSITORY -n buadive-windows-x64 -D app
+          Get-ChildItem app -Recurse | Select-Object -First 12 FullName, Length | Format-Table -AutoSize | Out-String -Width 200
+          $exe = (Get-ChildItem app -Recurse -Filter *.exe | Select-Object -First 1).FullName
+          New-Item -Force -ItemType Directory "$env:APPDATA/BUADive-Computer" | Out-Null
+          Copy-Item .github/scripts/lab-config.json "$env:APPDATA/BUADive-Computer/config.json"
+          $env:PYTHONIOENCODING = "utf-8"
+          Start-Process -NoNewWindow python -ArgumentList ".github/scripts/fake_model.py" -RedirectStandardOutput model.log -RedirectStandardError model.err
+          function Page($name) {
+            Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
+            $file = (Resolve-Path "crates/buadive-agent/tests/pages/$name.html").Path.Replace("\", "/")
+            Start-Process "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" -ArgumentList "--app=file:///$file", "--user-data-dir=$env:TEMP\lab-edge", "--no-first-run", "--no-default-browser-check", "--disable-sync", "--window-position=0,0", "--window-size=1000,720"
+            Start-Sleep 9
+          }
+          function Ask($goal) {
+            echo "=== $goal"
+            $b = Get-Date
+            & $exe run $goal 2>&1 | Out-String -Width 400
+            echo "=== whole program: $([int]((Get-Date) - $b).TotalMilliseconds) ms"
+            Start-Sleep 1
+          }
+          Page "menus"
+          Ask "Cancele o run 31"
+          Ask "Cancele o run 25"
+          Ask "Cancele o run 22, por favor"
+          Ask "Quero ver o run 28"
+          Page "late"
+          Ask "Clica em configurações"
+          Page "note"
+          Ask "Escreva o texto combinado na nota"
+          Page "video"
+          Ask "Quero guardar isto para depois"
+          Get-Content model.log; Get-Content model.err
