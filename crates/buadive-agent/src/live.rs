@@ -187,6 +187,19 @@ impl Live {
         rest
     }
 
+    /// What was understood so far and how far each part is, for the user to read while talking.
+    pub(crate) fn checklist(&self) -> String {
+        self.parts.iter().filter(|p| p.asks && !p.draft).map(|p| {
+            let mut text: String = p.text.trim_end_matches(['.', ',']).chars().take(48).collect();
+            if p.text.chars().count() > 48 { text.push('…'); }
+            match p.state {
+                State::Done(_) => format!("✓ {text}"),
+                State::Held => format!("⏸ {text} (quando você terminar)"),
+                _ => format!("… {text}"),
+            }
+        }).collect::<Vec<_>>().join("\n")
+    }
+
     /// For the model: what is already done.
     pub(crate) fn note(&self) -> String {
         let done: Vec<String> = self.parts.iter().filter_map(|p| match &p.state {
@@ -293,6 +306,15 @@ mod tests {
         assert_eq!(rest.todo, ["pinte ela de rosa."]);
         assert!(live.note().contains("Flor desenhada"));
         assert!(live.finish("Abra o Paint e desenhe uma flor.", &ran, None).todo.is_empty());
+    }
+
+    #[test]
+    fn the_user_can_read_what_was_understood() {
+        let mut live = heard("Abra o Paint e desenhe uma flor e");
+        assert_eq!(live.checklist(), "… Abra o Paint\n… desenhe uma flor");
+        live.done(0, "Aberto");
+        assert_eq!(live.checklist(), "✓ Abra o Paint\n… desenhe uma flor");
+        assert_eq!(Live::default().checklist(), "");
     }
 
     #[test]

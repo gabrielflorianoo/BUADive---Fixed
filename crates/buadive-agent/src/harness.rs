@@ -797,6 +797,8 @@ impl AgentHarness {
         let mut replayed: Option<String> = None;
         let mut known: Option<String> = None;
         let mut already_said = false;
+        // The list of what was understood, as it is on the screen.
+        let mut shown = String::new();
         // Answered without the model. "Que horas são?" has to show up all the same.
         let mut answered_here = false;
         // An app or page called during the sentence, with the window before it.
@@ -1415,6 +1417,7 @@ impl AgentHarness {
                     break;
                 }
                 steer_rx.tell(&mut live, input.utterance);
+                show_understood(&cfg, pinned_hwnd, &live, &mut shown);
                 match live.next(&spoken_actions, Some(&self.executor.apps)) {
                     Next::Local(step) => {
                         input.signal = SteerSignal::FirstStep;
@@ -1476,6 +1479,7 @@ impl AgentHarness {
             if input.is_final && thinking.is_none() && live.thought {
                 // Parts were thought through during the sentence. See what is left of it.
                 steer_rx.tell(&mut live, input.utterance);
+                show_understood(&cfg, pinned_hwnd, &live, &mut shown);
                 let done = std::mem::take(&mut spoken_actions);
                 let rest = live.finish(&input.text, &done, Some(&self.executor.apps));
                 let note = live.note();
@@ -3201,6 +3205,7 @@ impl AgentHarness {
                                     // The part being done stands. The rest of the sentence is prepared meanwhile.
                                     steer_notes.clear();
                                     steer_rx.tell(&mut live, input.utterance);
+                                    show_understood(&cfg, pinned_hwnd, &live, &mut shown);
                                     if let Some(rest) = live.finish(&input.text, &spoken_actions, Some(&self.executor.apps)).todo.iter().find(|t| !buadive_core::speech::same_part(t, live.text(i))) {
                                         ahead.start(&self.eye, &cfg, Situation { request: &input.text, doing: live.text(i), next: rest, later: &[], advice_only: false, screen: crate::ahead::screen(last_snap.as_ref(), &input.text) });
                                     }
@@ -3233,6 +3238,7 @@ impl AgentHarness {
                                 continue;
                             } else if let (SteerSignal::Part, Some(i)) = (ev.signal, thinking) {
                                 steer_rx.tell(&mut live, input.utterance);
+                                show_understood(&cfg, pinned_hwnd, &live, &mut shown);
                                 if let Some(n) = live.after(i, Some(&self.executor.apps)) {
                                     let later = live.rest_after(i, Some(&self.executor.apps));
                             ahead.start(&self.eye, &cfg, Situation { request: live.so_far(n), doing: live.text(i), next: live.text(n), later: &later, advice_only: false, screen: crate::ahead::screen(last_snap.as_ref(), &input.text) });
@@ -3524,6 +3530,7 @@ impl AgentHarness {
                         self.live_status.write().publish_reply(&summary);
                         self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::StatusUpdate, "Part done", &summary));
                         live.done(i, &summary);
+                        show_understood(&cfg, pinned_hwnd, &live, &mut shown);
                         if let Some(ask) = asked_for.take().filter(|_| !gave_up && !is_clarification_or_incomplete(&summary)) {
                             self.recipes.learn(&ask, std::mem::take(&mut trail), &summary);
                         }
@@ -3686,6 +3693,7 @@ impl AgentHarness {
                     // The computer needs a while for these steps. Meanwhile the second AI plans what follows.
                     if let Some(i) = thinking {
                         steer_rx.tell(&mut live, input.utterance);
+                        show_understood(&cfg, pinned_hwnd, &live, &mut shown);
                         if let Some(n) = live.after(i, Some(&self.executor.apps)) {
                             let later = live.rest_after(i, Some(&self.executor.apps));
                             ahead.start(&self.eye, &cfg, Situation { request: live.so_far(n), doing: live.text(i), next: live.text(n), later: &later, advice_only: false, screen: crate::ahead::screen(last_snap.as_ref(), &input.text) });
@@ -4811,6 +4819,7 @@ impl AgentHarness {
                     }
                     if let Some(i) = thinking.filter(|_| !drafting) {
                         steer_rx.tell(&mut live, input.utterance);
+                        show_understood(&cfg, pinned_hwnd, &live, &mut shown);
                         if part_held {
                             live.hold(i);
                             thinking = None;
@@ -4845,6 +4854,7 @@ impl AgentHarness {
                                 last_action_report = result.clone();
                             }
                             live.done(i, &result);
+                            show_understood(&cfg, pinned_hwnd, &live, &mut shown);
                             if let Some(ask) = asked_for.take().filter(|_| !gave_up) {
                                 self.recipes.learn(&ask, std::mem::take(&mut trail), &result);
                             }
@@ -4896,6 +4906,9 @@ impl AgentHarness {
             // "Opened URL …" from a local command is a log line, not something the agent says.
             if pinned_hwnd.is_none() && !already_said && !self.hub.is_cancelled() && (model_calls_count > 0 || answered_here || !final_success) {
                 speak(&cfg, &final_summary, last_snap.as_ref());
+            } else if !shown.is_empty() && !self.hub.is_cancelled() {
+                // Said once more as something finished, so that it goes away by itself.
+                speak(&cfg, &shown, last_snap.as_ref());
             }
             st.status_text = if final_success {
                 format!("Done ({}ms): {}", total_ms, final_summary)
@@ -5244,6 +5257,15 @@ async fn next_spoken(rx: &mut Ears<'_>) -> Option<SteerEvent> {
 const WHAT_IS_LEFT: &str = "whatever remains of the request after the steps being done now. If nothing remains, answer {\"done\":\"nothing\"}";
 
 /// Writes a reply on the screen, clear of where the user or the agent types.
+/// "✓ abre o Discord", "… entra no servidor": shown while the sentence is still being said.
+fn show_understood(cfg: &AppConfig, pinned: Option<isize>, live: &Live, shown: &mut String) {
+    let list = live.checklist();
+    if cfg.reply_bubble && pinned.is_none() && !list.is_empty() && list != *shown {
+        buadive_cursor::reply::writing(&list);
+        *shown = list;
+    }
+}
+
 fn speak(cfg: &AppConfig, text: &str, snap: Option<&UiSnapshot>) {
     if cfg.reply_bubble {
         crate::executor::clear_for_reply(snap);
