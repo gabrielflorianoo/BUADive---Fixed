@@ -37,6 +37,8 @@ pub struct ToolExecutor {
     pub uia_signal: Option<UiaChangeSignal>,
     /// Set while a window that our own action called may still be coming to the front.
     switching: std::sync::Arc<std::sync::Mutex<Option<Instant>>>,
+    /// The page text that the model was given last.
+    page_seen: std::sync::Arc<std::sync::Mutex<String>>,
     /// What the agent drew, kept across tasks.
     drawings: std::sync::Arc<std::sync::Mutex<crate::drawing::Drawings>>,
     /// Everything it made or changed lately, also kept across tasks.
@@ -260,6 +262,7 @@ impl ToolExecutor {
             uia_signal: None,
             switching: Default::default(),
             drawings: Default::default(),
+            page_seen: Default::default(),
             made: Default::default(),
             browser: Default::default(),
             second_color: Default::default(),
@@ -366,6 +369,15 @@ impl ToolExecutor {
     }
 
     /// The user's words behind the actions that follow.
+    /// Text of the page as the model got it. Empty once something was done to the page.
+    pub(crate) fn saw_page(&self, text: &str) {
+        *self.page_seen.lock().unwrap_or_else(|e| e.into_inner()) = text.to_owned();
+    }
+
+    pub(crate) fn page_seen(&self) -> String {
+        self.page_seen.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     pub(crate) fn set_request(&self, request: &str) {
         self.made().set_request(request);
         self.drawings().set_request(request);
@@ -442,6 +454,8 @@ impl ToolExecutor {
         // Subscribe BEFORE dispatch so event-driven DOM waits wake immediately on real WinEvents!
         let mut uia_rev_rx = self.uia_signal.as_ref().map(|s| s.subscribe());
 
+        // After anything that may change the page, what was read of it no longer counts.
+        if !matches!(tool, "read_page" | "wait" | "watch_dom" | "done" | "inspect" | "screenshot") { self.saw_page(""); }
         // The next step may want to paste or copy something itself.
         if !matches!(tool, "type_text" | "click" | "done" | "scroll" | "wait") {
             self.own_clipboard().await;
@@ -903,6 +917,7 @@ impl ToolExecutor {
                 let about = args["about"].as_str().unwrap_or("");
                 summary = "Reading the page".into();
                 output = format!("Text of \"{title}\", the parts about \"{}\":\n{}", short_label(about, 80), crate::read::relevant(&texts, about, &title, crate::read::ASKED));
+                self.saw_page(&output);
             }
 
             "scroll_to" => {
@@ -2214,14 +2229,19 @@ impl ToolExecutor {
                     // sleep exact requested duration without burning 350ms on an unused UIA DOM scan!
                     let sleep_ms = ms.min(2500);
                     let begun = Instant::now();
+                    // "Espera 3 segundos" is an order, not caution.
+                    let asked = self.made().asks_to_wait();
+                    let wait = async move {
+                        if asked { tokio::time::sleep(Duration::from_millis(sleep_ms)).await } else { wait_for_rest(sleep_ms).await }
+                    };
                     if let Some(ref hub) = cancel_hub {
                         tokio::select! {
                             biased;
                             _ = hub.cancelled() => { aborted_by_user = true; }
-                            _ = wait_for_rest(sleep_ms) => {}
+                            _ = wait => {}
                         }
                     } else {
-                        wait_for_rest(sleep_ms).await;
+                        wait.await;
                     }
                     need_dom_refresh = false;
                     settle_ms = 0;
@@ -4257,34 +4277,48 @@ pub(crate) fn enabled_button<'a>(snap: &'a UiSnapshot, alternatives: &str) -> Op
     candidates.next().is_none().then_some(first)
 }
 
-/// Evaluates a semantic parsed-DOM watch condition against a live `UiSnapshot`.
-/// Returns `Some(reason)` the exact instant the condition triggers, or `None` to keep polling.
 /// A wait that the model asked for between two steps. It names a time to be safe, often three
 /// seconds for a page that is there after one. A short one is for a menu and is kept as it is. A
-/// long one ends as soon as the screen has been still for a moment, unless it is still one plain
-/// color or the window has only an address to show.
+/// long one ends once the screen has changed and rests again. A screen that did not change at all
+/// may still be about to, so it gets more time. A page that is one plain color, or a window with
+/// only an address to show, is waited for.
 async fn wait_for_rest(longest: u64) {
-    const LEAST: u64 = 900;
+    const SHORT: u64 = 900;
+    const UNCHANGED: Duration = Duration::from_millis(2200);
     const STILL: Duration = Duration::from_millis(600);
+    if longest <= SHORT {
+        tokio::time::sleep(Duration::from_millis(longest)).await;
+        return;
+    }
     let begun = Instant::now();
-    tokio::time::sleep(Duration::from_millis(longest.min(LEAST))).await;
     let mut rest: Option<(isize, crate::still::Rest)> = None;
     let mut since = Instant::now();
+    let mut changed = false;
     while begun.elapsed() < Duration::from_millis(longest) {
         let shown = foreground_window_rect().and_then(|(hwnd, left, top, right, bottom)| {
             let print = buadive_cursor::ScreenPrint::capture(hwnd)?;
-            let ready = !print.is_plain((left, top, right, bottom)) && !title_is_address(&window_title(hwnd));
-            Some((hwnd, print, ready))
+            // The page, without the tabs and the address bar above it, which are never plain.
+            let page = (left, top + ((bottom - top) / 5).min(150), right, bottom);
+            let ready = !print.is_plain(page) && !title_is_address(&window_title(hwnd));
+            Some((hwnd, print, page, ready))
         });
         let still = match (shown, &mut rest) {
-            (Some((hwnd, print, ready)), Some((before, rest))) if hwnd == *before => rest.moved(print) == 0 && ready,
+            (Some((hwnd, print, _, ready)), Some((before, rest))) if hwnd == *before => {
+                let moves = rest.moved(print) != 0;
+                changed |= moves;
+                !moves && ready
+            }
             (shown, rest) => {
-                *rest = shown.map(|(hwnd, print, _)| (hwnd, crate::still::Rest::new(print)));
+                changed |= rest.is_some();
+                *rest = shown.map(|(hwnd, print, page, _)| {
+                    let tiles = print.tiles_under(page);
+                    (hwnd, crate::still::Rest::new(print).within(tiles))
+                });
                 false
             }
         };
         if !still { since = Instant::now(); }
-        if since.elapsed() >= STILL { break; }
+        if since.elapsed() >= STILL && (changed || begun.elapsed() >= UNCHANGED) { break; }
         tokio::time::sleep(Duration::from_millis(150)).await;
     }
 }
@@ -4307,6 +4341,8 @@ fn title_is_address(title: &str) -> bool {
     !page.contains(char::is_whitespace) && page.contains('/') && page.contains('.')
 }
 
+/// Evaluates a semantic parsed-DOM watch condition against a live `UiSnapshot`.
+/// Returns `Some(reason)` the exact instant the condition triggers, or `None` to keep polling.
 fn eval_dom_watch_predicate(
     spec: &DomWatchSpec,
     snap: &UiSnapshot,

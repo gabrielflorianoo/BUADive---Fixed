@@ -265,7 +265,9 @@ impl Recipes {
         let said = request.to_lowercase();
         let made_up = trail.steps.iter().any(|(_, a)| a["text"].as_str().is_some_and(|t| !said.contains(&t.trim().to_lowercase())));
         // "Qual…?" has another answer each time.
-        let asks = request.contains('?') || speech::parts(request).iter().any(|p| plain(&p.text).first().is_some_and(|w| matches!(w.as_str(), "qual" | "quais" | "quem" | "quando" | "onde" | "como" | "quanto" | "que")));
+        let asks = request.contains('?') || speech::parts(request).iter().any(|p| plain(&p.text).first().is_some_and(|w| matches!(w.as_str(), "qual" | "quais" | "quem" | "quando" | "onde" | "como" | "quanto" | "que")))
+            // "Veja minha cota": the answer of last time is not the answer of today.
+            || words.iter().any(|w| matches!(w.as_str(), "veja" | "ve" | "verifique" | "verifica" | "confira" | "confere" | "descubra" | "check"));
         let exact = !trail.bound && !made_up && !asks && !points(&words);
         self.with(|list| {
             // Known already from the same request about something else.

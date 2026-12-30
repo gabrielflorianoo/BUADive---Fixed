@@ -219,6 +219,19 @@ pub(crate) fn admits(claim: &str) -> bool {
     DEFECT.iter().any(|d| words.contains(&format!(" {d} ")))
 }
 
+/// The request asks for something that can't be taken back.
+pub(crate) fn risky(request: &str) -> bool {
+    [Risk::Close, Risk::Erase, Risk::Buy, Risk::Send, Risk::Start].into_iter().any(|r| speech::asks_for(request, r))
+}
+
+/// The answer tells numbers, and every one of them stands in this text as it is.
+pub(crate) fn figures_are_on(claim: &str, page: &str) -> bool {
+    let figures = |text: &str| text.split(|c: char| !c.is_ascii_digit()).filter(|n| n.len() >= 2).map(str::to_owned).collect::<Vec<_>>();
+    let there = figures(page);
+    let told = figures(claim);
+    !told.is_empty() && told.iter().all(|n| there.contains(n))
+}
+
 /// "Fechei o Paint", "já está branco", "Closed it".
 pub(crate) fn claims(text: &str) -> bool {
     const DID: &[&str] = &[
@@ -420,5 +433,13 @@ mod admitted {
         for fine in ["Desenho feito.", "O download ainda está em andamento.", "O Paint ainda não estava aberto, abri e desenhei.", "A mensagem foi enviada."] {
             assert!(!super::admits(fine), "{fine}");
         }
+    }
+
+    #[test]
+    fn only_figures_that_are_on_the_page_count_as_read_there() {
+        let page = "Go 15% used | Renews Jan 9, 2027 | On pace for 23%";
+        assert!(super::figures_are_on("Sua cota está em 15%, previsão de 23% até 2027.", page));
+        assert!(!super::figures_are_on("Sua cota está em 51%.", page));
+        assert!(!super::figures_are_on("Não achei a cota.", page));
     }
 }

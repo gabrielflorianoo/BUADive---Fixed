@@ -70,6 +70,12 @@ impl Ledger {
         self.request = cut(request, 90);
     }
 
+    /// The request itself asks for waiting, so a wait is not to be cut short.
+    pub(crate) fn asks_to_wait(&self) -> bool {
+        let request = self.request.to_lowercase();
+        ["espera", "espere", "aguarda", "aguarde", "wait"].iter().any(|w| request.contains(w))
+    }
+
     /// Returns the number of the new entry, if the action was worth one.
     pub(crate) fn add(&mut self, done: Done, window: isize, title: &str, area: Option<Area>, now: Instant) -> Option<u64> {
         let keys = keys(done.args);
