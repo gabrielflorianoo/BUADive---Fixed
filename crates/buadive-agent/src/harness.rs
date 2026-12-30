@@ -555,6 +555,9 @@ impl AgentHarness {
                     Some(Look { now, done: Done::No, missing })
                 }
                 None if !cfg.screen_watcher => return Proved::Yes(claim.into()),
+                // The second AI gave no answer once already and the model then looked itself.
+                // Waiting for it again costs as long as a whole turn.
+                None if proof.looked_itself && drawn.is_none() && same != Some(true) && !crate::guard::is_risky(request) => None,
                 None => {
                     let mut pictures: Vec<ChatImage> = Vec::new();
                     if let Some(shot) = proof.before.as_ref().and_then(|b| b.shot.as_ref()) {
@@ -3296,6 +3299,10 @@ impl AgentHarness {
                         "User updated goal mid-flight to: \"{}\". Act immediately on this updated goal.",
                         st_ev.text
                     );
+                }
+                // Nothing was done yet: the whole sentence may be clear without any model.
+                if last_action_report.is_empty() && spoken_actions.is_empty() {
+                    round = round.saturating_sub(1);
                 }
                 continue;
             }
