@@ -118,6 +118,9 @@ fn ways_to_read_a_page() {
         let (mut a, mut b2) = (Vec::new(), Vec::new());
         for _ in 0..9 { let b = Instant::now(); let n = rt.block_on(engine.list_windows()).unwrap().len(); a.push(b.elapsed().as_secs_f64() * 1000.0); let b = Instant::now(); let _ = uia.ElementFromHandle(window); b2.push(b.elapsed().as_secs_f64() * 1000.0); let _ = n; }
         show("the list of windows", a, 0);
+        let mut again = Vec::new();
+        for _ in 0..9 { let b = Instant::now(); let _ = rt.block_on(engine.snapshot_window(hwnd, 90)).unwrap(); again.push(b.elapsed().as_secs_f64() * 1000.0); }
+        show("the program itself, at the end", again, 0);
         show("the window element alone", b2, 0);
         // From the page itself, without the browser's own frame.
         if let Ok(doc) = uia.ElementFromHandle(window).and_then(|r| r.FindFirst(TreeScope_Subtree, &kind(UIA_DocumentControlTypeId))) {

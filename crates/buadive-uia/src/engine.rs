@@ -808,12 +808,15 @@ fn capture_window_snapshot(
     // Web pages are mostly unnamed boxes that `extract_node` drops anyway. Leaving them out here
     // saves copying about twenty properties of each one from the browser.
     let named = unsafe { without_unnamed_boxes(automation, &cond) };
+    let lap0 = start.elapsed();
     let all_elements = unsafe { read_at_once(automation, hwnd, &cond, cache_req) }
         .or_else(|_| named.and_then(|cond| unsafe { one_by_one(&root, &cond, cache_req) }))
         .or_else(|_| unsafe { one_by_one(&root, &cond, cache_req) });
 
+    let lap1 = start.elapsed();
     let mut nodes: Vec<UiNode> = Vec::new();
     element_cache.clear();
+    let lap2 = start.elapsed();
 
     let mut idx = 1usize;
     let mut hit_scan_cap = false;
@@ -961,6 +964,7 @@ fn capture_window_snapshot(
         }
     }
 
+    let lap3 = start.elapsed();
     // DIVE2 §Desktop: Guarantee focused control AND composer/editor inputs are NEVER starved out
     // by a giant chat sidebar or list hitting the 2400-element scan cap (e.g. WhatsApp Web!).
     if !nodes.iter().any(|n| n.has_focus) {
@@ -977,6 +981,7 @@ fn capture_window_snapshot(
             }
         }
     }
+    let lap4 = start.elapsed();
     let missing_composer =
         !nodes.iter().any(|n| matches!(n.role.as_str(), "edit" | "combo"));
     if hit_scan_cap || (missing_composer && is_browser_process(&win_info.process_name)) {
@@ -1020,6 +1025,8 @@ fn capture_window_snapshot(
         Vec::new()
     };
 
+    let lap5 = start.elapsed();
+    println!("[READ] laps: before {:?}, tree {:?}, clear {:?}, extract {:?}, focus {:?}, rest {:?}", lap0, lap1 - lap0, lap2 - lap1, lap3 - lap2, lap4 - lap3, lap5 - lap4);
     let interactive_count = nodes.iter().filter(|n| n.is_interactive()).count();
     Ok(UiSnapshot {
         window: win_info,
