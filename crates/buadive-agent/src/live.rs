@@ -358,3 +358,28 @@ mod tests {
         assert_eq!(rest.todo.len(), 2, "the story belongs to the request: {rest:?}");
     }
 }
+
+#[cfg(test)]
+mod conditions {
+    use super::*;
+
+    #[test]
+    fn a_condition_is_never_acted_on_without_the_model() {
+        for said in [
+            "quando o download terminar abre a pasta",
+            "quando o download terminar, abre o discord",
+            "se o discord estiver aberto, fecha o discord",
+            "assim que o vídeo acabar fecha a aba",
+            "quando eu falar já, desce a página",
+            "se estiver muito alto abaixa o volume",
+        ] {
+            assert_eq!(follow_up(said, true, None), None, "{said}");
+            assert_eq!(crate::local::early_launch(&SteerEvent::voice_final(said, 8), None), None, "{said}");
+            assert_eq!(crate::known::answer(said, chrono::Local::now()), None, "{said}");
+            assert_eq!(crate::known::plan(said, &[], None), None, "{said}");
+            let mut live = Live::default();
+            live.hear(&SteerEvent::part(said, said, 0));
+            assert!(!matches!(live.next(&[], None), Next::Local(_)), "{said}");
+        }
+    }
+}
