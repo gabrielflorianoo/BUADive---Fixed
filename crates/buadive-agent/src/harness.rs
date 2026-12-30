@@ -312,9 +312,12 @@ impl AgentHarness {
     /// that would ask. Once that is gone, nothing comes any more.
     async fn comes_up(&self, names: &str, was: isize, program: &str) -> Option<(UiSnapshot, String)> {
         const WAITS: Duration = Duration::from_millis(900);
-        let begun = Instant::now();
+        let (whole, mut begun) = (Instant::now(), Instant::now());
         loop {
-            if let Some(snap) = self.executor.read().await {
+            let read = self.executor.read().await;
+            // A program that is busy with something can't show anything yet either.
+            if read.is_none() && whole.elapsed() < Duration::from_secs(5) { begun = Instant::now(); }
+            if let Some(snap) = read {
                 // The same button of another program is not meant.
                 let asks = program.is_empty() || snap.window.process_name.eq_ignore_ascii_case(program);
                 if let Some(name) = names.split('|').map(str::trim).filter(|n| asks && !n.is_empty()).find(|n| crate::pace::is_there(&snap, n, true)) {
@@ -2230,12 +2233,19 @@ impl AgentHarness {
                 let soon = if asks_again { crate::eye::REACTS_SOON } else { crate::eye::REACTS };
                 look_again = asks_again;
                 // The last step was watched until it came to rest. What comes later is asked about again.
-                if (waits || row || !std::mem::take(&mut rested)) && crate::eye::settle(hwnd, pictures.last(), if waits { crate::eye::REACTS } else if row { ROW_REACTS } else { soon }).await {
-                    if let Some(fresh) = self.executor.look().await { last_snap = Some(fresh); }
+                let mut moved = false;
+                if waits || row || !std::mem::take(&mut rested) {
+                    moved = crate::eye::settle(hwnd, pictures.last(), if waits { crate::eye::REACTS } else if row { ROW_REACTS } else { soon }).await;
+                    if moved {
+                        if let Some(fresh) = self.executor.look().await { last_snap = Some(fresh); }
+                    }
                 }
                 quiet = pictures.shows_the_same(hwnd);
                 if let Some((row, snap)) = row_clicked.take().zip(last_snap.as_ref()).filter(|(_, s)| buadive_uia::is_browser_process(&s.window.process_name)) {
-                    let title = buadive_uia::aim::same_element(&row, &[], &snap.nodes).filter(|_| quiet)
+                    // The page may have looked different when the question went out, because it was
+                    // still loading then.
+                    let nothing = quiet || !moved && last_action_report.contains("no visual screen change");
+                    let title = buadive_uia::aim::same_element(&row, &[], &snap.nodes).filter(|_| nothing)
                         .and_then(|row| buadive_uia::aim::title_link(row, &snap.nodes)).filter(|n| !crate::guard::is_risky(&n.name));
                     if let Some(title) = title {
                         let args = serde_json::json!({"id": title.id});
@@ -2307,6 +2317,13 @@ impl AgentHarness {
                     }
                     crate::eye::View::Hidden => {}
                 }
+            }
+            // A page that is still white says nothing. As soon as it is there, the question goes
+            // out again with what is on it.
+            if round == 1 && cfg.provider.is_byok() && relooks < RELOOKS && shows.is_some() && !look_again {
+                let white = last_snap.as_ref().filter(|s| buadive_uia::is_browser_process(&s.window.process_name)).and_then(buadive_uia::view::page)
+                    .zip(pictures.last()).is_some_and(|(p, print)| print.is_plain((p.left, p.top, p.right, p.bottom)));
+                if white { (look_again, quiet) = (true, true); }
             }
 
             laps.lap("picture");

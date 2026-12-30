@@ -17,10 +17,10 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, ExpandCollapseState_Collapsed, ExpandCollapseState_Expanded, IUIAutomation,
+    CUIAutomation, CUIAutomation8, ExpandCollapseState_Collapsed, ExpandCollapseState_Expanded, IUIAutomation, IUIAutomation2,
     IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationScrollPattern,
-    IUIAutomationSelectionItemPattern, IUIAutomationTextPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern,
+    UIA_E_TIMEOUT, IUIAutomationSelectionItemPattern, IUIAutomationTextPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern,
     ScrollAmount_LargeDecrement, ScrollAmount_LargeIncrement, ScrollAmount_NoAmount,
     ToggleState_On, TreeScope_Children, TreeScope_Element, TreeScope_Subtree,
     UIA_AutomationIdPropertyId,
@@ -197,9 +197,18 @@ impl UiaEngine {
 
                 let init_res = (|| -> Result<(IUIAutomation, IUIAutomationCacheRequest)> {
                     let automation: IUIAutomation = unsafe {
-                        CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+                        CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
+                            .or_else(|_| CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER))
                             .context("CoCreateInstance(CUIAutomation) failed")?
                     };
+                    // A program that does not answer held up everything for up to 20 seconds, also
+                    // the readings of the windows after it.
+                    if let Ok(patient) = automation.cast::<IUIAutomation2>() {
+                        unsafe {
+                            let _ = patient.SetConnectionTimeout(1_000);
+                            let _ = patient.SetTransactionTimeout(3_000);
+                        }
+                    }
                     let cache_req = build_cache_request(&automation)?;
                     Ok((automation, cache_req))
                 })();
@@ -845,9 +854,14 @@ fn capture_window_snapshot(
     // Web pages are mostly unnamed boxes that `extract_node` drops anyway. Leaving them out here
     // saves copying about twenty properties of each one from the browser.
     let named = unsafe { without_unnamed_boxes(automation, &cond) };
+    // If the program does not answer, it will not do so for a longer question either.
+    let silent = |e: &windows::core::Error| e.code().0 as u32 == UIA_E_TIMEOUT;
     let all_elements = unsafe { read_at_once(automation, hwnd, &cond, cache_req) }
-        .or_else(|_| named.and_then(|cond| unsafe { one_by_one(&root, &cond, cache_req) }))
-        .or_else(|_| unsafe { one_by_one(&root, &cond, cache_req) });
+        .or_else(|e| if silent(&e) { Err(e) } else { named.and_then(|cond| unsafe { one_by_one(&root, &cond, cache_req) }) })
+        .or_else(|e| if silent(&e) { Err(e) } else { unsafe { one_by_one(&root, &cond, cache_req) } });
+    if let Err(e) = &all_elements {
+        if silent(e) { tracing::warn!("\"{}\" does not answer to UI Automation", win_info.title); }
+    }
 
     let mut nodes: Vec<UiNode> = Vec::new();
     element_cache.clear();

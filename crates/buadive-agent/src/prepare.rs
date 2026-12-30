@@ -9,6 +9,7 @@ use buadive_cursor::ScreenPrint;
 use buadive_providers::ProviderEngine;
 use buadive_uia::{UiSnapshot, UiaEngine};
 use parking_lot::Mutex;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -58,6 +59,8 @@ pub struct SessionPreparer {
     /// Held while reading the screen, so a second reader waits for that result
     /// instead of walking the same window again.
     capture: Arc<tokio::sync::Mutex<()>>,
+    /// Windows of browsers that were given time to begin telling about their page.
+    woken: Arc<Mutex<HashSet<isize>>>,
 }
 
 impl SessionPreparer {
@@ -112,7 +115,20 @@ impl SessionPreparer {
             return Some(snap);
         }
         let read = Instant::now();
-        let snap = uia.snapshot_for(90, from).await.ok()?;
+        let mut snap = uia.snapshot_for(90, from).await.ok()?;
+        // A browser begins to tell about its pages only when it is asked for the first time, and
+        // needs a moment for that. The frame of the window alone would look like an empty page.
+        let silent = |s: &UiSnapshot| buadive_uia::is_browser_process(&s.window.process_name) && matches!(s.window.class_name.as_str(), "Chrome_WidgetWin_1" | "MozillaWindowClass")
+            && s.window.rect.width() > 480 && s.window.rect.height() > 360 && !s.nodes.iter().any(|n| n.role == "doc");
+        if silent(&snap) && self.woken.lock().insert(snap.window.hwnd) {
+            for _ in 0..8 {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                let Ok(now) = uia.snapshot_for(90, from).await else { break };
+                let there = now.window.hwnd != snap.window.hwnd || !silent(&now);
+                snap = now;
+                if there { break; }
+            }
+        }
         self.store_snapshot(snap.clone());
         *self.looks.lock() = print.filter(|p| p.hwnd == snap.window.hwnd).map(|print| Look { print, reading: uia.readings(), since, read });
         Some(snap)
