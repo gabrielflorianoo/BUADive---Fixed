@@ -304,6 +304,33 @@ pub fn opening_no(text: &str, doing: Option<&str>) -> No {
     No::Order(order())
 }
 
+/// "Abre o Discord, não, abre o YouTube": the user took the first one back while speaking. `None` if
+/// nothing was. The "não" needs its comma, as "fecha o Paint, não salva" takes nothing back.
+pub fn taken_back_midway(text: &str) -> Option<String> {
+    let no = |w: &str| fold(&w.to_lowercase()).trim_end_matches([',', '.', '!', ';', '…']) == "nao";
+    let all = parts(text);
+    let mut kept: Vec<String> = Vec::new();
+    let mut dropped = false;
+    for (i, part) in all.iter().enumerate() {
+        let words: Vec<&str> = part.text.split_whitespace().collect();
+        let ends = words.iter().rev().take_while(|w| no(w)).count();
+        let what = words[..words.len() - ends].join(" ");
+        let marked = ends > 0 && ends < words.len() && text.split_whitespace().any(|w| no(w) && w.len() > "não".len());
+        if marked && order(&Words::new(&what)) && all.get(i + 1).is_some_and(|next| order(&Words::new(&next.text))) {
+            dropped = true;
+            continue;
+        }
+        // "Fecha o Discord. Não, fecha o Paint."
+        if ends > 0 && ends == words.len() && all.get(i + 1).is_some_and(|next| order(&Words::new(&next.text))) && kept.last().is_some_and(|before| order(&Words::new(before))) {
+            dropped = true;
+            kept.pop();
+            continue;
+        }
+        kept.push(part.text.clone());
+    }
+    dropped.then(|| join_parts(kept.iter().map(String::as_str)))
+}
+
 /// Whether both are about doing the same with the same thing: "abre o Discord" and "abra ele".
 fn same_deed(said: &Words, doing: &Words) -> bool {
     const SMALL: &[&str] = &["o", "a", "os", "as", "de", "do", "da", "no", "na", "em", "um", "uma", "pra", "para", "por", "ele", "ela", "isso", "esse", "essa", "este", "esta", "aqui", "ai", "favor", "e"];
@@ -789,6 +816,19 @@ mod tests {
             "Não faça o telhado, só as paredes", "Não abre por quê?", "Abre o YouTube", "Ele não fechou", "Não, para", "Não me manda isso", "Não era pra fechar"] {
             assert_eq!(opening_no(text, None), No::Plain, "{text}");
             assert_eq!(without_opening_no(text), text);
+        }
+    }
+
+    #[test]
+    fn what_was_taken_back_while_speaking_is_not_done() {
+        for (text, is) in [
+            ("Abre o Discord, não, abre o YouTube", "abre o YouTube"), ("Abre o bloco de notas e escreve oi, não, escreve tchau.", "Abre o bloco de notas, escreve tchau"),
+            ("Fecha o Discord. Não, não, fecha o Paint.", "fecha o Paint"),
+        ] {
+            assert_eq!(taken_back_midway(text).map(|t| t.to_lowercase()), Some(is.to_lowercase()), "{text}");
+        }
+        for text in ["Feche o Paint e não salve", "Fecha o Paint, não salva", "Abre o Discord e o YouTube", "Não, abre o YouTube", "Abre o Discord, não feche nada", "Escreve sim, não, talvez"] {
+            assert_eq!(taken_back_midway(text), None, "{text}");
         }
     }
 

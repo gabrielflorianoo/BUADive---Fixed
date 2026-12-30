@@ -5305,9 +5305,13 @@ fn only_finished_one_step_commands_skip_the_model_check() {
 /// is missing, and it is an order.
 fn settle_no(input: &mut SteerEvent) {
     if !input.is_final { return; }
-    if let No::Order(order) = opening_no(&input.text, None) {
-        input.word_count = order.split_whitespace().count();
-        input.text = order;
+    let meant = match opening_no(&input.text, None) {
+        No::Order(order) => Some(order),
+        _ => buadive_core::speech::taken_back_midway(&input.text),
+    };
+    if let Some(meant) = meant {
+        input.word_count = meant.split_whitespace().count();
+        input.text = meant;
     }
 }
 
