@@ -3921,6 +3921,8 @@ impl AgentHarness {
                             }
                         }
                         // "Click the cheapest": which one is asked on its own, with the list of now.
+                        // Its number is one of that list, not of the list the plan was made from.
+                        let mut picked = false;
                         if let Some(wanted) = planned.args["pick"].as_str().filter(|_| planned.tool == "click" && pinned_hwnd.is_none()).map(str::to_owned) {
                             let begun = Instant::now();
                             let mut chosen = None;
@@ -3938,6 +3940,7 @@ impl AgentHarness {
                                 Some((id, name)) => {
                                     self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision, format!("Picked \"{name}\""), &wanted).with_duration(took));
                                     planned.args = serde_json::json!({"id": id, "name": name});
+                                    picked = true;
                                 }
                                 None => {
                                     self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision, "Not sure which to pick", &wanted).with_duration(took));
@@ -4110,7 +4113,7 @@ impl AgentHarness {
                             }
                             // IDs chosen in one app must never pick an element in another.
                             let left = pre_batch_snap.as_ref().zip(last_snap.as_ref()).filter(|(pre, now)| {
-                                planned.args["id"].as_str().is_some_and(|id| pre.find_node(Some(id), None).is_some())
+                                !picked && planned.args["id"].as_str().is_some_and(|id| pre.find_node(Some(id), None).is_some())
                                     && !buadive_cursor::same_app_window(pre.window.hwnd, now.window.hwnd)
                             });
                             if let Some((pre, now)) = left {
@@ -4123,7 +4126,7 @@ impl AgentHarness {
                         }
                         // An id is a place in the list that the model read. The list of now may
                         // number things differently.
-                        if !ready_made && !rebind_id(&mut planned.args, pre_batch_snap.as_ref(), last_snap.as_ref()) {
+                        if !ready_made && !picked && !rebind_id(&mut planned.args, pre_batch_snap.as_ref(), last_snap.as_ref()) {
                             batch_reports.push(format!("- {} not run: that element is not on the screen any more. Use the current elements.", planned.tool));
                             batch_failed = true;
                             break;
