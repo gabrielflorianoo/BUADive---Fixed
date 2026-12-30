@@ -619,14 +619,14 @@ fn run_continuous_listening(
             if let Some(worker) = precise.as_deref_mut().filter(|w| w.available()) {
                 if opening.checking {
                     // The precise model is reading the part of the sentence said so far.
-                    if let Some(text) = worker.peek().map(|t| buadive_core::speech::fix_names(&pieces.with(t))) {
+                    if let Some(text) = worker.peek().map(|t| as_meant(&pieces.with(t))) {
                         tracing::info!("Heard so far: {text:?}");
                         opening.answer(&text, phrase.len());
                         worker.cancel();
                     }
                 } else if quiet_frames >= COMMAND_PAUSE_FRAMES {
                     // "Abra a calculadora" needs no more words. Longer requests get the full pause.
-                    if let Some(text) = worker.peek().map(|t| buadive_core::speech::fix_names(&pieces.with(t))) {
+                    if let Some(text) = worker.peek().map(|t| as_meant(&pieces.with(t))) {
                         command_done = buadive_core::portuguese::is_complete_command(&text);
                         if !command_done {
                             // Probably the end. Begin now, and let the full pause confirm it.
@@ -813,7 +813,7 @@ fn run_continuous_listening(
                 };
 
                 if !chosen_raw.is_empty() && !is_filler_noise(&chosen_raw) {
-                    let chosen_raw = buadive_core::speech::fix_names(&chosen_raw);
+                    let chosen_raw = as_meant(&chosen_raw);
                     let is_stop = is_cancel_command(&chosen_raw) || buadive_core::speech::is_stop_all(&chosen_raw);
                     let spk = speaker_verifier.verify(&utterance_pcm, is_stop);
                     let echo = speech_guard.is_likely_self_echo(&chosen_raw, is_stop);
@@ -826,7 +826,7 @@ fn run_continuous_listening(
                             applied_replacements: Vec::new(),
                         }
                     };
-                    let chosen = buadive_core::speech::fix_names(&corr.corrected);
+                    let chosen = as_meant(&corr.corrected);
                     tracing::info!(
                         "Voice utterance finalized: {:?} (speaker={:?}, echo={})",
                         chosen,
@@ -1249,6 +1249,14 @@ fn is_cancel_command(text: &str) -> bool {
         .to_ascii_lowercase();
     matches!(clean.as_str(), "stop" | "cancel" | "abort" | "stop now" | "cancel that"
         | "pare" | "pare agora" | "para tudo" | "pare tudo" | "parar tudo" | "cancela tudo" | "cancele tudo" | "cancele" | "cancela" | "cancelar" | "abortar")
+}
+
+/// The names as they are written, and without a "não," that only begins the sentence.
+fn as_meant(text: &str) -> String {
+    let named = buadive_core::speech::fix_names(text);
+    let meant = buadive_core::speech::without_opening_no(&named);
+    if meant != named { tracing::info!("An order after a \"não\": {named:?}"); }
+    meant
 }
 
 /// "Pare de fechar" can't turn into anything else, so it stops before the sentence ends.

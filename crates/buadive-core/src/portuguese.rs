@@ -313,6 +313,11 @@ impl Words {
     }
 }
 
+/// "Abrir", "fechar": the form that also stands on buttons. Expects a folded word.
+pub(crate) fn is_infinitive(word: &str) -> bool {
+    INFINITIVES.iter().any(|(verb, _)| *verb == word)
+}
+
 /// "Página" as "pagina". Expects lower case.
 pub fn fold(word: &str) -> String {
     word.chars()

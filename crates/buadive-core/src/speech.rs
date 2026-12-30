@@ -242,6 +242,88 @@ fn heard_as(compact: &str, count: usize, before: &str) -> Option<&'static str> {
     })
 }
 
+/// With one of these, "não" forbids.
+const FORBIDDING: &[&str] = &["mais", "ainda", "nunca", "nada", "nenhum", "nenhuma", "nem", "antes", "enquanto"];
+
+/// What a "não" at the beginning of a sentence means. "Não, abre o YouTube" is an order after a "no",
+/// and many people begin like that out of habit. "Não abre o YouTube" forbids it. Spoken, the two
+/// differ only by a short pause, and the recognizer often leaves out the comma.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum No {
+    /// No "não" in front, or one that is not about an order: "não, era a azul", "não ficou branco".
+    Plain,
+    /// This is what the user wants.
+    Order(String),
+    /// It is not to be done.
+    Forbids,
+    /// Either could be meant, and guessing wrong could lose something.
+    Unclear(String),
+}
+
+/// `doing`: the request that is being worked on right now, if there is one. What nobody is about to
+/// do needs not be forbidden, so without it a harmless "não abre o YouTube" is an order.
+pub fn opening_no(text: &str, doing: Option<&str>) -> No {
+    const BEFORE: &[&str] = &["jarvis", "ah", "eh", "e", "entao", "mas", "ei", "oh", "o", "ai", "ta", "bom", "olha", "opa", "hum", "bua", "dive", "cara", "mano"];
+    // Between "não" and the verb these belong to a prohibition or to an answer: "não precisa abrir".
+    const NOT_AN_ORDER: &[&str] = &[
+        "precisa", "quero", "queria", "e", "era", "foi", "pode", "podia", "consegue", "tem", "tinha", "deu", "da", "esta", "ta", "sei", "vou", "vamos", "me", "se", "eu", "ele", "ela", "isso", "esse", "essa", "este", "esta",
+        "salva", "salve", "para", "pare", "faz", "faca", "so", "mais", "ainda", "nada", "nunca", "agora", "muito", "tao",
+    ];
+    let all: Vec<(usize, &str)> = text.split_whitespace().map(|w| (w.as_ptr() as usize - text.as_ptr() as usize, w)).collect();
+    let bare = |w: &str| fold(&w.to_lowercase()).chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let first = all.iter().position(|(_, w)| !BEFORE.contains(&bare(w).as_str())).unwrap_or(0);
+    let count = all[first..].iter().take_while(|(_, w)| bare(w) == "nao").count();
+    if count == 0 || first + count >= all.len() || text.trim_end().ends_with('?') {
+        return No::Plain;
+    }
+    let rest = text[all[first + count].0..].trim();
+    // The pause was heard, or written down.
+    let apart = all[first + count - 1].1.ends_with([',', '.', '!', ';', ':', '…', '-']);
+    let words = Words::new(rest);
+    let verb = bare(all[first + count].1);
+    let is_order = |words: &Words, said: &str| order(words) || words.clone().trimmed().plain.first().is_some_and(|w| ORDERS_FIRST.contains(&w.as_str())) || crate::portuguese::canonical(said).is_some();
+    if !is_order(&words, rest) || denies(text) || matches!(verb.as_str(), "para" | "pare") || !apart && is_stop_all(text) {
+        return No::Plain;
+    }
+    let order = || {
+        let mut letters = rest.chars();
+        letters.next().map(|c| c.to_uppercase().chain(letters).collect::<String>()).unwrap_or_default()
+    };
+    // "Não, não abre": the second one belongs to the verb.
+    if !apart {
+        if count > 1 { return No::Forbids; }
+        // "Não salvar" is what a button says.
+        if NOT_AN_ORDER.contains(&verb.as_str()) || crate::portuguese::is_infinitive(&verb) { return No::Plain; }
+        if words.plain.iter().any(|w| FORBIDDING.contains(&w.as_str())) { return No::Forbids; }
+        // "Não feche, minimize", "não faça o telhado, só as paredes": both halves need each other.
+        let halves = rest.split_once(',').map(|(_, second)| Words::new(second));
+        if halves.is_some_and(|second| is_order(&second, "") || second.plain.first().is_some_and(|w| matches!(w.as_str(), "so" | "apenas" | "somente" | "mas"))) { return No::Plain; }
+        if doing.is_some_and(|doing| same_deed(&words, &Words::new(doing))) { return No::Forbids; }
+        if [Risk::Close, Risk::Erase, Risk::Buy, Risk::Send, Risk::Start].into_iter().any(|r| asks_for(rest, r)) { return No::Unclear(order()); }
+    }
+    No::Order(order())
+}
+
+/// Whether both are about doing the same with the same thing: "abre o Discord" and "abra ele".
+fn same_deed(said: &Words, doing: &Words) -> bool {
+    const SMALL: &[&str] = &["o", "a", "os", "as", "de", "do", "da", "no", "na", "em", "um", "uma", "pra", "para", "por", "ele", "ela", "isso", "esse", "essa", "este", "esta", "aqui", "ai", "favor", "e"];
+    let (said, doing) = (said.clone().trimmed().plain, doing.clone().trimmed().plain);
+    let Some(verb) = said.first() else { return false };
+    let root: String = verb.chars().take(verb.chars().count().saturating_sub(1).clamp(2, 4)).collect();
+    let things: Vec<&String> = said[1..].iter().filter(|w| !SMALL.contains(&w.as_str())).collect();
+    doing.iter().any(|w| w.starts_with(&root)) && (things.is_empty() || things.iter().any(|w| doing.contains(w)))
+}
+
+/// What was heard, without a "não," that only begins the sentence. Without the comma it is left for
+/// the agent, who knows what is going on.
+pub fn without_opening_no(text: &str) -> String {
+    let comma = text.split_whitespace().take(5).any(|w| fold(&w.to_lowercase()).starts_with("nao") && w.ends_with([',', '.', '!', ';', '…']));
+    match opening_no(text, None) {
+        No::Order(rest) if comma => rest,
+        _ => text.to_string(),
+    }
+}
+
 /// Writes BUA Dive's names the way they are spelled: "Harness, feche o Boa Dor ve".
 pub fn fix_names(text: &str) -> String {
     let words: Vec<&str> = text.split_whitespace().collect();
@@ -380,7 +462,9 @@ pub fn is_stop_doing(text: &str) -> bool {
         return DOING.contains(&word(start + 2)) || word(start + 2) == "ficar" && word(start + 3) == "fechando";
     }
     // "Não feche mais", "não é pra fechar as outras". Another order in it is a request of its own.
-    word(start) == "nao" && said.iter().skip(start + 1).take(5).any(|w| CLOSING.contains(&w.as_str()))
+    // "Não fecha o Discord" may be "não, fecha o Discord", so that is left to [`opening_no`].
+    let plainly = !CLOSING.contains(&word(start + 1)) || said.len() <= start + 2 || said.iter().any(|w| FORBIDDING.contains(&w.as_str()));
+    word(start) == "nao" && plainly && said.iter().skip(start + 1).take(5).any(|w| CLOSING.contains(&w.as_str()))
         && parts(text).iter().skip(1).all(|p| !p.asks)
 }
 
@@ -668,6 +752,44 @@ mod tests {
 
     fn texts(text: &str) -> Vec<String> {
         parts(text).into_iter().map(|p| p.text).collect()
+    }
+
+    #[test]
+    fn a_no_in_front_is_told_from_a_prohibition() {
+        let order = |t: &str| No::Order(t.into());
+        // With the pause it is always an order.
+        for (text, is) in [
+            ("Não, abre o YouTube", "Abre o YouTube"), ("Não, fecha essa aba.", "Fecha essa aba."), ("não. apaga isso", "Apaga isso"), ("Ah não, eu quero que você abra o Discord", "Eu quero que você abra o Discord"),
+            ("Não, não, abre o outro", "Abre o outro"), ("Jarvis, não, próxima aba", "Próxima aba"), ("Não, feche a outra aba", "Feche a outra aba"), ("Não, manda pro João", "Manda pro João"),
+        ] {
+            assert_eq!(opening_no(text, None), order(is), "{text}");
+            assert_eq!(opening_no(text, Some("abre o YouTube")), order(is), "{text}");
+            assert_eq!(without_opening_no(text), is, "{text}");
+        }
+        // Without it, nobody was about to do that, and it does no harm.
+        for (text, is) in [("Não abre o YouTube", "Abre o YouTube"), ("não pesquisa receita de bolo", "Pesquisa receita de bolo"), ("Não vai pra próxima aba", "Vai pra próxima aba"), ("Não abra o Discord", "Abra o Discord")] {
+            assert_eq!(opening_no(text, None), order(is), "{text}");
+            assert_eq!(opening_no(text, Some("escreve uma carta")), order(is), "{text}");
+            assert_eq!(without_opening_no(text), text, "the agent decides");
+        }
+        // It is what is being done, or the words say so.
+        assert_eq!(opening_no("Não abre o YouTube", Some("Abra o Discord e o YouTube")), No::Forbids);
+        assert_eq!(opening_no("Não abre", Some("Abra o Discord")), No::Forbids);
+        assert_eq!(opening_no("Não abre o Discord", Some("Abra o YouTube")), order("Abre o Discord"), "the other one");
+        for text in ["Não abre mais o Discord", "Não fecha ainda", "Não abre nada", "Não, não abre o YouTube", "Não abre nenhuma aba"] {
+            let is = opening_no(text, None);
+            assert!(!matches!(is, No::Order(_) | No::Unclear(_)), "{text}: {is:?}");
+        }
+        // Too much would be lost by a wrong guess.
+        for text in ["Não fecha o Discord", "Não apaga esse arquivo", "Não manda a mensagem", "Não compra o tênis"] {
+            assert!(matches!(opening_no(text, None), No::Unclear(_)), "{text}: {:?}", opening_no(text, None));
+        }
+        // No order at all.
+        for text in ["Não", "Não, era a azul", "Não ficou branco", "Não salvar", "Não salve", "Não precisa abrir", "Não quero abrir o YouTube", "não, eu já falei para você parar", "Não faça isso", "Não feche, minimize",
+            "Não faça o telhado, só as paredes", "Não abre por quê?", "Abre o YouTube", "Ele não fechou", "Não, para", "Não me manda isso", "Não era pra fechar"] {
+            assert_eq!(opening_no(text, None), No::Plain, "{text}");
+            assert_eq!(without_opening_no(text), text);
+        }
     }
 
     /// The agent begins during the sentence only for what counts as a request.

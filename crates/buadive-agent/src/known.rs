@@ -3,7 +3,7 @@
 //! model's, with the same guards and the same proof afterwards. Whatever is not certain is left
 //! to the model.
 use buadive_core::portuguese::fold;
-use buadive_core::speech::{closing, is_program, parts, Closed};
+use buadive_core::speech::{closing, is_program, opening_no, parts, Closed, No};
 use buadive_uia::{is_browser_process, is_self_window, UiNode, UiSnapshot, WindowInfo};
 use serde_json::{json, Value};
 
@@ -450,6 +450,17 @@ pub(crate) fn play_first(what: &str, open: bool) -> String {
     write(steps, &format!("Coloquei {what} no YouTube."))
 }
 
+const ASKS_ABOUT_NO: &str = "Você quer que eu faça isto:";
+
+/// The order that a "sim" stands for, if the last thing said was the question above.
+pub(crate) fn settles_no(asked: &str, answered: &str, reply: &str) -> Option<String> {
+    if !answered.starts_with(ASKS_ABOUT_NO) { return None; }
+    let No::Unclear(order) = opening_no(asked, None) else { return None };
+    let said: Vec<String> = words(reply).into_iter().filter(|w| !matches!(w.as_str(), "e" | "isso" | "por" | "favor" | "jarvis" | "que" | "voce" | "ai" | "agora")).collect();
+    let yes = matches!(said.iter().map(String::as_str).collect::<Vec<_>>()[..], ["sim"] | ["sim", _] | ["pode"] | ["pode", "fazer"] | ["pode", "sim"] | ["faz"] | ["faca"] | ["pra", "fazer"] | ["para", "fazer"] | ["quero"] | ["quero", _] | ["claro"]);
+    yes.then_some(order)
+}
+
 pub(crate) fn asks_what_plays(ask: &str) -> bool {
     buadive_core::portuguese::canonical(ask).as_deref() == Some("what is playing")
 }
@@ -468,6 +479,10 @@ pub(crate) fn answer(ask: &str, now: chrono::DateTime<chrono::Local>) -> Option<
     use chrono::{Datelike, Timelike};
     if let Some(sum) = sum(ask) {
         return Some(write(vec![], &sum));
+    }
+    // Closing or deleting what was not to be closed is worse than a short question.
+    if let No::Unclear(order) = opening_no(ask, None) {
+        return Some(write(vec![], &format!("{ASKS_ABOUT_NO} \"{}\", ou que eu não faça?", order.trim_end_matches(['.', '!']))));
     }
     let say = match buadive_core::portuguese::canonical(ask)?.as_str() {
         "what time is it" => match (now.hour(), now.minute()) {
@@ -668,6 +683,19 @@ mod tests {
         }
         let all = plan("Copia tudo", &open(), None).unwrap();
         assert!(all.find("ctrl+a").unwrap() < all.find("ctrl+c").unwrap());
+    }
+
+    #[test]
+    fn a_no_that_could_lose_something_is_asked_about() {
+        let now = chrono::Local::now();
+        let plan = answer("Não fecha o Discord", now).unwrap();
+        let said = serde_json::from_str::<Value>(&plan).unwrap()["steps"][0]["args"]["summary"].as_str().unwrap().to_string();
+        assert_eq!(said, "Você quer que eu faça isto: \"Fecha o Discord\", ou que eu não faça?");
+        for yes in ["Sim", "Sim, fecha", "pode fazer", "é pra fazer", "Isso, faz"] { assert_eq!(settles_no("Não fecha o Discord", &said, yes).as_deref(), Some("Fecha o Discord"), "{yes}"); }
+        for no in ["Não", "não faz", "deixa aberto", "abre o Paint", "sim mas só depois de salvar"] { assert_eq!(settles_no("Não fecha o Discord", &said, no), None, "{no}"); }
+        assert_eq!(settles_no("Fecha o Discord", "Fechei o Discord.", "Sim"), None);
+        assert_eq!(answer("Não, fecha o Discord", now), None);
+        assert_eq!(answer("Não ficou bom", now), None);
     }
 
     #[test]

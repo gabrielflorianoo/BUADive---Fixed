@@ -73,6 +73,12 @@ TERMS = [
     ("Atualiza o driver da GPU.", "Atualiza o dráiver da gê pê u."),
 ]
 
+# Said once after a "não," with a pause and once as "não abre", in one breath.
+ORDERS = [
+    "abre o YouTube", "abre o Discord", "pesquisa receita de bolo", "fecha essa aba", "fecha o Discord", "clica em configurações", "copia esse texto", "toca a música", "desce a página",
+    "escreve bom dia", "apaga esse arquivo", "manda a mensagem", "volta para a página anterior", "aumenta o volume", "cancela o último", "vai para a próxima aba",
+]
+
 out = pathlib.Path(sys.argv[1])
 out.mkdir(parents=True, exist_ok=True)
 
@@ -123,3 +129,11 @@ for i, (sentence, spoken) in enumerate(TERMS):
     rows.append(f"{sentence}\t{name}")
 (out / "terms.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")
 print(len(rows), "sentences")
+rows = []
+for i, order in enumerate(ORDERS):
+    for kind, spoken in [("comma", f"Não, {order}."), ("breath", f"Não {order}."), ("order", f"{order.capitalize()}."), ("no", "Não.")]:
+        name = f"no-{i:02}-{kind}.wav"
+        with wave.open(str(out / name), "wb") as f:
+            voice.synthesize_wav(spoken, f)
+        rows.append(f"{kind}\t{order}\t{name}")
+(out / "nos.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")

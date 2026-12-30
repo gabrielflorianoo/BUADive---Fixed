@@ -20,7 +20,7 @@ use buadive_core::{
     SteerEvent, SteerSignal, SteerSource, SteeringHub, TraceEvent, TraceEventKind, TraceStore,
     VerificationState,
 };
-use buadive_core::speech::{closing, Closed, Closing};
+use buadive_core::speech::{closing, opening_no, Closed, Closing, No};
 use buadive_cursor::{emergency_release_all_inputs, DiveLensStore};
 use buadive_providers::{
     extract_decision, AgentDecision, ChatImage, PlannedStep, ProviderEngine, StreamParseEvent,
@@ -755,6 +755,11 @@ impl AgentHarness {
     ) -> Result<AgentRunOutcome> {
         let started = Instant::now();
         input.text = input.text.trim().to_string();
+        // "Sim" to whether "não fecha o Discord" was meant as "não, fecha o Discord".
+        if let Some(order) = resume.and_then(|p| p.history.last()).and_then(|t| crate::known::settles_no(&t.goal, &t.summary, &input.text)) {
+            input.text = order;
+        }
+        settle_no(&mut input);
         let (mut ears, mut live) = (Ears::new(steer_rx, input.utterance), Live::default());
         let steer_rx = &mut ears;
         // The number of the spoken part that the model works on.
@@ -2526,6 +2531,7 @@ impl AgentHarness {
                     turn_prompt.push_str(&format!("[GUIDE {}] {}\n", guide.name, guide.text));
                 }
             }
+            if let Some(note) = note_on_no(&input.text) { turn_prompt.push_str(note); }
             if round == 1 {
                 turn_prompt.push_str(&format!("USER GOAL: {}\n", input.text));
                 if let Some((whole, claim)) = with_earlier(&prior_history, &input.text) {
@@ -4978,6 +4984,7 @@ impl AgentHarness {
             | SteerSource::TextPartial
             | SteerSource::TextFinal => {
                 apply_cumulative_voice_update(input, committed_prefix, ev);
+                settle_no(input);
                 self.traces.update_goal(run_id, &input.text);
                 self.live_status.write().goal = input.text.clone();
                 let label = if ev.is_final {
@@ -5294,8 +5301,27 @@ fn only_finished_one_step_commands_skip_the_model_check() {
     assert!(!check(SteerEvent::first_step("abrir bloco de notas")));
 }
 
+/// "Não abre o YouTube", once the sentence is over and nothing of the kind is being done: the comma
+/// is missing, and it is an order.
+fn settle_no(input: &mut SteerEvent) {
+    if !input.is_final { return; }
+    if let No::Order(order) = opening_no(&input.text, None) {
+        input.word_count = order.split_whitespace().count();
+        input.text = order;
+    }
+}
+
+/// For the model, where the program itself can't tell.
+fn note_on_no(request: &str) -> Option<&'static str> {
+    let first = request.split_whitespace().find(|w| !matches!(w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase().as_str(), "jarvis" | "ah" | "mas" | "e" | "então"))?;
+    (first.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase() == "não").then_some(
+        "[ABOUT THE \"NÃO\"]: This user often begins with \"Não, ...\" out of habit or to correct you, and the speech recognizer leaves out the comma. \"Não faz X\" then means \"No. Do X\". Decide by what makes sense now: it forbids X only if X is what you are doing or about to do, or with words like \"mais\", \"ainda\", \"nada\". If both are possible and X can't be undone, ask.\n")
+}
+
 fn is_explicit_correction(text: &str) -> bool {
     let lower = text.trim().to_ascii_lowercase();
+    // "No Discord" is Portuguese for "on Discord".
+    if lower.starts_with("no ") && buadive_core::portuguese::is_fragment(text) { return false; }
     [
         "actually ",
         "instead ",
@@ -6101,6 +6127,11 @@ mod tests {
         assert_eq!(m2, "Niko Omilana. And play his most popular video. And comment Good video.");
         assert!(is_explicit_correction("Actually open Spotify instead"));
         assert!(!is_explicit_correction("And play his most popular video"));
+        assert!(is_explicit_correction("No, open Spotify") && !is_explicit_correction("No Discord"));
+        let mut said = SteerEvent::voice_final("Não abre o YouTube", 4);
+        settle_no(&mut said);
+        assert_eq!((said.text.as_str(), said.word_count), ("Abre o YouTube", 3));
+        assert!(note_on_no("Não era a azul").is_some() && note_on_no("Jarvis, não, a outra").is_some() && note_on_no("Abre o YouTube").is_none());
     }
 
     #[test]

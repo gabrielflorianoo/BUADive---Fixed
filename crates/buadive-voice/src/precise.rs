@@ -71,9 +71,68 @@ impl PreciseEngine {
             options,
         )?;
         let (_, scores) = outputs[0].try_extract_tensor::<f32>()?;
-        let text = decode(scores, &self.tokens, vocab);
+        let mut text = decode(scores, &self.tokens, vocab);
+        if let Some(bare) = opening_no(&text).filter(|_| pause_after_no(scores, &self.tokens, pcm)) {
+            text.insert(bare, ',');
+        }
         Ok(vocab.repair_opening(&vocab.repair_names(&tidy(&text))))
     }
+}
+
+/// Where a "não" at the beginning ends, if nothing is written behind it and more follows.
+fn opening_no(text: &str) -> Option<usize> {
+    let mut words = text.split_whitespace().take(5).peekable();
+    while let Some(word) = words.next() {
+        if matches!(word.to_lowercase().as_str(), "não" | "nao") {
+            words.peek()?;
+            return Some(word.as_ptr() as usize - text.as_ptr() as usize + word.len());
+        }
+    }
+    None
+}
+
+/// "Não, abre o YouTube" and "não abre o YouTube" are the same letters. What tells them apart is the
+/// moment of silence behind the first word, and the model often writes no comma for it.
+fn pause_after_no(scores: &[f32], tokens: &[String], pcm: &[f32]) -> bool {
+    /// The mouth is closed for up to a tenth of a second in "não pesquisa" and "não toca".
+    const SILENCE: usize = 2_560;
+    const WINDOW: usize = 160;
+    let rows = scores.len() / tokens.len();
+    if rows == 0 { return false; }
+    // The likeliest letter of every moment: each piece with its first and its last row.
+    let mut heard: Vec<(usize, usize, usize)> = Vec::new();
+    for (at, row) in scores.chunks_exact(tokens.len()).enumerate() {
+        let id = (0..row.len()).max_by(|a, b| row[*a].total_cmp(&row[*b])).unwrap_or(BLANK);
+        if id == BLANK { continue; }
+        match heard.last_mut() {
+            Some((last, _, to)) if *last == id && *to + 1 == at => *to = at,
+            _ => heard.push((id, at, at)),
+        }
+    }
+    let mut words: Vec<(String, usize, usize)> = Vec::new();
+    for (id, from, to) in heard {
+        let piece = &tokens[id];
+        match piece.strip_prefix('▁') {
+            Some(start) => words.push((start.to_owned(), from, to)),
+            None => match words.last_mut() {
+                Some((word, _, end)) => { word.push_str(piece); *end = to; }
+                None => words.push((piece.clone(), from, to)),
+            },
+        }
+    }
+    let Some(at) = words.iter().take(5).position(|(w, ..)| w.to_lowercase() == "não") else { return false };
+    let Some(next) = words.get(at + 1) else { return false };
+    let sample = |row: usize| (row * pcm.len() / rows).min(pcm.len());
+    let loud = |part: &[f32]| (part.iter().map(|s| s * s).sum::<f32>() / part.len().max(1) as f32).sqrt();
+    let mut levels: Vec<f32> = pcm.chunks(WINDOW).map(loud).collect();
+    levels.sort_unstable_by(f32::total_cmp);
+    let quiet = levels[levels.len() * 9 / 10] * 0.1;
+    let (mut run, mut longest) = (0, 0);
+    for part in pcm[sample(words[at].1)..sample(next.1 + 1)].chunks(WINDOW) {
+        run = if loud(part) <= quiet { run + part.len() } else { 0 };
+        longest = longest.max(run);
+    }
+    longest >= SILENCE
 }
 
 /// Two readings of one sentence, before and after a pause, as one text. The model starts each with
@@ -411,6 +470,35 @@ mod tests {
         // A clear word always wins over the vocabulary.
         let clear = frames(&[&[("▁a", 1.0)], &[("b", 1.0)], &[("a", 0.99999), ("ra", 0.00001)]]);
         assert_eq!(decode(&clear, &tokens(), &vocab), "aba");
+    }
+
+    #[test]
+    fn a_pause_after_no_is_heard() {
+        let tokens = tokens();
+        // One row is 80 ms, and every piece is heard in one of them.
+        let row = |piece: Option<&str>| {
+            let mut row = vec![-20.0f32; tokens.len()];
+            row[piece.map_or(BLANK, |p| tokens.iter().position(|t| t == p).unwrap())] = 0.0;
+            row
+        };
+        let said = |rest: usize| {
+            let mut rows = vec![row(None), row(Some("▁n")), row(Some("ão"))];
+            rows.extend((0..rest + 1).map(|_| row(None)));
+            rows.extend([row(Some("▁a")), row(Some("b")), row(Some("re")), row(None)]);
+            let voice = |n: usize| (0..n).map(|i| (i as f32 * 0.3).sin() * 0.3).collect::<Vec<f32>>();
+            let pcm = [voice(4 * 1_280), vec![0.001; rest * 1_280], voice(4 * 1_280)].concat();
+            (rows.concat(), pcm)
+        };
+        let (scores, pcm) = said(4);
+        assert!(pause_after_no(&scores, &tokens, &pcm));
+        // "Não abre" in one breath, and the closed mouth of a consonant.
+        for rest in [0, 1] {
+            let (scores, pcm) = said(rest);
+            assert!(!pause_after_no(&scores, &tokens, &pcm), "{rest}");
+        }
+        assert_eq!(opening_no("Não abre o"), Some(4));
+        assert_eq!(opening_no("Jarvis, não abre"), Some(12));
+        assert!(opening_no("Não, abre").is_none() && opening_no("Não").is_none() && opening_no("Abre o Discord e o YouTube não").is_none());
     }
 
     #[test]
