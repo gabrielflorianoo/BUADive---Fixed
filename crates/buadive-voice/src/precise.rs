@@ -23,6 +23,8 @@ pub struct PreciseEngine {
     session: Session,
     mel: MelFrontend,
     tokens: Vec<String>,
+    /// How long the silence behind the last "não" was, in milliseconds. For the tests.
+    pub silence_after_no: Option<usize>,
 }
 
 impl PreciseEngine {
@@ -51,7 +53,7 @@ impl PreciseEngine {
             .filter_map(|l| l.rsplit_once(' ').map(|(t, _)| t.to_owned()))
             .collect();
         ensure!(tokens.len() == BLANK + 1, "Vocabulário do modelo inválido");
-        Ok(Self { session, mel: MelFrontend::new(), tokens })
+        Ok(Self { session, mel: MelFrontend::new(), tokens, silence_after_no: None })
     }
 
     pub fn transcribe(&mut self, pcm: &[f32], vocab: &Vocabulary) -> Result<String> {
@@ -73,8 +75,11 @@ impl PreciseEngine {
         let (_, scores) = outputs[0].try_extract_tensor::<f32>()?;
         let mut text = decode(scores, &self.tokens, vocab);
         // The model writes "Não, fecha" for "não fecha" too, so only the sound counts.
+        self.silence_after_no = None;
         if let Some((from, to)) = opening_no(&text) {
-            text.replace_range(from..to, if pause_after_no(scores, &self.tokens, pcm) { "," } else { "" });
+            let silence = silence_after_no(scores, &self.tokens, pcm);
+            text.replace_range(from..to, if silence.is_some_and(|ms| ms >= PAUSE) { "," } else { "" });
+            self.silence_after_no = silence;
         }
         Ok(vocab.repair_opening(&vocab.repair_names(&tidy(&text))))
     }
@@ -96,14 +101,15 @@ fn opening_no(text: &str) -> Option<(usize, usize)> {
     None
 }
 
+/// Milliseconds. The mouth is closed for up to a tenth of a second in "não pesquisa" and "não toca".
+const PAUSE: usize = 160;
+
 /// "Não, abre o YouTube" and "não abre o YouTube" are the same letters. What tells them apart is the
-/// moment of silence behind the first word, and the model often writes no comma for it.
-fn pause_after_no(scores: &[f32], tokens: &[String], pcm: &[f32]) -> bool {
-    /// The mouth is closed for up to a tenth of a second in "não pesquisa" and "não toca".
-    const SILENCE: usize = 2_560;
+/// moment of silence behind the first word, whatever the model writes. In milliseconds.
+fn silence_after_no(scores: &[f32], tokens: &[String], pcm: &[f32]) -> Option<usize> {
     const WINDOW: usize = 160;
     let rows = scores.len() / tokens.len();
-    if rows == 0 { return false; }
+    if rows == 0 { return None; }
     // The likeliest letter of every moment: each piece with its first and its last row.
     let mut heard: Vec<(usize, usize, usize)> = Vec::new();
     for (at, row) in scores.chunks_exact(tokens.len()).enumerate() {
@@ -127,19 +133,27 @@ fn pause_after_no(scores: &[f32], tokens: &[String], pcm: &[f32]) -> bool {
     }
     // The comma is a letter of its own for the model, right behind the word.
     for (word, ..) in &mut words { while word.ends_with([',', '?', '.']) { word.pop(); } }
-    let Some(at) = (0..words.len().min(5)).find(|i| words[*i].0.to_lowercase() == "não" && words.get(i + 1).is_some_and(|w| w.0.to_lowercase() != "não")) else { return false };
-    let Some(next) = words.get(at + 1) else { return false };
+    let at = (0..words.len().min(5)).find(|i| words[*i].0.to_lowercase() == "não" && words.get(i + 1).is_some_and(|w| w.0.to_lowercase() != "não"))?;
+    let next = words.get(at + 1)?;
     let sample = |row: usize| (row * pcm.len() / rows).min(pcm.len());
     let loud = |part: &[f32]| (part.iter().map(|s| s * s).sum::<f32>() / part.len().max(1) as f32).sqrt();
     let mut levels: Vec<f32> = pcm.chunks(WINDOW).map(loud).collect();
     levels.sort_unstable_by(f32::total_cmp);
-    let quiet = levels[levels.len() * 9 / 10] * 0.1;
-    let (mut run, mut longest) = (0, 0);
-    for part in pcm[sample(words[at].1)..sample(next.1 + 1)].chunks(WINDOW) {
-        run = if loud(part) <= quiet { run + part.len() } else { 0 };
-        longest = longest.max(run);
+    let voice = levels[levels.len() * 9 / 10];
+    // The model may tell of a letter a little before or after it is heard. So the silence counts
+    // only between two sounds, and not the one before the sentence.
+    let (mut run, mut longest, mut begun) = (0, 0, false);
+    for part in pcm[sample(words[at].1)..sample(next.1 + 2)].chunks(WINDOW) {
+        let level = loud(part);
+        if level > voice * 0.1 {
+            if begun { longest = longest.max(run); }
+            begun |= level > voice * 0.3;
+            run = 0;
+        } else {
+            run += part.len();
+        }
     }
-    longest >= SILENCE
+    Some(longest / 16)
 }
 
 /// Two readings of one sentence, before and after a pause, as one text. The model starts each with
@@ -497,11 +511,11 @@ mod tests {
             (rows.concat(), pcm)
         };
         let (scores, pcm) = said(4);
-        assert!(pause_after_no(&scores, &tokens, &pcm));
+        assert!(silence_after_no(&scores, &tokens, &pcm).unwrap() >= PAUSE);
         // "Não abre" in one breath, and the closed mouth of a consonant.
         for rest in [0, 1] {
             let (scores, pcm) = said(rest);
-            assert!(!pause_after_no(&scores, &tokens, &pcm), "{rest}");
+            assert!(silence_after_no(&scores, &tokens, &pcm).unwrap() < PAUSE, "{rest}");
         }
         assert_eq!(opening_no("Não abre o"), Some((4, 4)));
         assert_eq!(opening_no("Jarvis, não abre"), Some((12, 12)));

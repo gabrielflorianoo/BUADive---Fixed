@@ -341,6 +341,14 @@ fn same_deed(said: &Words, doing: &Words) -> bool {
     doing.iter().any(|w| w.starts_with(&root)) && (things.is_empty() || things.iter().any(|w| doing.contains(w)))
 }
 
+/// "Não abra", and then a pause to think: "o Discord" may still come, and it was "não, abra o
+/// Discord". Only the end of the sentence tells whether everything is to stop.
+pub fn no_may_go_on(partial: &str) -> bool {
+    let words: Vec<String> = partial.split_whitespace().map(|w| fold(&w.to_lowercase()).chars().filter(|c| c.is_alphanumeric()).collect()).filter(|w: &String| !matches!(w.as_str(), "" | "jarvis" | "ah" | "mas")).collect();
+    let nos = words.iter().take_while(|w| *w == "nao").count();
+    nos > 0 && words.len() <= nos + 2 && order(&Words::new(&words[nos..].join(" "))) && !words.iter().any(|w| FORBIDDING.contains(&w.as_str()) || matches!(w.as_str(), "isso" | "isto" | "para" | "pare"))
+}
+
 /// What was heard, without a "não," that only begins the sentence. Without the comma it is left for
 /// the agent, who knows what is going on.
 pub fn without_opening_no(text: &str) -> String {
@@ -811,6 +819,8 @@ mod tests {
         for text in ["Não fecha o Discord", "Não apaga esse arquivo", "Não manda a mensagem", "Não compra o tênis"] {
             assert!(matches!(opening_no(text, None), No::Unclear(_)), "{text}: {:?}", opening_no(text, None));
         }
+        for text in ["não abra", "não abra o", "Jarvis não fecha", "não não abre"] { assert!(no_may_go_on(text), "{text}"); }
+        for text in ["não abra mais", "não faça isso", "não", "para tudo", "não abra o Discord agora", "não para"] { assert!(!no_may_go_on(text), "{text}"); }
         // No order at all.
         for text in ["Não", "Não, era a azul", "Não ficou branco", "Não salvar", "Não salve", "Não precisa abrir", "Não quero abrir o YouTube", "não, eu já falei para você parar", "Não faça isso", "Não feche, minimize",
             "Não faça o telhado, só as paredes", "Não abre por quê?", "Abre o YouTube", "Ele não fechou", "Não, para", "Não me manda isso", "Não era pra fechar"] {

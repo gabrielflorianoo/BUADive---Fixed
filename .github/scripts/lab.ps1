@@ -61,7 +61,7 @@ if ($what -match "words|all") {
   Start-Process $edge -ArgumentList "https://example.com", "--no-first-run", "--window-position=0,0", "--window-size=1000,720"
   Start-Sleep 14
   foreach ($g in "Toca Bach no YouTube", "Toca notebook gamer no YouTube", "Toca Legião Urbana no YouTube", "Bota receita de bolo no YouTube", "Toca curso de inglês no YouTube", "Toca tênis de corrida no YouTube", "Toca lofi hip hop no YouTube", "Não abre a Wikipédia", "Não fecha a aba", "Abre o YouTube, não, abre a Wikipédia") {
-    if ($g -match "YouTube") { $q = [uri]::EscapeDataString(($g -replace "^(Toca|Bota) ", "") -replace " no YouTube", ""); Start-Process $edge "https://www.youtube.com/results?search_query=$q"; Start-Sleep 6; echo "=== list for $g"; & $exe uia-dump --max-nodes 110 2>&1 | Out-String -Width 330 }
+    if ($g -match "YouTube") { $q = $g -replace "^(Toca|Bota) ", ""; $q = $q -replace " no YouTube", ""; $q = [uri]::EscapeDataString($q); Start-Process $edge "https://www.youtube.com/results?search_query=$q"; Start-Sleep 6; echo "=== list for $g"; & $exe uia-dump --max-nodes 110 2>&1 | Out-String -Width 330 }
     Ask $g; Start-Sleep 3; State $g
   }
 }
