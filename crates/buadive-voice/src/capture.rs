@@ -500,6 +500,7 @@ fn run_continuous_listening(
     let mut last_partial = String::new();
     let mut speech_frames = 0usize;
     let mut quiet_frames = 0usize;
+    let mut last_voice = Instant::now();
     let mut exit_reason = ListenExit::Muted;
     let silence_limit = vad.silence_limit_frames();
 
@@ -592,6 +593,7 @@ fn run_continuous_listening(
             let gap = quiet_frames;
             if voiced {
                 quiet_frames = 0;
+                last_voice = Instant::now();
             } else {
                 quiet_frames += 1;
             }
@@ -849,6 +851,7 @@ fn run_continuous_listening(
                             .in_utterance(utterance)
                             .with_revision(steerer.revision() + 1)
                             .with_signal(sig)
+                            .with_quiet_ms(last_voice.elapsed().as_millis() as u64)
                             .with_raw_transcript(corr.raw_transcript);
                         if let Some(onset) = utterance_onset_ms {
                             ev = ev.with_speech_onset_ms(onset);

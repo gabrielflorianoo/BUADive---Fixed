@@ -706,7 +706,7 @@ impl AgentHarness {
                 format!("Live continuation ({} words)", input.word_count), format!("Full: \"{}\"", input.text))
         } else {
             TraceEvent::new(offset, TraceEventKind::RunStarted,
-                format!("Started ({} · {})", cfg.provider.short_name(), cfg.model), format!("Goal: {}", input.text))
+                format!("Started ({} · {}){}", cfg.provider.short_name(), cfg.model, input.quiet_ms.map(|ms| format!(", {ms} ms after the last word")).unwrap_or_default()), format!("Goal: {}", input.text))
         };
         self.traces.push_event(&run_id, event);
 
@@ -3571,6 +3571,21 @@ impl AgentHarness {
                                     continue;
                                 }
                             }
+                        }
+                        if let Some(page) = planned.args["in_title"].as_str().filter(|_| pinned_hwnd.is_none()) {
+                            let begun = Instant::now();
+                            while !crate::known::shows_page(&front_title(), page) && begun.elapsed() < Duration::from_millis(1500) && !self.hub.is_cancelled() {
+                                tokio::time::sleep(Duration::from_millis(40)).await;
+                            }
+                            if !crate::known::shows_page(&front_title(), page) {
+                                batch_reports.push(format!("- {} not run: \"{page}\" did not come to the front.", planned.tool));
+                                batch_failed = true;
+                                break;
+                            }
+                            // What closes is the page in front now, not the one from before.
+                            if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await { last_snap = Some(fresh); }
+                            unseen = false;
+                            if let Some(args) = planned.args.as_object_mut() { args.remove("in_title"); }
                         }
                         // What the step before promised, or a target that has to show up first. The
                         // program waits for it, so the model is asked only if it never comes.

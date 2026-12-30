@@ -83,6 +83,9 @@ pub struct SteerEvent {
     pub signal: SteerSignal,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speech_onset_ms: Option<u64>,
+    /// How long after the last word it was sent: the pause that ends a sentence, and the reading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_ms: Option<u64>,
     pub timestamp: DateTime<Utc>,
 }
 
@@ -104,6 +107,7 @@ impl SteerEvent {
             is_final: false,
             signal: SteerSignal::Speech,
             speech_onset_ms: None,
+            quiet_ms: None,
             timestamp: Utc::now(),
         }
     }
@@ -125,6 +129,7 @@ impl SteerEvent {
             is_final: true,
             signal: SteerSignal::Speech,
             speech_onset_ms: None,
+            quiet_ms: None,
             timestamp: Utc::now(),
         }
     }
@@ -146,6 +151,7 @@ impl SteerEvent {
             is_final: false,
             signal: SteerSignal::Speech,
             speech_onset_ms: None,
+            quiet_ms: None,
             timestamp: Utc::now(),
         }
     }
@@ -167,6 +173,7 @@ impl SteerEvent {
             is_final: true,
             signal: SteerSignal::Speech,
             speech_onset_ms: None,
+            quiet_ms: None,
             timestamp: Utc::now(),
         }
     }
@@ -188,6 +195,7 @@ impl SteerEvent {
             is_final: false,
             signal: SteerSignal::Speech,
             speech_onset_ms: None,
+            quiet_ms: None,
             timestamp: Utc::now(),
         }
     }
@@ -229,6 +237,7 @@ impl SteerEvent {
             is_final: false,
             signal: SteerSignal::PrepareSession,
             speech_onset_ms: None,
+            quiet_ms: None,
             timestamp: Utc::now(),
         }
     }
@@ -260,6 +269,11 @@ impl SteerEvent {
 
     pub fn with_speech_onset_ms(mut self, onset_ms: u64) -> Self {
         self.speech_onset_ms = Some(onset_ms);
+        self
+    }
+
+    pub fn with_quiet_ms(mut self, ms: u64) -> Self {
+        self.quiet_ms = Some(ms);
         self
     }
 

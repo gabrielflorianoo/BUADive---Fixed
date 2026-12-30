@@ -85,9 +85,14 @@ fn unsaved(ask: &str) -> Option<Vec<String>> {
     (rest != all).then(|| closed_name(&rest)).flatten()
 }
 
+/// Whether the window in front shows the page that a step is for.
+pub(crate) fn shows_page(title: &str, page: &str) -> bool {
+    titled(title, &words(page))
+}
+
 /// All the words, in a row, as whole words of the title.
 fn titled(title: &str, name: &[String]) -> bool {
-    words(title).windows(name.len()).any(|w| w == name)
+    !name.is_empty() && words(title).windows(name.len()).any(|w| w == name)
 }
 
 pub(crate) fn plan(whole: &str, windows: &[WindowInfo], front: Option<&UiSnapshot>) -> Option<String> {
@@ -136,7 +141,8 @@ pub(crate) fn plan(whole: &str, windows: &[WindowInfo], front: Option<&UiSnapsho
     }
     // A tab of the browser in front. The list has every tab, not only the one that is shown.
     let snap = front.filter(|s| is_browser_process(&s.window.process_name));
-    let close = step("hotkey", json!({"keys": "ctrl+w"}));
+    // The key closes whatever is in front, so the page has to be there first.
+    let close = step("hotkey", json!({"keys": "ctrl+w", "in_title": name.join(" ")}));
     let done = format!("Fechei {}.", said(ask, &name));
     if let Some(s) = snap {
         let tabs: Vec<&buadive_uia::UiNode> = s.nodes.iter().filter(|n| n.role == "tab" && !n.name.trim().is_empty() && n.rect.top < s.window.rect.top + 60).collect();
@@ -235,7 +241,8 @@ mod tests {
         let p = plan("Feche a aba do YouTube", &open(), Some(&s)).unwrap();
         assert!(!p.contains("click") && p.contains("ctrl+w"), "{p}");
         let p = plan("Fecha o Gmail", &open(), Some(&s)).unwrap();
-        assert!(p.contains(r#""id":"t1""#) && p.contains("ctrl+w"), "{p}");
+        assert!(p.contains(r#""id":"t1""#) && p.contains("ctrl+w") && p.contains(r#""in_title":"gmail""#), "{p}");
+        assert!(shows_page("Caixa de entrada - Gmail - Brave", "gmail") && !shows_page("Lofi hip hop - YouTube - Brave", "gmail") && !shows_page("X", ""));
         // Two fit, none fits.
         assert_eq!(plan("Feche a aba do Runs", &open(), Some(&s)), None);
         assert_eq!(plan("Feche a aba do Twitter", &open(), Some(&s)), None);
