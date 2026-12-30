@@ -153,8 +153,8 @@ fn switch_wait(tool: &str, args: &Value, on_shell: bool, from_start: bool, in_br
 const AT_ONCE: usize = 40;
 
 impl ToolExecutor {
-    /// Writes a long text with one paste and gives the clipboard back. False if nothing arrived,
-    /// or if it could not be seen whether it did.
+    /// Writes a long text with one paste and gives the clipboard back. If nothing arrives, it is
+    /// typed. False if neither was tried, because it could not be seen whether it worked.
     async fn type_at_once(&self, window: isize, text: &str) -> bool {
         self.own_clipboard().await;
         // Of a very long text only the beginning is read, and where the same words are there already
@@ -168,18 +168,23 @@ impl ToolExecutor {
         }
         let Some(before) = before.filter(|b| b.len() < 50_000 && !crate::proof::holds(b, text)) else { return false };
         let Some(kept) = buadive_cursor::clipboard_keep() else { return false };
-        let Ok(lent) = buadive_cursor::clipboard_lend_text(text) else {
+        let Ok(mut lent) = buadive_cursor::clipboard_lend_text(text) else {
             buadive_cursor::clipboard_give_back(kept, None);
             return false;
         };
         let front = window == 0 || foreground_window_rect().is_some_and(|(front, ..)| front == window);
         let mut arrived = false;
         if front && send_hotkey("ctrl+v").is_ok() {
-            for wait in [15, 25, 40, 60, 100, 160, 250, 400] {
-                tokio::time::sleep(Duration::from_millis(wait)).await;
-                if self.uia.focused_text().await.is_some_and(|now| now != before) {
+            arrived = self.text_changes(&before, &[15, 25, 40, 60, 100, 160, 250, 400, 500]).await;
+            if !arrived {
+                // Either pasting does nothing here, or the program is busy and will do it later. Then
+                // the text would be there twice. So there is nothing left to paste before it is typed,
+                // and the clipboard is given back only once the typed text shows, which comes after.
+                if let Some(empty) = buadive_cursor::clipboard_withdraw(lent) { lent = empty; }
+                arrived = self.text_changes(&before, &[60, 120, 200, 300]).await;
+                if !arrived && type_unicode_text(text).is_ok() {
+                    self.text_changes(&before, &[60; 50]).await;
                     arrived = true;
-                    break;
                 }
             }
         }
@@ -190,6 +195,15 @@ impl ToolExecutor {
         });
         *self.giving_back.lock().unwrap_or_else(|e| e.into_inner()) = Some(giving);
         arrived
+    }
+
+    /// Whether the text in the field with the focus becomes another one within these pauses.
+    async fn text_changes(&self, before: &str, pauses: &[u64]) -> bool {
+        for wait in pauses {
+            tokio::time::sleep(Duration::from_millis(*wait)).await;
+            if self.uia.focused_text().await.is_some_and(|now| now != before) { return true; }
+        }
+        false
     }
 
     pub fn new(uia: UiaEngine, cursor: Option<CursorAnimator>, apps: AppCatalog) -> Self {

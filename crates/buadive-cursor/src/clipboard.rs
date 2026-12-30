@@ -132,6 +132,17 @@ pub fn clipboard_lend_text(text: &str) -> Result<u32> {
     Ok(unsafe { GetClipboardSequenceNumber() })
 }
 
+/// Takes the lent text off the clipboard, so that a paste which a slow program carries out only now
+/// puts in nothing. Returns the new number. `None` if somebody copied something else since.
+pub fn clipboard_withdraw(lent: u32) -> Option<u32> {
+    {
+        let _open = Opened::new()?;
+        if unsafe { GetClipboardSequenceNumber() } != lent { return None; }
+        unsafe { EmptyClipboard(); }
+    }
+    Some(unsafe { GetClipboardSequenceNumber() })
+}
+
 /// Puts back what was there before, unless something else was copied since `lent`.
 pub fn clipboard_give_back(kept: Kept, lent: Option<u32>) {
     if lent.is_some_and(|lent| unsafe { GetClipboardSequenceNumber() } != lent) { return; }

@@ -4,4 +4,7 @@
 <script>
 // How often something was written, how long the text is and a sum over its letters.
 let hits=0;document.querySelector('textarea').oninput=e=>{const v=e.target.value;let s=0;for(let i=0;i<v.length;i++)s=(s*31+v.charCodeAt(i))%99991;document.title='HIT '+(++hits)+' '+v.length+'-'+s}
+// "?slow": busy for a while when something is pasted, and then does it after all.
+let busy=location.search==='?slow';
+document.querySelector('textarea').onkeydown=e=>{if(busy&&e.ctrlKey&&e.key==='v'){busy=false;const t=performance.now();while(performance.now()-t<3500);}};
 </script>

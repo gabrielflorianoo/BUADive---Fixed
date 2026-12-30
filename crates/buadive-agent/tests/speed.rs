@@ -100,12 +100,33 @@ async fn what_is_clear_needs_no_model() {
     eprintln!("[MEASURED] volume: {:?}", tokio::task::spawn_blocking(|| buadive_cursor::volume::set(30)).await.unwrap());
 }
 
+fn long() -> String { (1..=9).map(|i| format!("{i}. Atenção: coração, maçã e “aspas” — linha {i} com um pouco mais de texto para ficar comprida. 🙂\n")).collect::<String>() + "Fim." }
+
+/// How the page writes down a text: its length and a sum over its letters.
+fn noted(text: &str) -> String {
+    format!("{}-{}", text.encode_utf16().count(), text.encode_utf16().fold(0u32, |s, c| (s * 31 + u32::from(c)) % 99_991))
+}
+
+/// A program that is busy while the text is pasted does it later. The text is there once anyway,
+/// and what the user had copied is not pasted instead.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens Edge"]
+async fn a_busy_page_gets_a_long_text_only_once() {
+    let desk = desk_on("note?slow", "busy", |_, _| plan(&[step("type_text", json!({"name": "Note", "text": long()})), step("done", json!({"summary": "Escrevi."}))])).await;
+    buadive_cursor::clipboard_write_text("copied before").unwrap();
+    let out = desk.ask("Escreva o texto combinado na nota", None).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let title = desk.hit();
+    eprintln!("[MEASURED] a busy page: {title} after {} ms", out.total_ms);
+    assert_eq!(title, noted(&long()));
+    assert!(buadive_cursor::clipboard_holds_text("copied before"), "the clipboard is as it was");
+}
+
 /// A long text is there at once instead of letter by letter, exactly as it was meant, and what the
 /// user had copied is still on the clipboard afterwards.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "Opens Edge and Notepad"]
 async fn a_long_text_is_written_at_once() {
-    fn long() -> String { (1..=9).map(|i| format!("{i}. Atenção: coração, maçã e “aspas” — linha {i} com um pouco mais de texto para ficar comprida. 🙂\n")).collect::<String>() + "Fim." }
     let desk = desk_on("note", "note", |_, prompt| {
         // In the page the user's own text is pasted right behind it.
         if !prompt.contains("Escreva aqui") {
@@ -117,13 +138,11 @@ async fn a_long_text_is_written_at_once() {
     let took = |out: &buadive_agent::AgentRunOutcome| desk.traces.get_run(&out.run_id).unwrap().events.iter().rev().find(|e| e.title.starts_with("Typing")).and_then(|e| e.duration_ms).unwrap_or(9999);
     buadive_cursor::clipboard_write_text("copied before").unwrap();
     let out = desk.ask("Escreva o texto combinado na nota", None).await;
-    let whole = long() + "copied before";
-    let sum = whole.encode_utf16().fold(0u32, |s, c| (s * 31 + u32::from(c)) % 99_991);
     // The browser changes the title of its window a moment later.
     tokio::time::sleep(Duration::from_millis(900)).await;
     let title = desk.hit();
     eprintln!("[MEASURED] {} letters into a page in {} ms, {title}", long().encode_utf16().count(), took(&out));
-    assert_eq!(title, format!("{}-{sum}", whole.encode_utf16().count()));
+    assert_eq!(title, noted(&(long() + "copied before")));
     assert!(took(&out) < 900, "letter by letter");
     assert!(buadive_cursor::clipboard_holds_text("copied before"), "the clipboard is as it was");
 
