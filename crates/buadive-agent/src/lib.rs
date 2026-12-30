@@ -14,6 +14,7 @@ mod pace;
 mod proof;
 #[cfg(all(test, windows))]
 mod real_eye;
+mod read;
 mod recipes;
 pub mod arena;
 pub mod controller;

@@ -136,6 +136,16 @@ pub fn context(node: &UiNode, nodes: &[UiNode]) -> Option<String> {
     holder.or_else(beside).or_else(above).map(|n| truncate_str(&n.name, 44))
 }
 
+/// The one of several elements of this name that belongs to `of`, a row, a tab or a neighbor.
+pub fn which<'a>(snap: &'a UiSnapshot, name: &str, of: &str) -> Option<&'a UiNode> {
+    let plain = |t: &str| fold(&t.trim().trim_end_matches('…').to_lowercase());
+    let (name, of) = (plain(name), plain(of));
+    let mut hits = snap.nodes.iter().filter(|n| n.is_interactive() && plain(&n.name) == name)
+        .filter(|n| context(n, &snap.nodes).is_some_and(|c| { let c = plain(&c); !of.is_empty() && (c.contains(&of) || of.contains(&c)) }));
+    let first = hits.next()?;
+    hits.next().is_none().then_some(first)
+}
+
 fn weight(node: &UiNode, asked: &[String], new: bool, chrome: bool, clicked: Option<(i32, i32)>) -> i32 {
     let mut w = match node.role.as_str() {
         "edit" | "combo" => 50,
@@ -311,6 +321,14 @@ mod tests {
         let mut other = runs(true);
         other.nodes.iter_mut().for_each(|n| n.name = format!("other {}", n.name));
         assert!(fresh(&other, &Seen::of(&runs(false))).is_empty());
+    }
+
+    #[test]
+    fn one_of_many_is_found_by_its_row() {
+        let snap = runs(false);
+        let button = which(&snap, "More actions", "Run 7 of the app").unwrap();
+        assert_eq!(context(button, &snap.nodes).as_deref(), Some("Run 7 of the app"));
+        assert!(which(&snap, "More actions", "Run 77").is_none() && which(&snap, "More actions", "of the app").is_none() && which(&snap, "More actions", "").is_none());
     }
 
     #[test]

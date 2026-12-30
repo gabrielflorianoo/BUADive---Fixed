@@ -196,8 +196,10 @@ fn create_window() -> Result<HWND> {
             WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             w!("BUADiveReplyClass"), w!("BUADive Reply"), WS_POPUP, 0, 0, 16, 16, None, None, instance, None,
         )?;
-        // Older versions of Windows refuse this. The bubble then shows up in screenshots.
-        let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        // Older versions of Windows refuse this. See `own` for what happens then. Tests of that
+        // case ask for a bubble that can be seen.
+        let hidden = std::env::var_os("BUA_TEST_BUBBLE_IN_PICTURES").is_none() && SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok();
+        crate::own::asked(hidden);
         Ok(hwnd)
     }
 }
@@ -206,6 +208,8 @@ fn run(rx: mpsc::Receiver<Message>) -> Result<()> {
     let hwnd = create_window()?;
     let mut next = rx.recv().ok();
     let mut thought = String::new();
+    // Whether the answer of Windows was true, seen once on the screen.
+    let mut checked = false;
     while let Some(message) = next.take() {
         let text = match message {
             Message::Thought(t) => {
@@ -237,6 +241,15 @@ fn run(rx: mpsc::Receiver<Message>) -> Result<()> {
                     at = Some(place);
                     crate::overlay::present_layered_pixmap(hwnd, place.0, place.1, picture, opacity.clamp(0.0, 1.0));
                     let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+                    crate::own::text_at((place.0, place.1, place.0 + picture.width() as i32, place.1 + picture.height() as i32));
+                }
+                if let Some((x, y)) = at.filter(|_| !checked && opacity >= 1.0 && begin.elapsed() > Duration::from_millis(250)) {
+                    let (w, h) = (picture.width() as i32, picture.height() as i32);
+                    let seen = crate::screenshot::capture_scaled_bgra(None, x, y, w, h, w, h).ok().and_then(|now| crate::own::shows(picture, &now));
+                    if let Some(seen) = seen {
+                        checked = true;
+                        crate::own::set_in_pictures(seen);
+                    }
                 }
             }
             crate::overlay::pump_messages();
@@ -255,6 +268,7 @@ fn run(rx: mpsc::Receiver<Message>) -> Result<()> {
         }
         if next.is_none() {
             let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+            crate::own::text_gone();
             next = rx.recv().ok();
         }
     }

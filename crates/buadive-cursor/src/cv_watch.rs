@@ -126,6 +126,25 @@ impl LumaFrame {
         }
     }
 
+    /// Takes `other`'s content in these places of the screen, so that they don't count as a change.
+    pub fn ignore(&mut self, areas: &[(i32, i32, i32, i32)], other: &LumaFrame) {
+        let (left, top, width, height) = self.bounds;
+        if areas.is_empty() || self.bounds != other.bounds || width <= 0 || height <= 0 {
+            return;
+        }
+        for (l, t, r, b) in areas {
+            let x = |v: i32| ((v - left) * CV_W as i32 / width).clamp(0, CV_W as i32) as usize;
+            let y = |v: i32| ((v - top) * CV_H as i32 / height).clamp(0, CV_H as i32) as usize;
+            for row in y(*t).saturating_sub(1)..(y(*b) + 2).min(CV_H) {
+                let part = row * CV_W + x(*l).saturating_sub(1)..row * CV_W + (x(*r) + 2).min(CV_W);
+                if part.start < part.end && r > &left && l < &(left + width) && b > &top && t < &(top + height) {
+                    self.luma[part.clone()].copy_from_slice(&other.luma[part]);
+                }
+            }
+        }
+        self.edges = compute_edge_map(&self.luma);
+    }
+
     /// Computes global MAD, Sobel edge-energy MAD, and spatial 8x6 tile change counts against `other`.
     pub fn diff(&self, other: &LumaFrame) -> FrameDelta {
         let window_switched = self.hwnd != 0 && other.hwnd != 0 && self.hwnd != other.hwnd;
@@ -433,9 +452,10 @@ pub fn wait_for_visual_transition_cancellable<F: Fn() -> bool>(
         }
         let elapsed = started.elapsed();
         let frame_t0 = Instant::now();
-        let Ok(cur) = capture_cv_region(Some(baseline.hwnd), baseline.region) else {
+        let Ok(mut cur) = capture_cv_region(Some(baseline.hwnd), baseline.region) else {
             break;
         };
+        cur.ignore(&crate::own::lately(), baseline);
         let frame_ms = frame_t0.elapsed().as_millis() as u64;
         frames_sampled += 1;
 

@@ -57,6 +57,7 @@ pub(crate) fn action_label(tool: &str) -> &'static str {
         "list_apps" => "Finding apps",
         "list_files" => "Listing files",
         "read_file" => "Reading file",
+        "read_page" => "Reading the page",
         "list_windows" => "Finding windows",
         "window_control" => "Managing window",
         "focus_window" => "Switching windows",
@@ -741,6 +742,15 @@ impl ToolExecutor {
                         lines.join("\n")
                     );
                 }
+            }
+
+            "read_page" => {
+                let hwnd = front_app_window().unwrap_or(window);
+                let title = window_title(hwnd);
+                let texts = self.uia.page_text(hwnd).await.map_err(|_| anyhow!("the window in front, \"{title}\", has no page that can be read"))?;
+                let about = args["about"].as_str().unwrap_or("");
+                summary = "Reading the page".into();
+                output = format!("Text of \"{title}\", the parts about \"{}\":\n{}", short_label(about, 80), crate::read::relevant(&texts, about, &title, crate::read::ASKED));
             }
 
             "read_file" => {

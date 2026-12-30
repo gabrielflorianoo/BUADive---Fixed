@@ -12,7 +12,7 @@ use windows::Win32::Graphics::Gdi::{
     MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetSystemMetrics, GetWindowRect, IsIconic, SM_CXSCREEN, SM_CYSCREEN,
+    GetForegroundWindow, GetSystemMetrics, GetWindowRect, IsHungAppWindow, IsIconic, SM_CXSCREEN, SM_CYSCREEN,
 };
 
 /// PW_RENDERFULLCONTENT (Windows 8.1+): fallback for occluded/off-screen windows.
@@ -226,6 +226,9 @@ pub fn capture_screenshot(
         out_h as i32,
     )?;
 
+    let mut bgra = bgra;
+    clear_own(&mut bgra, target_hwnd, (left, top, width, height), (out_w as i32, out_h as i32));
+
     // Single-pass BGRA -> tight RGB conversion on ONLY the tiny downscaled buffer (e.g. 256x144 = 110KB!)
     let mut rgb_bytes = vec![0u8; (out_w * out_h * 3) as usize];
     for (src, dst) in bgra.chunks_exact(4).zip(rgb_bytes.chunks_exact_mut(3)) {
@@ -377,6 +380,80 @@ pub fn screen_area(left: i32, top: i32, width: i32, height: i32) -> Option<Vec<u
 
 /// Hardware/GDI downscale directly from the DWM desktop DC into a compact `out_w x out_h` DIB.
 /// Falls back to `PrintWindow` + `StretchBlt` only if the window is minimized or desktop capture fails.
+/// All pixels of the window in front, without BUA Dive's own bar and texts.
+pub(crate) fn window_pixels(left: i32, top: i32, width: i32, height: i32) -> Option<Vec<u8>> {
+    let mut bgra = capture_scaled_bgra(None, left, top, width, height, width, height).ok()?;
+    clear_own(&mut bgra, None, (left, top, width, height), (width, height));
+    Some(bgra)
+}
+
+/// Puts the window's own content where BUA Dive's bar or text covers it.
+fn clear_own(bgra: &mut [u8], window: Option<HWND>, (left, top, width, height): (i32, i32, i32, i32), out: (i32, i32)) {
+    let covers: Vec<_> = crate::own::now().into_iter().filter(|(l, t, r, b)| *l < left + width && *r > left && *t < top + height && *b > top).collect();
+    let front = window.unwrap_or_else(|| unsafe { GetForegroundWindow() });
+    let mut r = RECT::default();
+    if covers.is_empty() || front.is_invalid() || unsafe { GetWindowRect(front, &mut r) }.is_err() {
+        return;
+    }
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    // The whole window at the same scale as the picture, then the part that the picture shows.
+    let scale = |v: i32, full: i32, small: i32| (i64::from(v) * i64::from(small) / i64::from(full.max(1))) as i32;
+    let (cw, ch) = (scale(w, width, out.0).max(1), scale(h, height, out.1).max(1));
+    let Some(whole) = print_window(front, w, h, cw, ch) else { return };
+    let (dx, dy) = (scale(left - r.left, width, out.0), scale(top - r.top, height, out.1));
+    let mut clean = vec![0u8; bgra.len()];
+    for y in 0..out.1 {
+        for x in 0..out.0 {
+            let (sx, sy) = (x + dx, y + dy);
+            if (0..cw).contains(&sx) && (0..ch).contains(&sy) {
+                let (to, from) = (((y * out.0 + x) * 4) as usize, ((sy * cw + sx) * 4) as usize);
+                clean[to..to + 4].copy_from_slice(&whole[from..from + 4]);
+            }
+        }
+    }
+    crate::own::uncover(bgra, &clean, &covers, (left, top, width, height), out);
+}
+
+/// The window as it draws itself, without what lies on top of it.
+fn print_window(hwnd: HWND, width: i32, height: i32, out_w: i32, out_h: i32) -> Option<Vec<u8>> {
+    if width <= 0 || height <= 0 || unsafe { IsIconic(hwnd).as_bool() || IsHungAppWindow(hwnd).as_bool() } {
+        return None;
+    }
+    unsafe {
+        let screen = GetDC(None);
+        let (full_dc, small_dc) = (CreateCompatibleDC(screen), CreateCompatibleDC(screen));
+        let (full, small) = (CreateCompatibleBitmap(screen, width, height), CreateCompatibleBitmap(screen, out_w, out_h));
+        let mut out = None;
+        if !full_dc.is_invalid() && !small_dc.is_invalid() && !full.is_invalid() && !small.is_invalid() {
+            let (old_full, old_small) = (SelectObject(full_dc, full), SelectObject(small_dc, small));
+            SetStretchBltMode(small_dc, HALFTONE);
+            let _ = SetBrushOrgEx(small_dc, 0, 0, None);
+            if PrintWindow(hwnd, full_dc, PW_RENDERFULLCONTENT) != 0
+                && StretchBlt(small_dc, 0, 0, out_w, out_h, full_dc, 0, 0, width, height, SRCCOPY).as_bool()
+            {
+                let mut info = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: out_w, biHeight: -out_h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                let mut pixels = vec![0u8; (out_w * out_h * 4) as usize];
+                let lines = GetDIBits(small_dc, small, 0, out_h as u32, Some(pixels.as_mut_ptr() as *mut core::ffi::c_void), &mut info, DIB_RGB_COLORS);
+                out = (lines != 0).then_some(pixels);
+            }
+            SelectObject(full_dc, old_full);
+            SelectObject(small_dc, old_small);
+        }
+        let _ = DeleteObject(full);
+        let _ = DeleteObject(small);
+        let _ = DeleteDC(full_dc);
+        let _ = DeleteDC(small_dc);
+        ReleaseDC(None, screen);
+        out
+    }
+}
+
 pub(crate) fn capture_scaled_bgra(
     target_hwnd: Option<HWND>,
     left: i32,

@@ -44,12 +44,15 @@ jobs:
       - name: Menus on a crowded page
         if: success() || failure()
         run: cargo test --locked -p buadive-agent --test menus -j 2 -- --ignored --nocapture --test-threads=1
+      - name: Its own words in the pictures
+        if: success() || failure()
+        run: cargo test --locked -p buadive-agent --test own_texts -j 2 -- --ignored --nocapture
       - name: Changes on a real page
         if: success() || failure()
         run: cargo test --locked -p buadive-agent --lib real_eye -j 2 -- --ignored --nocapture
       - name: The other tests of the agent and of UI Automation
         if: success() || failure()
-        run: cargo test --locked -p buadive-agent -p buadive-uia -p buadive-providers --lib -j 2 -- --test-threads=1
+        run: cargo test --locked -p buadive-agent -p buadive-uia -p buadive-providers -p buadive-cursor --lib -j 2 -- --test-threads=1
       # Left out, because they already failed before these changes on this kind of machine:
       # there is no WordPad and no stand-in "brave.exe" on it, and one counts a model call more.
       - name: Whole requests on a desktop, with a scripted model

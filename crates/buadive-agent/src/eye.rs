@@ -147,7 +147,7 @@ impl Note {
 }
 
 pub(crate) fn under_bar(frame: &ScreenPrint) -> u64 {
-    buadive_cursor::notch::rect().map_or(0, |bar| frame.tiles_under(bar))
+    buadive_cursor::notch::rect().into_iter().chain(buadive_cursor::own::lately()).fold(0, |tiles, area| tiles | frame.tiles_under(area))
 }
 
 /// What the acting agent gets to see before its next decision.

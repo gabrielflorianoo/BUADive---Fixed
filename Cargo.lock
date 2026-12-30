@@ -183,6 +183,7 @@ dependencies = [
  "buadive-voice",
  "chrono",
  "cozy-chess",
+ "image",
  "parking_lot",
  "serde",
  "serde_json",

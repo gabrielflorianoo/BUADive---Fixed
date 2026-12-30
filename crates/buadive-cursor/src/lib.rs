@@ -6,8 +6,10 @@ pub mod input;
 pub mod lens;
 pub mod notch;
 pub mod overlay;
+pub mod own;
 pub mod reply;
 pub mod screenshot;
+pub mod spot;
 pub mod typography;
 
 pub use annotate::{clear_screen_annotations, show_screen_annotations, AnnotationItem};

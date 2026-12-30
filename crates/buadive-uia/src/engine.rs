@@ -63,6 +63,10 @@ enum UiaCommand {
     QueryFocused {
         reply: oneshot::Sender<Result<Option<UiNode>>>,
     },
+    PageText {
+        hwnd: isize,
+        reply: oneshot::Sender<Result<Vec<String>>>,
+    },
     FocusedText {
         reply: oneshot::Sender<Result<Option<String>>>,
     },
@@ -231,6 +235,9 @@ impl UiaEngine {
                                 }
                             })();
                             let _ = reply.send(result);
+                        }
+                        UiaCommand::PageText { hwnd, reply } => {
+                            let _ = reply.send(page_text(&automation, HWND(hwnd as *mut core::ffi::c_void)));
                         }
                         UiaCommand::FocusedText { reply } => {
                             let _ = reply.send(Ok(focused_text(&automation)));
@@ -446,6 +453,13 @@ impl UiaEngine {
             .send(UiaCommand::QueryFocused { reply })
             .map_err(|_| anyhow!("UIA worker disconnected"))?;
         Self::await_reply(rx, "query_focused", Duration::from_millis(1200)).await
+    }
+
+    /// All the text of the page in a browser window, in its order, also what is not on the screen.
+    pub async fn page_text(&self, hwnd: isize) -> Result<Vec<String>> {
+        let (reply, rx) = oneshot::channel();
+        self.tx.send(UiaCommand::PageText { hwnd, reply }).map_err(|_| anyhow!("UIA worker disconnected"))?;
+        Self::await_reply(rx, "page_text", Duration::from_millis(2500)).await
     }
 
     /// All the text in the field that has the focus. `None` when it doesn't tell, as games and
@@ -2127,6 +2141,27 @@ fn build_roles_condition(
             cond = automation.CreateOrCondition(&cond, &next)?;
         }
         Ok(cond)
+    }
+}
+
+/// Only names and kinds are asked for, so a long page takes no longer than what is on the screen.
+fn page_text(automation: &IUIAutomation, hwnd: HWND) -> Result<Vec<String>> {
+    const MOST: i32 = 5000;
+    unsafe {
+        let kind = |id: i32| automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &windows::core::VARIANT::from(id));
+        let names = automation.CreateCacheRequest()?;
+        names.AddProperty(UIA_NamePropertyId)?;
+        names.SetTreeScope(TreeScope_Element)?;
+        let window = automation.ElementFromHandle(hwnd)?;
+        let page = window.FindFirst(TreeScope_Subtree, &kind(UIA_DocumentControlTypeId.0)?)?;
+        let texts = automation.CreateOrCondition(&kind(UIA_TextControlTypeId.0)?, &kind(UIA_HyperlinkControlTypeId.0)?)?;
+        let found = page.FindAllBuildCache(TreeScope_Subtree, &texts, &names)?;
+        let mut out = Vec::new();
+        for i in 0..found.Length()?.min(MOST) {
+            let name = found.GetElement(i)?.CachedName()?.to_string();
+            if !name.trim().is_empty() { out.push(name); }
+        }
+        Ok(out)
     }
 }
 

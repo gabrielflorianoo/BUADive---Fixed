@@ -81,12 +81,16 @@ impl Drop for Desk {
 }
 
 async fn desk(name: &str, script: Script) -> Desk {
+    desk_on("menus", name, script).await
+}
+
+async fn desk_on(page: &str, name: &str, script: Script) -> Desk {
     let edge = [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"]
         .into_iter().find(|p| std::path::Path::new(p).exists()).expect("Edge is not installed");
     let dir = std::env::temp_dir().join(format!("bua-menus-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pages/menus.html");
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/pages/{page}.html"));
     std::process::Command::new(edge)
         .args([&format!("--app=file:///{}", file.display().to_string().replace('\\', "/")), &format!("--user-data-dir={}", dir.join("edge").display())])
         .args(["--no-first-run", "--no-default-browser-check", "--disable-sync", "--force-renderer-accessibility", "--window-position=0,0", "--window-size=1000,720"])
@@ -152,6 +156,61 @@ async fn a_menu_is_planned_before_it_is_seen_and_known_the_next_time() {
     let second = desk.ask("Agora cancele o run 30", Some(&first)).await;
     assert!(second.success, "{}", second.summary);
     assert_eq!((desk.hit().as_str(), desk.asked.lock().unwrap().len()), ("cancel30", 2));
+}
+
+/// What was done once is done again without the model, also for another run, and by the row if
+/// several buttons have the same name.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens Edge"]
+async fn the_way_to_a_menu_is_learned_and_used_for_another_run() {
+    let desk = desk("way", |n, _| match n {
+        0 => plan(&[step("click", json!({"name": "More actions for run 31"})), step("click", json!({"name": "Cancel run"})), step("done", json!({"summary": "Cancelei o run 31."}))]),
+        _ => json!({"done": "Nobody should have asked."}).to_string(),
+    }).await;
+    let first = desk.ask("Cancele o run 31", None).await;
+    let second = desk.ask("Cancele o run 25, por favor", Some(&first)).await;
+    assert!(second.success && second.summary.contains("25"), "{}", second.summary);
+    assert_eq!((desk.hit().as_str(), desk.asked.lock().unwrap().len()), ("cancel25", 1));
+    let kept = std::fs::metadata(desk.dir.join("memory/recipes.json")).map_or(0, |m| m.len());
+    eprintln!("[MEASURED] the way takes {kept} bytes");
+    assert!((1..600).contains(&kept));
+}
+
+/// A place without a name is found again by its look, after the page was moved.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens Edge"]
+async fn a_place_without_a_name_is_found_again_to_the_pixel() {
+    let desk = desk_on("tiles", "tiles", |n, _| match n {
+        0 => plan(&[step("click", json!({"x": PLACE.lock().unwrap().0, "y": PLACE.lock().unwrap().1})), step("done", json!({"summary": "Cliquei no castelo."}))]),
+        _ => json!({"done": "Nobody should have asked."}).to_string(),
+    }).await;
+    // The tiles are drawn on a canvas, so the list of elements knows nothing of them.
+    let snap = uia().snapshot_window(desk.hwnd, 90).await.unwrap();
+    let page = snap.nodes.iter().find(|n| n.role == "doc").expect("no page").rect;
+    *PLACE.lock().unwrap() = (page.left + 40 + 3 * 60 + 41, page.top + 40 + 2 * 60 + 17);
+    let first = desk.ask("clica no castelo amarelo", None).await;
+    let hit = desk.hit();
+    assert!(hit.starts_with("tile3-2"), "{hit}");
+    // The canvas moves by 137 and 58 pixels when the key is pressed.
+    buadive_cursor::send_hotkey("m").unwrap();
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    desk.ask("clica no castelo amarelo", Some(&first)).await;
+    assert_eq!((desk.hit(), desk.asked.lock().unwrap().len()), (hit, 1), "the same tile and the same pixel in it");
+}
+
+static PLACE: Mutex<(i32, i32)> = Mutex::new((0, 0));
+
+/// The answer stands far below the edge of the window. The model gets it with the question.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens Edge"]
+async fn a_long_page_is_read_without_scrolling() {
+    let desk = desk_on("article", "article", |_, prompt| match prompt.split("[PAGE TEXT").nth(1) {
+        Some(text) if text.contains("42 metres deep") => json!({"done": "O porto tem 42 metros."}).to_string(),
+        _ => json!({"done": "Não sei."}).to_string(),
+    }).await;
+    let out = desk.ask("Qual a profundidade do harbour de Vila Serena?", None).await;
+    assert!(out.summary.contains("42"), "{}", out.summary);
+    assert_eq!(desk.asked.lock().unwrap().len(), 1);
 }
 
 /// A row that does nothing: its title is clicked, and the model is only asked to look.
