@@ -86,3 +86,25 @@ fn how_fast_and_how_well_it_reads() {
     println!("[MEASURED] of {words} words, wrong at once: {wrong_whole}, in pieces: {wrong_pieces}. After the last word it reads for {:.0} ms at once, {:.0} ms in pieces", last_whole / n * 1000.0, last_piece / n * 1000.0);
     assert!(wrong_pieces <= wrong_whole + words / 25, "reading in pieces costs too many words");
 }
+
+/// Names and abbreviations, as people in Brazil say them. Prints what the program makes of each.
+#[test]
+#[ignore = "Needs the speech model"]
+fn what_it_makes_of_names() {
+    let dir = PathBuf::from(std::env::var("BUA_VOICE").expect("BUA_VOICE is the folder with the model"));
+    let mut engine = PreciseEngine::load(&dir.join("pt-fastconformer.int8.onnx"), precise::threads()).unwrap();
+    let vocab = Vocabulary::new([], []);
+    let corrector = buadive_voice::ContextSpeechCorrector::new();
+    let list = std::fs::read_to_string(dir.join("terms.tsv")).unwrap();
+    let (mut all, mut wrong) = (0, 0);
+    for line in list.lines().filter(|l| !l.is_empty()) {
+        let (text, file) = line.split_once('\t').unwrap();
+        let heard = engine.transcribe(&wav(&dir.join(file)), &vocab).unwrap();
+        let fixed = buadive_core::speech::fix_names(&corrector.correct(&buadive_core::speech::fix_names(&heard)).corrected);
+        let bad = errors(&plain(text), &plain(&fixed));
+        all += 1;
+        wrong += usize::from(bad > 0);
+        println!("[TERM] {} | {text} | {heard} | {fixed}", if bad == 0 { "ok " } else { "BAD" });
+    }
+    println!("[MEASURED] {wrong} of {all} sentences with a name have a wrong word");
+}

@@ -19,6 +19,60 @@ SENTENCES = [
     "Qual é a previsão do tempo para amanhã em São Paulo?",
 ]
 
+# Names and abbreviations of a computer, and how people in Brazil say them.
+TERMS = [
+    ("Copia essa URL e abre o site.", "Copia essa u érri éli e abre o sáiti."),
+    ("Copia a URL do site.", "Copia a u érri éli do sáiti."),
+    ("Qual é o melhor modelo para 3D?", "Qual é o melhor modelo para três dê?"),
+    ("Compare os dois para objetos 3D e jogos.", "Compare os dois para objetos três dê e jogos."),
+    ("Abre o PDF que eu baixei.", "Abre o pê dê éfi que eu baixei."),
+    ("Exporta isso em PDF.", "Exporta isso em pê dê éfi."),
+    ("Abre o YouTube.", "Abre o iutúbi."),
+    ("Pausa o vídeo do YouTube.", "Pausa o vídeo do iutúbi."),
+    ("Abre o WhatsApp.", "Abre o uátizápi."),
+    ("Manda no WhatsApp da minha mãe.", "Manda no uátizápi da minha mãe."),
+    ("Vai pro Discord.", "Vai pro discórdi."),
+    ("Fecha o Discord.", "Fecha o discórdi."),
+    ("Abre o GitHub.", "Abre o guíti râbi."),
+    ("Vai no GitHub e clica em Actions.", "Vai no guíti râbi e clica em équixons."),
+    ("Clica em Run workflow.", "Clica em ran uôrquiflou."),
+    ("Abre o Google Chrome.", "Abre o gúgou crômi."),
+    ("Pesquisa no Google.", "Pesquisa no gúgou."),
+    ("Abre o Brave.", "Abre o brêivi."),
+    ("Fecha o Notepad.", "Fecha o noutipédi."),
+    ("Abre o Spotify.", "Abre o espótifai."),
+    ("Abre o Roblox Studio.", "Abre o róblocs istúdio."),
+    ("Abre o Minecraft.", "Abre o máinicraft."),
+    ("Abre o Blender.", "Abre o blênder."),
+    ("Abre o VS Code.", "Abre o vê ésse côudi."),
+    ("Abre o Paint.", "Abre o pêinti."),
+    ("Abre o Gmail.", "Abre o gê mêiou."),
+    ("Abre o ChatGPT.", "Abre o chéti gê pê tê."),
+    ("Abre o Claude.", "Abre o clódi."),
+    ("Pergunta para o DeepSeek.", "Pergunta para o dípi síqui."),
+    ("Abre o Twitter.", "Abre o tuíter."),
+    ("Abre o Instagram.", "Abre o instagrã."),
+    ("Abre o TikTok.", "Abre o tíqui tóqui."),
+    ("Abre a Netflix.", "Abre a nétiflics."),
+    ("Abre a Steam.", "Abre a istím."),
+    ("Faz o download do arquivo.", "Faz o daunlôudi do arquivo."),
+    ("Clica no link.", "Clica no línqui."),
+    ("Clica em login.", "Clica em loguím."),
+    ("Tira um print da tela.", "Tira um príntchi da tela."),
+    ("Liga o Wi-Fi.", "Liga o uái fái."),
+    ("Abre o LinkedIn.", "Abre o línquedin."),
+    ("Abre o Windows Explorer.", "Abre o uíndous explôrer."),
+    ("Jarvis, fecha essa aba.", "Járvis, fecha essa aba."),
+    ("Fecha o BUA Dive.", "Fecha o búa dáivi."),
+    ("Aperta Ctrl C.", "Aperta contrôu cê."),
+    ("Qual é a versão da API?", "Qual é a versão da a pê í?"),
+    ("Abre o arquivo ZIP.", "Abre o arquivo zípi."),
+    ("Qual IA é melhor?", "Qual í á é melhor?"),
+    ("Abre o e-mail.", "Abre o iméiou."),
+    ("Desinstala o mod.", "Desinstala o módi."),
+    ("Atualiza o driver da GPU.", "Atualiza o dráiver da gê pê u."),
+]
+
 out = pathlib.Path(sys.argv[1])
 out.mkdir(parents=True, exist_ok=True)
 
@@ -61,4 +115,11 @@ for i, sentence in enumerate(SENTENCES):
         files.append(name)
     rows.append("\t".join([sentence.replace(" | ", " "), *files]))
 (out / "list.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+rows = []
+for i, (sentence, spoken) in enumerate(TERMS):
+    name = f"term-{i:02}.wav"
+    with wave.open(str(out / name), "wb") as f:
+        voice.synthesize_wav(spoken, f)
+    rows.append(f"{sentence}\t{name}")
+(out / "terms.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")
 print(len(rows), "sentences")
