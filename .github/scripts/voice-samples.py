@@ -108,16 +108,18 @@ with zipfile.ZipFile(io.BytesIO(wheel)) as z:
     (out / "onnxruntime.dll").write_bytes(z.read(name))
 
 subprocess.run([sys.executable, "-m", "piper.download_voices", "pt_BR-faber-medium", "--data-dir", str(out)], check=True)
-from piper import PiperVoice  # noqa: E402
+from piper import PiperVoice, SynthesisConfig  # noqa: E402
 
 voice = PiperVoice.load(str(out / "pt_BR-faber-medium.onnx"))
+# The voice says everything a little differently each time. With less of that, two runs compare.
+EVEN = SynthesisConfig(noise_scale=0.2, noise_w_scale=0.2)
 rows = []
 for i, sentence in enumerate(SENTENCES):
     files = []
     for j, piece in enumerate(sentence.split("|")):
         name = f"{i:02}-{j}.wav"
         with wave.open(str(out / name), "wb") as f:
-            voice.synthesize_wav(piece.strip(), f)
+            voice.synthesize_wav(piece.strip(), f, syn_config=EVEN)
         files.append(name)
     rows.append("\t".join([sentence.replace(" | ", " "), *files]))
 (out / "list.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")
@@ -125,7 +127,7 @@ rows = []
 for i, (sentence, spoken) in enumerate(TERMS):
     name = f"term-{i:02}.wav"
     with wave.open(str(out / name), "wb") as f:
-        voice.synthesize_wav(spoken, f)
+        voice.synthesize_wav(spoken, f, syn_config=EVEN)
     rows.append(f"{sentence}\t{name}")
 (out / "terms.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")
 print(len(rows), "sentences")
@@ -134,6 +136,6 @@ for i, order in enumerate(ORDERS):
     for kind, spoken in [("comma", f"Não, {order}."), ("breath", f"Não {order}."), ("order", f"{order.capitalize()}."), ("no", "Não.")]:
         name = f"no-{i:02}-{kind}.wav"
         with wave.open(str(out / name), "wb") as f:
-            voice.synthesize_wav(spoken, f)
+            voice.synthesize_wav(spoken, f, syn_config=EVEN)
         rows.append(f"{kind}\t{order}\t{name}")
 (out / "nos.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")

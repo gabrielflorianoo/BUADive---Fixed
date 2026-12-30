@@ -142,7 +142,7 @@ fn an_order_after_a_no_is_heard_as_one() {
             let heard = buadive_core::speech::fix_names(&engine.transcribe(&[quiet(200), pcm, quiet(200)].concat(), &vocab).unwrap());
             let meant = buadive_core::speech::without_opening_no(&heard);
             *found.entry(kind).or_insert(0usize) += usize::from(meant != heard);
-            println!("[NO] {kind:9} | {heard} | {meant}");
+            println!("[NO] {kind:9} | {:4} ms | {heard} | {meant}", engine.silence_after_no.map_or(-1, |ms| ms as i64));
         }
     }
     println!("[MEASURED] taken as an order after a \"não,\", of {}: {found:?}", orders.len());
