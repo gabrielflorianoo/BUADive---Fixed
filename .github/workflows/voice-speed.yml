@@ -1,0 +1,52 @@
+# How long the Portuguese speech model reads and how well, with a synthetic voice.
+name: Voice speed
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [voz-ptbr-alta-precisao]
+    paths:
+      - "crates/buadive-voice/**"
+      - ".github/workflows/voice-speed.yml"
+      - ".github/scripts/voice-samples.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: voice-speed-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  read:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/release
+          key: win-voice-v1-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - uses: actions/cache@v4
+        id: model
+        with:
+          path: voice-test
+          key: voice-test-v1-${{ hashFiles('.github/scripts/voice-samples.py') }}
+      - name: Get the model and record the sentences
+        if: steps.model.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          pip install --quiet piper-tts onnxruntime==1.23.2
+          python .github/scripts/voice-samples.py voice-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Read them
+        run: cargo test --locked --release -p buadive-voice --test precise_speed -- --ignored --nocapture
+        env:
+          BUA_VOICE: ${{ github.workspace }}\voice-test

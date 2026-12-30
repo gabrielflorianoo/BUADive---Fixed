@@ -1,0 +1,88 @@
+//! How long the precise model reads, and whether a sentence read in pieces, cut at its pauses,
+//! gives the same words. Needs the model, the runtime and recordings: see `voice-speed.yml`.
+use buadive_voice::{precise, PreciseEngine, Resampler16k, Vocabulary};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+fn wav(path: &Path) -> Vec<f32> {
+    let data = std::fs::read(path).unwrap();
+    let rate = u32::from_le_bytes(data[24..28].try_into().unwrap());
+    let at = data.windows(4).position(|w| w == b"data").unwrap() + 8;
+    let pcm: Vec<f32> = data[at..].chunks_exact(2).map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32_768.0).collect();
+    Resampler16k::new(rate, 1).push_interleaved(&pcm)
+}
+
+/// Words without punctuation and capitals.
+fn plain(text: &str) -> Vec<String> {
+    text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect()
+}
+
+/// Words that are wrong, missing or too many.
+fn errors(said: &[String], heard: &[String]) -> usize {
+    let mut row: Vec<usize> = (0..=heard.len()).collect();
+    for (i, s) in said.iter().enumerate() {
+        let mut corner = row[0];
+        row[0] = i + 1;
+        for (j, h) in heard.iter().enumerate() {
+            let next = (corner + usize::from(s != h)).min(row[j] + 1).min(row[j + 1] + 1);
+            corner = std::mem::replace(&mut row[j + 1], next);
+        }
+    }
+    row[heard.len()]
+}
+
+#[test]
+#[ignore = "Needs the speech model"]
+fn how_fast_and_how_well_it_reads() {
+    let dir = PathBuf::from(std::env::var("BUA_VOICE").expect("BUA_VOICE is the folder with the model"));
+    let model = dir.join("pt-fastconformer.int8.onnx");
+    let vocab = Vocabulary::new([], []);
+    // Each line: the text, then the recordings of its pieces.
+    let list = std::fs::read_to_string(dir.join("list.tsv")).unwrap();
+    let said: Vec<(String, Vec<Vec<f32>>)> = list.lines().filter(|l| !l.is_empty()).map(|l| {
+        let mut cells = l.split('\t');
+        (cells.next().unwrap().to_owned(), cells.map(|f| wav(&dir.join(f))).collect())
+    }).collect();
+    let whole = |pieces: &[Vec<f32>]| pieces.join(&vec![0.0005f32; 5_600][..]);
+    let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+    for threads in [1, 2, 3].into_iter().filter(|t| *t <= cores) {
+        for eager in [false, true] {
+            let mut engine = PreciseEngine::load_with(&model, threads, eager).unwrap();
+            engine.transcribe(&[0.0; 16_000], &vocab).unwrap();
+            let (mut audio, begun) = (0.0, Instant::now());
+            for _ in 0..3 {
+                for (_, pieces) in &said {
+                    let pcm = whole(pieces);
+                    audio += pcm.len() as f64 / 16_000.0;
+                    engine.transcribe(&pcm, &vocab).unwrap();
+                }
+            }
+            let took = begun.elapsed().as_secs_f64();
+            println!("[MEASURED] {threads} thread(s), {}: one second of speech is read in {:.0} ms", if eager { "awake" } else { "asleep" }, took / audio * 1000.0);
+        }
+    }
+    let mut engine = PreciseEngine::load(&model, precise::threads()).unwrap();
+    let (mut words, mut wrong_whole, mut wrong_pieces, mut last_whole, mut last_piece) = (0, 0, 0, 0.0, 0.0);
+    for (text, pieces) in &said {
+        let begun = Instant::now();
+        let at_once = engine.transcribe(&whole(pieces), &vocab).unwrap();
+        last_whole += begun.elapsed().as_secs_f64();
+        let mut joined = String::new();
+        let mut last = 0.0;
+        for pcm in pieces {
+            let begun = Instant::now();
+            joined = precise::join(&joined, &engine.transcribe(pcm, &vocab).unwrap());
+            last = begun.elapsed().as_secs_f64();
+        }
+        last_piece += last;
+        let said = plain(text);
+        let (a, b) = (errors(&said, &plain(&at_once)), errors(&said, &plain(&joined)));
+        words += said.len();
+        wrong_whole += a;
+        wrong_pieces += b;
+        println!("{a} {b} | {text}\n      at once: {at_once}\n      pieces:  {joined}");
+    }
+    let n = said.len() as f64;
+    println!("[MEASURED] of {words} words, wrong at once: {wrong_whole}, in pieces: {wrong_pieces}. After the last word it reads for {:.0} ms at once, {:.0} ms in pieces", last_whole / n * 1000.0, last_piece / n * 1000.0);
+    assert!(wrong_pieces <= wrong_whole + words / 25, "reading in pieces costs too many words");
+}

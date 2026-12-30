@@ -27,14 +27,22 @@ pub struct PreciseEngine {
 
 impl PreciseEngine {
     pub fn load(model: &Path, threads: usize) -> Result<Self> {
+        Self::load_with(model, threads, true)
+    }
+
+    /// `eager`: between two steps of one reading, the threads wait awake instead of going to sleep
+    /// and being woken hundreds of times. They sleep as soon as the reading is over.
+    pub fn load_with(model: &Path, threads: usize, eager: bool) -> Result<Self> {
         ensure!(model.is_file(), "Modelo preciso não encontrado em {}", model.display());
         let env = crate::silero::ensure_ort_env(model)?;
         let session = Session::builder(&env)
             .map_err(|e| anyhow!("{e}"))?
             .with_intra_threads(threads.max(1))
             .map_err(|e| anyhow!("{e}"))?
+            .with_intra_op_spinning(eager)
+            .map_err(|e| anyhow!("{e}"))?
             // Idle worker threads must sleep: the app listens all day.
-            .with_intra_op_spinning(false)
+            .with_config_entry("session.force_spinning_stop", "1")
             .map_err(|e| anyhow!("{e}"))?
             .commit_from_file(model)
             .map_err(|e| anyhow!("{}: {e}", model.display()))?;
@@ -66,6 +74,26 @@ impl PreciseEngine {
         let text = decode(scores, &self.tokens, vocab);
         Ok(vocab.repair_opening(&vocab.repair_names(&tidy(&text))))
     }
+}
+
+/// Two readings of one sentence, before and after a pause, as one text. The model starts each with
+/// a capital letter and ends it with a full stop.
+pub fn join(before: &str, after: &str) -> String {
+    // After these the sentence goes on.
+    const GOES_ON: &[&str] = &[
+        "e", "ou", "mas", "que", "para", "pra", "pro", "por", "pelo", "pela", "com", "sem", "de", "do", "da", "dos", "das", "no", "na", "nos", "nas", "em", "num", "numa", "ao", "aos", "à", "às",
+        "o", "a", "os", "as", "um", "uma", "sobre", "até", "quando", "se", "porque", "como", "onde", "depois", "então", "também", "chamado", "chamada", "dizendo", "escrito",
+    ];
+    let (before, after) = (before.trim(), after.trim());
+    if before.is_empty() || after.is_empty() {
+        return if before.is_empty() { after } else { before }.to_owned();
+    }
+    let first = after.split_whitespace().next().unwrap_or_default();
+    let low = first.to_lowercase();
+    if GOES_ON.contains(&low.trim_end_matches(',')) && !before.ends_with('?') {
+        return format!("{} {low}{}", before.trim_end_matches(['.', ',']), &after[first.len()..]);
+    }
+    if before.ends_with(['.', '?', '!', ',']) { format!("{before} {after}") } else { format!("{before}. {after}") }
 }
 
 /// Join the hyphenated words the model writes apart.
@@ -396,6 +424,17 @@ mod tests {
         let double = frames(&[&[("▁c", 1.0)], &[("ar", 1.0)], &[("r", 1.0)], &[("r", 1.0)], &[("o", 1.0)]]);
         assert_eq!(decode(&double, &tokens, &vocab), "carrro");
         assert_eq!(tidy("Abre o e mail."), "Abre o e-mail.");
+    }
+
+    #[test]
+    fn a_sentence_read_in_two_pieces_is_one_again() {
+        assert_eq!(join("Escreve um e-mail.", "Para o João."), "Escreve um e-mail para o João.");
+        assert_eq!(join("Abra o Brave.", "E pesquise gatos."), "Abra o Brave e pesquise gatos.");
+        assert_eq!(join("Abra o Brave.", "Pesquise gatos."), "Abra o Brave. Pesquise gatos.");
+        assert_eq!(join("Fecha a aba", "Abre o Discord."), "Fecha a aba. Abre o Discord.");
+        assert_eq!(join("Que horas são?", "E o tempo?"), "Que horas são? E o tempo?");
+        assert_eq!(join("", "Oi."), "Oi.");
+        assert_eq!(join("Oi.", ""), "Oi.");
     }
 
     #[test]
