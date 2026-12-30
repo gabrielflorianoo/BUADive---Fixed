@@ -2841,7 +2841,9 @@ impl AgentHarness {
             let req = TurnRequest {
                 system_prompt: if native_form { crate::prompt::CONTROLS }
                     else if paint_plan { crate::prompt::PAINT_PLAN } else { SYSTEM_PROMPT }.to_string(),
-                prompt: turn_prompt,
+                // Some providers cannot be asked the small question that a "pick" needs.
+                prompt: if ProviderEngine::answers_aside(&cfg.provider) { turn_prompt }
+                    else { format!("{turn_prompt}\n[Not available here: click {{pick}}. Click by id or name.]") },
                 images: std::mem::take(&mut pending_images),
                 model: turn_model,
                 effort: turn_effort,

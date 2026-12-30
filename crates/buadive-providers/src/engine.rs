@@ -390,6 +390,11 @@ impl ProviderEngine {
         Ok(())
     }
 
+    /// Whether a small question can be asked beside the conversation, with [`Self::compact_context`].
+    pub fn answers_aside(kind: &ProviderKind) -> bool {
+        kind.is_byok() || is_acp_provider(kind)
+    }
+
     /// Runs a lightweight concurrent background compaction prompt on an isolated sidecar session
     /// (ACP sidecar `sessionId` or lock-free BYOK HTTP/2 call) without blocking or interfering
     /// with the main active agent turn. Returns `Ok(None)` cleanly on providers without sidecar support.
