@@ -24,7 +24,7 @@ pub type Script = fn(usize, &str) -> String;
 
 /// Answers the acting model by the number of the question, and says yes to every check. `slow`: the
 /// answer arrives in pieces, as from a real model, so its first step runs before the last one is known.
-async fn model(script: Script, slow: bool) -> (String, Arc<Mutex<Vec<String>>>, Arc<AtomicUsize>) {
+async fn model(script: Script, slow: bool, thinks: Duration) -> (String, Arc<Mutex<Vec<String>>>, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     let asked: Arc<Mutex<Vec<String>>> = Default::default();
@@ -52,7 +52,7 @@ async fn model(script: Script, slow: bool) -> (String, Arc<Mutex<Vec<String>>>, 
                     json!({"now": "The page.", "done": "yes", "missing": ""}).to_string()
                 } else if prompt.contains("Connection check only") { "{\"done\":\"READY\"}".into() } else {
                     let n = { let mut log = log.lock().unwrap(); log.push(prompt.clone()); log.len() - 1 };
-                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    tokio::time::sleep(thinks).await;
                     script(n, &prompt)
                 };
                 let mut sock = reader.into_inner();
@@ -100,11 +100,12 @@ pub async fn desk_on(page: &str, name: &str, script: Script) -> Desk {
     std::fs::create_dir_all(&dir).unwrap();
     let (page, query) = page.split_once('?').map_or((page, String::new()), |(p, q)| (p, format!("?{q}")));
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/pages/{page}.html"));
-    std::process::Command::new(edge)
+    let start = || std::process::Command::new(edge)
         .args([&format!("--app=file:///{}{query}", file.display().to_string().replace('\\', "/")), &format!("--user-data-dir={}", dir.join("edge").display())])
         .args(["--no-first-run", "--no-default-browser-check", "--disable-sync", "--force-renderer-accessibility", "--window-position=0,0", "--window-size=1000,720"])
         .spawn().unwrap();
-    let (url, asked, looks) = model(script, name.starts_with("slow")).await;
+    start();
+    let (url, asked, looks) = model(script, name.starts_with("slow"), Duration::from_millis(if name.starts_with("real") { 1500 } else { 300 })).await;
     let mut executor = ToolExecutor::new(uia(), None, AppCatalog::default());
     executor.memory = MemoryStore::in_dir(dir.join("memory"));
     let (hub, traces) = (SteeringHub::new(), TraceStore::new());
@@ -113,8 +114,10 @@ pub async fn desk_on(page: &str, name: &str, script: Script) -> Desk {
     (cfg.provider, cfg.model) = (ProviderKind::OpenAiByok, "scripted".into());
     (cfg.byok.openai_base_url, cfg.byok.openai_api_key) = (url, "test-key".into());
     (cfg.animate_cursor, cfg.network_health_monitoring, cfg.screen_watcher, cfg.think_ahead, cfg.reply_bubble) = (false, false, true, false, false);
-    for _ in 0..150 {
+    for i in 0..300 {
         tokio::time::sleep(Duration::from_millis(200)).await;
+        // The first start on a cold machine sometimes comes to nothing.
+        if i == 120 { start(); }
         if let Some(w) = uia().list_windows().await.unwrap_or_default().into_iter().find(|w| w.process_name.eq_ignore_ascii_case("msedge.exe") && w.title.starts_with("HIT 0")) {
             let _ = buadive_cursor::manage_window_hwnd(w.hwnd, WindowAction::Focus);
             tokio::time::sleep(Duration::from_millis(1800)).await;

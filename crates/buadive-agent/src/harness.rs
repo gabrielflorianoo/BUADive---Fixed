@@ -370,6 +370,13 @@ impl AgentHarness {
             log("Checked: what the step promised is there", what, begun.elapsed().as_millis() as u64);
             return Proved::Yes(claim.into());
         }
+        // A page that is still white would only be judged "not done", and then the model has to be
+        // asked once more. Four of five wrong verdicts in a real session were pages that loaded.
+        while begun.elapsed() < Duration::from_millis(3500) && !self.hub.is_cancelled() {
+            let Ok(now) = self.executor.uia.snapshot_foreground(40).await else { break };
+            if !buadive_uia::is_browser_process(&now.window.process_name) || !buadive_uia::view::is_blank(&now) { break; }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
         // Let the screen come to rest, and give a program the time to close.
         let mut last: Option<buadive_cursor::ScreenPrint> = None;
         let (front, windows, known) = loop {
@@ -945,6 +952,8 @@ impl AgentHarness {
         let mut closed = 0usize;
         let mut asked_to_close = false;
         'planning: loop {
+            // From here until the question goes out, only this program is slow.
+            let round_began = Instant::now();
             steer_rx.work_on(&input);
             if cfg.model.trim().is_empty() {
                 final_summary = "No model selected. Choose a model in Settings.".into();
@@ -1731,7 +1740,14 @@ impl AgentHarness {
                     }
                     let closing_now = (closes > 0).then(front_title);
                     // Without the model nobody else looks whether a click did anything.
-                    let before_click = (tool == "click" && !has_trailing).then(|| buadive_cursor::front_app_window().and_then(buadive_cursor::ScreenPrint::capture)).flatten();
+                    let before_click = (tool == "click" && !has_trailing).then(|| buadive_cursor::front_app_window().and_then(buadive_cursor::ScreenPrint::capture)).flatten().map(|print| {
+                        let node = last_snap.as_ref().and_then(|s| s.find_node(args["id"].as_str(), None)).cloned();
+                        let place = args["x"].as_i64().zip(args["y"].as_i64()).map(|(x, y)| (x as i32 - 12, y as i32 - 12, x as i32 + 12, y as i32 + 12));
+                        let button = node.as_ref().map(|n| (n.rect.left, n.rect.top, n.rect.right, n.rect.bottom)).or(place);
+                        // These show by themselves that they were switched.
+                        let switches = node.is_some_and(|n| matches!(n.role.as_str(), "chk" | "rad" | "tab" | "combo" | "edit") || n.actions.contains(&buadive_uia::UiAction::Toggle));
+                        (buadive_cursor::window_title(print.hwnd), print, button, switches)
+                    });
                     closed += closes;
                     // While this opens, the second AI plans what comes after it.
                     if input.is_final && has_trailing {
@@ -1841,10 +1857,15 @@ impl AgentHarness {
                                 final_summary = "Cancelled by user.".into();
                                 break;
                             }
-                            if let Some(before) = &before_click {
-                                if !crate::eye::reacts(before, crate::eye::REACTS).await {
-                                    self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision, "The click changed nothing, asking the model", &last_action_report));
-                                    last_action_report.push_str(" The screen did not change at all, so it had no effect. Do it in another way.");
+                            if let Some((title, before, button, switches)) = &before_click {
+                                let reaction = crate::eye::reacts(before, title, *button, crate::eye::REACTS).await;
+                                if reaction == crate::eye::Reaction::No || reaction == crate::eye::Reaction::Itself && !switches {
+                                    self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision, "The click changed nothing else, asking the model", &last_action_report));
+                                    last_action_report.push_str(if reaction == crate::eye::Reaction::No {
+                                        " The screen did not change at all, so it had no effect. Do it in another way."
+                                    } else {
+                                        " Only the button itself looks different now. See in the picture whether that is what the user wanted. If not, do it in another way."
+                                    });
                                     last_snap = None;
                                     trouble = true;
                                     continue;
@@ -2542,6 +2563,7 @@ impl AgentHarness {
             let whole_request = input.is_final && thinking.is_none() && !continuous_mode && closing(&input.text).is_none()
                 && last_snap.as_ref().is_some_and(|s| !is_canvas_app_snap(s) && !is_chess_snap(s));
             let provider_started = Instant::now();
+            let prepared_in = round_began.elapsed().as_millis();
             let slow_turn = tokio::time::sleep(std::time::Duration::from_secs(6));
             tokio::pin!(slow_turn);
             let mut slow_shown = false;
@@ -2986,7 +3008,7 @@ impl AgentHarness {
             }
 
             if !ready_made { self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::StatusUpdate,
-                format!("Model turn: first token {} ms, total {} ms, prompt {} chars, {} picture(s)",
+                format!("Model turn: first token {} ms, total {} ms, prompt {} chars, {} picture(s), asked after {prepared_in} ms",
                     first_token.load(std::sync::atomic::Ordering::Relaxed), resp.elapsed_ms, sent_chars, sent_pictures), "")); }
 
             let decision = match extract_decision(&resp.raw_text) {

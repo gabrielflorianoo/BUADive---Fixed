@@ -63,6 +63,15 @@ pub fn fresh<'a>(snap: &'a UiSnapshot, before: &Seen) -> Vec<&'a UiNode> {
     if new.len() > 24 && new.len() * 10 > all.len() * 6 { Vec::new() } else { new }
 }
 
+/// A web page with nothing on it yet: no text and nothing to press. A game or a picture has a
+/// canvas or an image there.
+pub fn is_blank(snap: &UiSnapshot) -> bool {
+    page(snap).is_some_and(|p| !snap.nodes.iter().any(|n| {
+        let (x, y) = n.center();
+        n.role != "tab" && !matches!(n.role.as_str(), "win" | "pane" | "doc") && p.contains_point(x, y) && n.rect.area() > 0
+    }))
+}
+
 /// The window shows something of which the list knows nothing: a game, a drawing, a page that is
 /// one picture. What the browser itself has around the page does not count.
 pub fn is_mute(snap: &UiSnapshot) -> bool {
@@ -312,6 +321,8 @@ mod tests {
         // Only the browser's own buttons and the page are left.
         snap.nodes.truncate(23);
         assert!(is_mute(&snap));
+        assert!(is_blank(&snap));
+        assert!(!is_blank(&runs(false)));
         snap.nodes[0].value = Some("Dear all,".into());
         assert!(!is_mute(&snap), "an editor with text");
     }

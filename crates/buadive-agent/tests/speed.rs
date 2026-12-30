@@ -17,13 +17,36 @@ async fn a_named_button_needs_no_model() {
     let desk = desk_on("late", "reflex", |_, _| json!({"done": "Esse botão não faz nada."}).to_string()).await;
     let first = desk.ask("Clica em configurações", None).await;
     assert!(first.success, "{}", first.summary);
+    tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!((desk.hit().as_str(), desk.asked.lock().unwrap().len()), ("settings", 0));
     let second = desk.ask("Abra o seu perfil", Some(&first)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!((desk.hit().as_str(), desk.asked.lock().unwrap().len()), ("profile", 0));
     assert!(first.total_ms < 1500 && second.total_ms < 1500, "{} {}", first.total_ms, second.total_ms);
     let third = desk.ask("Clique em does nothing", Some(&second)).await;
     let asked = desk.asked.lock().unwrap();
-    assert!(asked.len() == 1 && asked[0].contains("did not change at all"), "{} {}", asked.len(), third.summary);
+    assert!(asked.len() == 1 && (asked[0].contains("did not change at all") || asked[0].contains("Only the button itself")), "{} {}", asked.len(), third.summary);
+}
+
+/// Twenty buttons all over the page, in one plan, in the right order. OpenAI says that Skydive
+/// clicks 300 times a minute at its fastest.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens Edge"]
+async fn twenty_clicks_in_a_row() {
+    const ORDER: &str = "QCTAHMBSEKJDNRFPLGIO";
+    let desk = desk_on("pad", "pad", |_, _| {
+        let mut steps: Vec<_> = ORDER.chars().map(|k| step("click", json!({"name": format!("Key {k}")}))).collect();
+        steps.push(step("done", json!({"summary": "Apertei todas."})));
+        plan(&steps)
+    }).await;
+    let out = desk.ask("Aperta as teclas da senha que eu te passei", None).await;
+    assert_eq!(desk.hit(), ORDER);
+    let run = desk.traces.get_run(&out.run_id).unwrap();
+    let clicks: Vec<u64> = run.events.iter().filter(|e| e.title.starts_with("Clicking")).filter_map(|e| e.duration_ms).collect();
+    let times: Vec<_> = run.events.iter().filter(|e| e.title.starts_with("Clicking")).map(|e| e.timestamp).collect();
+    let whole = (times[times.len() - 1] - times[0]).num_milliseconds() as f64 / (times.len() - 1) as f64;
+    eprintln!("[MEASURED] {} clicks, {whole:.0} ms from one to the next, {:.0} a minute, the click itself {clicks:?} ms", clicks.len(), 60_000.0 / whole);
+    assert!(whole < 400.0, "{whole}");
 }
 
 /// The page comes 0.7 seconds after the click. The question goes out before that, and again with
@@ -31,7 +54,7 @@ async fn a_named_button_needs_no_model() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "Opens Edge"]
 async fn a_late_page_is_asked_about_again_and_a_kept_promise_needs_no_look() {
-    let desk = desk_on("late", "late", |_, prompt| {
+    let desk = desk_on("late", "real-late", |_, prompt| {
         if !prompt.contains("LAST RESULT") { return plan(&[step("click", json!({"name": "Open report"}))]); }
         if prompt.contains("Export as PDF") { return plan(&[step("click", json!({"name": "Export as PDF", "expect": "export"})), step("done", json!({"summary": "Exportei o relatório."}))]); }
         json!({"done": "O relatório não abriu."}).to_string()
@@ -44,6 +67,7 @@ async fn a_late_page_is_asked_about_again_and_a_kept_promise_needs_no_look() {
     // Old screens are not in the conversation any more, and every question says what is now.
     assert!(asked.iter().all(|a| a.matches("[RIGHT NOW]").count() == 1));
     eprintln!("[MEASURED] {} questions for it", asked.len());
+    assert_eq!(asked.len(), 3, "the one about the old page was given up");
 }
 
 /// What a browser tells about a page that is still loading. Only prints, to build on facts.

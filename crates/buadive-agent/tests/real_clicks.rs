@@ -32,16 +32,19 @@ impl Page {
         let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pages").join(format!("{name}.html"));
         let url = format!("file:///{}", file.display().to_string().replace('\\', "/"));
         let profile = std::env::temp_dir().join(format!("buadive-clicks-{name}-{}", std::process::id()));
-        std::process::Command::new(edge)
+        let start = || std::process::Command::new(edge)
             .args([&format!("--app={url}"), &format!("--user-data-dir={}", profile.display())])
             .args(["--no-first-run", "--no-default-browser-check", "--disable-sync", "--force-renderer-accessibility"])
             .args(["--window-position=0,0", "--window-size=1000,720"])
             .spawn()
             .expect("Edge did not start");
+        start();
         let uia = UiaEngine::start().unwrap();
         let mut hwnd = 0;
-        for _ in 0..150 {
+        for i in 0..300 {
             wait(200).await;
+            // The first start on a cold machine sometimes comes to nothing.
+            if i == 120 { start(); }
             let windows = uia.list_windows().await.unwrap_or_default();
             if let Some(w) = windows.iter().find(|w| w.process_name.eq_ignore_ascii_case("msedge.exe") && w.title.starts_with("HIT 0")) {
                 hwnd = w.hwnd;
@@ -155,7 +158,10 @@ async fn an_open_program_is_not_opened_twice() {
         out
     };
     let _first = std::process::Command::new("notepad").spawn().unwrap();
-    wait(2000).await;
+    for _ in 0..100 {
+        wait(200).await;
+        if count().await == 1 { break; }
+    }
     assert_eq!(count().await, 1);
     let out = open(json!({"app": "notepad"})).await;
     assert_eq!(count().await, 1, "a second one was opened: {out}");

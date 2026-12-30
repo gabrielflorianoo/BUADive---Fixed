@@ -210,16 +210,32 @@ pub(crate) const REACTS: Duration = Duration::from_millis(850);
 pub(crate) const REACTS_SOON: Duration = Duration::from_millis(300);
 const STILL_LIMIT: Duration = Duration::from_millis(1500);
 
-/// Whether anything changes within `limit`, or another window comes to the front.
-pub(crate) async fn reacts(before: &ScreenPrint, limit: Duration) -> bool {
+/// What came of a click.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reaction {
+    Yes,
+    /// Only the button looks different. It may have been switched on, or just got the focus.
+    Itself,
+    No,
+}
+
+/// Whether anything changes within `limit`: another window, another title, or the picture away
+/// from the button that was clicked.
+pub(crate) async fn reacts(before: &ScreenPrint, title: &str, button: Option<(i32, i32, i32, i32)>, limit: Duration) -> Reaction {
     let begun = Instant::now();
     loop {
         let front = buadive_cursor::front_app_window().unwrap_or(0);
-        if front != before.hwnd || ScreenPrint::capture(front).is_none_or(|now| now.changed_tiles(before) & !under_bar(&now) != 0) {
-            return true;
+        if front != before.hwnd || window_title(front) != title {
+            return Reaction::Yes;
+        }
+        let Some(now) = ScreenPrint::capture(front) else { return Reaction::Yes };
+        let changed = now.changed_tiles(before) & !under_bar(&now);
+        let own = button.map_or(0, |area| now.tiles_under(area));
+        if changed & !own != 0 {
+            return Reaction::Yes;
         }
         if begun.elapsed() >= limit {
-            return false;
+            return if changed != 0 { Reaction::Itself } else { Reaction::No };
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

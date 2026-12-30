@@ -1,0 +1,8 @@
+<!doctype html><meta charset="utf-8"><title>HIT 0 ready</title>
+<style>body{margin:0;background:#f4f5f7;font:18px Segoe UI,sans-serif}button{position:absolute;width:90px;height:50px}</style>
+<script>
+// Twenty keys in no order. The title tells which were pressed, one after the other.
+let hits=0,seq='';const at=[[40,40],[640,300],[260,130],[760,60],[90,420],[420,240],[820,430],[300,520],[560,90],[180,260],[700,180],[60,150],[480,420],[340,340],[840,250],[150,340],[600,500],[220,30],[520,180],[400,560]];
+at.forEach(([x,y],i)=>{const b=document.createElement('button');b.textContent='Key '+String.fromCharCode(65+i);b.style.left=x+'px';b.style.top=y+'px';
+b.onclick=()=>{seq+=String.fromCharCode(65+i);document.title='HIT '+(++hits)+' '+seq};addEventListener('DOMContentLoaded',()=>document.body.append(b))});
+</script><body>
