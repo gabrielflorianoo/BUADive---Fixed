@@ -27,6 +27,14 @@ pub fn asked(accepted: bool) {
     let _ = STATE.compare_exchange(UNKNOWN, to, Ordering::AcqRel, Ordering::Acquire);
 }
 
+/// Asks Windows to leave a window of BUA Dive out of pictures of the screen. Older versions refuse.
+/// Tests of that case ask for windows that can be seen.
+pub(crate) fn leave_out(hwnd: windows::Win32::Foundation::HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
+    let wanted = std::env::var_os("BUA_TEST_BUBBLE_IN_PICTURES").is_none();
+    asked(wanted && unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) }.is_ok());
+}
+
 pub fn in_pictures() -> bool {
     STATE.load(Ordering::Acquire) == IN_PICTURES
 }

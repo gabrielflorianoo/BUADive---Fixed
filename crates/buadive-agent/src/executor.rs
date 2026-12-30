@@ -88,6 +88,7 @@ pub(crate) fn action_label(tool: &str) -> &'static str {
         "clear_annotations" => "Clearing highlights",
         "move_notch" => "Moving my bar",
         "set_volume" => "Setting the volume",
+        "media" => "Music and video",
         "move_reply" => "Moving my text",
         "listen" => "Listening",
         "inspect" => "Reading controls",
@@ -545,7 +546,7 @@ impl ToolExecutor {
                     );
                     need_dom_refresh = true;
                     settle_ms = 65;
-                } else if let Some(done) = self.load_in_open_tab(url, args, last_snap, searched, cancel_hub.as_ref()).await {
+                } else if let Some(done) = self.load_in_open_tab(url, args, last_snap, searched, observe_after, cancel_hub.as_ref()).await {
                     summary = format!("Opening {}", short_label(url, 26));
                     output = done;
                     need_dom_refresh = true;
@@ -1980,6 +1981,37 @@ impl ToolExecutor {
                 }
             }
 
+            "media" => {
+                let play = match args["action"].as_str().unwrap_or("") {
+                    "play" | "resume" => true,
+                    "pause" | "stop" => false,
+                    _ => return Err(anyhow!("media needs 'action': pause|play")),
+                };
+                let of = args["of"].as_str().unwrap_or("").to_string();
+                let front = self.uia.list_windows().await.ok().and_then(|all| all.into_iter().find(|w| w.is_foreground));
+                let (app, page) = front.map(|w| (w.process_name, w.title)).unwrap_or_default();
+                let came = tokio::task::spawn_blocking(move || buadive_cursor::media::set_playing(play, &of, &app)).await?;
+                let what = if play { "Playing" } else { "Paused" };
+                match came {
+                    Ok(buadive_cursor::media::Came::Done(name)) => {
+                        summary = what.into();
+                        output = format!("{what} in {name}.");
+                    }
+                    Ok(buadive_cursor::media::Came::Already(name)) => {
+                        summary = what.into();
+                        output = format!("{what} already in {name}.");
+                    }
+                    // A video that never played yet is not in the list. The page has its own key for it.
+                    Ok(_) if play && page.contains(" - YouTube") => {
+                        send_hotkey("k")?;
+                        summary = what.into();
+                        output = "Pressed play on the YouTube page.".into();
+                    }
+                    Ok(_) => return Err(anyhow!("Windows lists nothing that could be {}", if play { "played" } else { "paused" })),
+                    Err(e) => return Err(e),
+                }
+            }
+
             "move_notch" => {
                 let to = args.get("to").or_else(|| args.get("position")).and_then(|v| v.as_str()).unwrap_or("");
                 if !buadive_cursor::notch::move_to(to) {
@@ -2517,7 +2549,7 @@ impl ToolExecutor {
     /// Shows `url` in the tab that already has this site, so that a search or a filter never
     /// leaves a trail of tabs. `None` when no open tab has the site, or when the address bar
     /// can't be reached for certain.
-    async fn load_in_open_tab(&self, url: &str, args: &Value, last_snap: Option<&UiSnapshot>, searched: bool, cancel: Option<&SteeringHub>) -> Option<String> {
+    async fn load_in_open_tab(&self, url: &str, args: &Value, last_snap: Option<&UiSnapshot>, searched: bool, comes_more: bool, cancel: Option<&SteeringHub>) -> Option<String> {
         let asks_new = |key: &str| args.get(key).and_then(Value::as_bool) == Some(true);
         if asks_new("new_tab") || asks_new("incognito") || asks_new("private") {
             return None;
@@ -2544,8 +2576,9 @@ impl ToolExecutor {
         };
         let title = window_title(hwnd);
         self.type_address(hwnd, url).await?;
-        // The title usually changes with the page. Sorting the same results may keep it.
-        for _ in 0..30 {
+        // The title usually changes with the page. Sorting the same results may keep it. If nothing
+        // is to be done on the page, nobody needs to wait for it.
+        for _ in 0..if comes_more { 30 } else { 0 } {
             if cancel.is_some_and(|h| h.is_cancelled()) || window_title(hwnd) != title {
                 break;
             }
@@ -3054,9 +3087,13 @@ fn site_key_from_url(url: &str) -> Option<String> {
         "twitch.tv" => Some("twitch".into()),
         "instagram.com" => Some("instagram".into()),
         "perplexity.ai" => Some("perplexity".into()),
+        "g1.globo.com" => Some("g1".into()),
         other => {
-            let label = other.split('.').next()?.trim();
-            (label.len() >= 3 && label != "web" && label != "app").then(|| label.to_string())
+            // "pt.wikipedia.org" and "m.uol.com.br": the language and the like are not the name.
+            const BEFORE: &[&str] = &["pt", "en", "es", "fr", "de", "it", "ja", "br", "us", "uk", "m", "web", "app", "open", "ww2", "www2", "pt-br", "en-us"];
+            let labels: Vec<&str> = other.split('.').map(str::trim).collect();
+            let label = if labels.len() > 2 && BEFORE.contains(&labels[0]) { labels[1] } else { labels[0] };
+            (label.len() >= 3 && !BEFORE.contains(&label) && !matches!(label, "com" | "org" | "net" | "gov")).then(|| label.to_string())
         }
     }
 }
@@ -4241,6 +4278,17 @@ mod tests {
         assert!(!same_page("https://www.ebay.com/sch/i.html?_nkw=classic+car&_sacat=6001", cheap), "not sorted yet");
         assert!(!same_page("https://www.ebay.com/sch/i.html?_nkw=x", "https://www.ebay.com/sch/i.html"));
         assert!(creates_document("https://docs.new") && !creates_document("https://news.com/new"));
+        // The open tab of a site is found by its name, whatever stands before it in the address.
+        let key = |url: &str| site_key_from_url(url).unwrap_or_default();
+        assert_eq!(key("https://pt.wikipedia.org/"), "wikipedia");
+        assert_eq!(key("https://open.spotify.com/"), "spotify");
+        assert_eq!(key("https://www.uol.com.br/"), "uol");
+        assert_eq!(key("https://web.com.br/"), "");
+        assert_eq!(key("https://br.com/"), "");
+        let open = |title: &str, url: &str| buadive_uia::score_browser_tab_match(title, &[key(url)]) > 0;
+        assert!(open("Wikipédia, a enciclopédia livre", "https://pt.wikipedia.org/"));
+        assert!(open("Mercado Livre Brasil - Frete Grátis no mesmo dia", "https://www.mercadolivre.com.br/"));
+        assert!(!open("Livre mercado: o que é?", "https://www.mercadolivre.com.br/"));
     }
 
     /// Two windows: Notepad was read, then another app comes to the front.

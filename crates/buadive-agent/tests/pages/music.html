@@ -1,0 +1,18 @@
+<!doctype html><meta charset="utf-8"><title>HIT 0 ready</title>
+<style>body{margin:20px;font:15px Segoe UI,sans-serif}</style>
+<h1>Radio</h1><p id="said">Nothing yet.</p>
+<script>
+// One quiet tone for a minute, made here, so that Windows lists this page as a player.
+const rate=8000,seconds=60,data=new DataView(new ArrayBuffer(44+rate*seconds));
+[..."RIFF"].forEach((c,i)=>data.setUint8(i,c.charCodeAt()));data.setUint32(4,36+rate*seconds,true);
+[..."WAVEfmt "].forEach((c,i)=>data.setUint8(8+i,c.charCodeAt()));
+data.setUint32(16,16,true);data.setUint16(20,1,true);data.setUint16(22,1,true);data.setUint32(24,rate,true);data.setUint32(28,rate,true);data.setUint16(32,1,true);data.setUint16(34,8,true);
+[..."data"].forEach((c,i)=>data.setUint8(36+i,c.charCodeAt()));data.setUint32(40,rate*seconds,true);
+for(let i=0;i<rate*seconds;i++)data.setUint8(44+i,128+20*Math.sin(i*440*2*Math.PI/rate));
+const audio=new Audio(URL.createObjectURL(new Blob([data],{type:'audio/wav'})));
+audio.loop=true;let hits=0;
+const say=what=>{document.title='HIT '+(++hits)+' '+what;document.getElementById('said').textContent=what};
+audio.onplay=()=>say('playing');audio.onpause=()=>say('paused');
+navigator.mediaSession.metadata=new MediaMetadata({title:'Canção de Teste',artist:'Banda da Nuvem'});
+setTimeout(()=>audio.play().catch(e=>say('refused')),2500);
+</script>

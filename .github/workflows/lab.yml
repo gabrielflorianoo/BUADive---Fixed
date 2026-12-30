@@ -19,7 +19,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug
+          key: win-clicks-v1-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.sha }}
+          restore-keys: win-clicks-v1-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
       - name: The finished program
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./.github/scripts/lab.ps1 -run 52713310058 -what "browser programs"
+        run: ./.github/scripts/lab.ps1 -run 52713310058 -what "youtube"
+      - name: Music
+        if: success() || failure()
+        run: cargo test --locked -p buadive-agent --test speed -j 2 -- --ignored --nocapture --test-threads=1 music_behind

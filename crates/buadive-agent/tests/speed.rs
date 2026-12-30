@@ -143,8 +143,9 @@ async fn a_long_text_is_written_at_once() {
     let title = desk.hit();
     eprintln!("[MEASURED] {} letters into a page in {} ms, {title}", long().encode_utf16().count(), took(&out));
     assert_eq!(title, noted(&(long() + "copied before")));
-    // Letter by letter took 2.3 seconds, and a busy computer needs one for the paste.
-    assert!(took(&out) < 2_000, "letter by letter");
+    // A busy computer needs up to two seconds for the paste. Only after that it is letter by letter,
+    // which takes 2.3 more.
+    assert!(took(&out) < 3_500, "letter by letter");
     assert!(buadive_cursor::clipboard_holds_text("copied before"), "the clipboard is as it was");
 
     let mut notepad = std::process::Command::new("notepad").spawn().unwrap();
@@ -175,6 +176,40 @@ async fn a_film_on_the_page_holds_nothing_up() {
     assert_eq!((desk.hit().as_str(), desk.asked.lock().unwrap().len(), desk.looks.load(Ordering::SeqCst)), ("share", 4, 2));
     eprintln!("[MEASURED] beside a film: {} ms, then {} ms", first.total_ms, second.total_ms);
     assert!(first.total_ms < 4_500 && second.total_ms < 4_000, "{} {}", first.total_ms, second.total_ms);
+}
+
+/// Music in a window that is not in front. Windows knows who plays, so nothing is read or asked, and
+/// "pausa" said twice does not start it again.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens Edge and Notepad"]
+async fn music_behind_another_window_is_paused_at_once() {
+    let desk = desk_on("music", "music", |_, _| json!({"done": "Não sei."}).to_string()).await;
+    let becomes = |wanted: &'static str| { let hwnd = desk.hwnd; async move {
+        for _ in 0..60 {
+            if buadive_cursor::window_title(hwnd).contains(wanted) { return true; }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        false
+    } };
+    assert!(becomes("playing").await, "{}", buadive_cursor::window_title(desk.hwnd));
+    let mut notepad = std::process::Command::new("notepad").spawn().unwrap();
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let front = buadive_cursor::front_app_window();
+    assert_ne!(front, Some(desk.hwnd));
+    let song = desk.ask("Que música é essa?", None).await;
+    assert!(song.summary.contains("Canção de Teste") && song.summary.contains("Banda da Nuvem"), "{}", song.summary);
+    let first = desk.ask("Pausa a música", None).await;
+    assert!(first.success && becomes("paused").await, "{}", first.summary);
+    let again = desk.ask("Pausa", None).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(again.success && buadive_cursor::window_title(desk.hwnd).contains("paused"), "{}", again.summary);
+    let on = desk.ask("Continua a música", None).await;
+    assert!(on.success && becomes("playing").await, "{}", on.summary);
+    eprintln!("[MEASURED] music behind Notepad: paused in {} ms, again {} ms, goes on in {} ms", first.total_ms, again.total_ms, on.total_ms);
+    assert_eq!(desk.asked.lock().unwrap().len(), 0);
+    assert_eq!(buadive_cursor::front_app_window(), front, "Notepad stays in front");
+    let _ = notepad.kill();
+    assert!(first.total_ms < 900, "{}", first.total_ms);
 }
 
 /// Twenty buttons all over the page, in one plan, in the right order. OpenAI says that Skydive

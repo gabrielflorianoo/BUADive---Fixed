@@ -149,6 +149,14 @@ fn known_desktop_app(name: &str) -> Option<&'static str> {
         "capcut" => Some("capcut"),
         "terminal" => Some("terminal"),
         "powershell" => Some("powershell"),
+        "camera" => Some("camera"),
+        "control panel" => Some("control panel"),
+        "command prompt" => Some("command prompt"),
+        "snipping tool" => Some("snipping tool"),
+        "recycle bin" => Some("recycle bin"),
+        "microsoft store" => Some("microsoft store"),
+        "clock" => Some("clock"),
+        "photos" => Some("photos"),
         "dia" | "dia browser" => Some("Dia"),
         "brave" | "brave browser" => Some("brave"),
         "google chrome" | "chrome" => Some("google chrome"),
@@ -432,7 +440,7 @@ pub fn launch_with_catalog_state(
         "file explorer" | "my file explorer" | "files" => Some(("open_app", json!({"app":"explorer"}))),
         "calculator" | "calc" | "notepad" | "spotify" | "discord" | "explorer" | "settings"
         | "paint" | "ms paint" | "microsoft paint" | "blender" | "audacity" | "capcut"
-        | "terminal" | "powershell" => {
+        | "terminal" | "powershell" | "camera" | "control panel" | "command prompt" | "snipping tool" | "recycle bin" | "microsoft store" | "clock" | "photos" => {
             let app_key = match name {
                 "ms paint" | "microsoft paint" => "paint",
                 other => other,
@@ -569,6 +577,13 @@ fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
         "take a screenshot" => Some(("hotkey", json!({"keys": "win+printscreen"}))),
         "print page" => Some(("hotkey", json!({"keys": "ctrl+p"}))),
         "open task manager" => Some(("hotkey", json!({"keys": "ctrl+shift+escape"}))),
+        "open start menu" => Some(("hotkey", json!({"keys": "win"}))),
+        // Windows knows what plays in any program, so the page need not be read or be in front.
+        "pause" | "pause it" | "pause video" | "pause the video" | "pause this video" | "pause music" | "pause the music" | "play it" | "play video" | "play the video" | "play music" | "play the music"
+        | "resume" | "resume video" | "resume the video" | "resume music" | "unpause" => {
+            let of = if cmd.ends_with("video") { "video" } else if cmd.ends_with("music") { "music" } else { "" };
+            Some(("media", json!({"action": if cmd.starts_with("pause") { "pause" } else { "play" }, "of": of})))
+        }
         "open incognito" => Some(("open_url", json!({"url": "https://www.google.com/", "incognito": true}))),
         "raise the volume a bit" => Some(("hotkey", json!({"keys": "volume_up", "times": 2}))),
         "lower the volume a bit" => Some(("hotkey", json!({"keys": "volume_down", "times": 2}))),
@@ -713,7 +728,7 @@ fn action_in_target_launch(goal: &str) -> Option<LocalLaunch> {
     None
 }
 
-fn encode_query_param(s: &str) -> String {
+pub(crate) fn encode_query_param(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 16);
     let mut prev_space = false;
     for b in s.bytes() {
@@ -985,22 +1000,33 @@ pub fn playback(goal: &str, snap: &UiSnapshot) -> Option<(&'static str, Value)> 
         .any(|k| t.contains(k) || p.contains(k))
     };
 
-    // Helper: click an unambiguous UIA button matching any of the prefixes on YouTube watch
-    let find_yt_btn = |prefixes: &[&str]| -> Option<(&'static str, Value)> {
+    // The button of the YouTube player for a key: "Pause (k)", "Pausar atalho do teclado k". It says
+    // what it would do, which is also how things are now. If they are as wanted already, nothing is
+    // pressed, as the key would undo it.
+    let player = |key: &str, would: &[&str], would_undo: &[&str]| -> Option<(&'static str, Value)> {
         if !is_youtube_watch {
             return None;
         }
-        let mut matches = snap.nodes.iter().filter(|n| {
-            n.role == "btn"
-                && n.is_enabled
-                && prefixes.iter().any(|p| n.name.eq_ignore_ascii_case(p))
+        let mut matches = snap.nodes.iter().filter(|n| n.role == "btn" && n.is_enabled).filter_map(|n| {
+            let name = n.name.trim().to_lowercase();
+            (name.ends_with(&format!("({key})")) || name.ends_with(&format!(" {key}")) && (name.contains("shortcut") || name.contains("atalho"))).then_some((n, name))
         });
-        let first = matches.next()?;
-        matches
-            .next()
-            .is_none()
-            .then(|| ("click", json!({"id": first.id})))
+        let (button, name) = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        let begins = |all: &[&str]| all.iter().any(|w| name.starts_with(w));
+        if begins(would_undo) {
+            return Some(("wait", json!({"ms": 1})));
+        }
+        begins(would).then(|| ("click", json!({"id": button.id})))
     };
+    const PAUSES: &[&str] = &["pause", "pausa"];
+    const PLAYS: &[&str] = &["play", "reproduz", "assistir", "tocar", "replay", "repetir", "retomar"];
+    const MUTES: &[&str] = &["mute", "desativar", "silenciar", "sem som", "desligar"];
+    const UNMUTES: &[&str] = &["unmute", "ativar", "reativar", "com som", "ligar"];
+    const FILLS: &[&str] = &["full", "tela cheia", "modo tela cheia", "modo de tela cheia", "entrar"];
+    const LEAVES: &[&str] = &["exit", "sair"];
 
     // YouTube's own keys go ten seconds at a time.
     let seconds = |way: &str| cmd.strip_prefix(way)?.strip_suffix(" seconds")?.parse::<u32>().ok();
@@ -1025,7 +1051,7 @@ pub fn playback(goal: &str, snap: &UiSnapshot) -> Option<(&'static str, Value)> 
     match cmd.as_str() {
         "pause" | "pause it" | "pause video" | "pause the video" | "pause this video"
         | "pause music" | "pause the music" => {
-            if let Some(hit) = find_yt_btn(&["Pause (k)", "Pause keyboard shortcut k"]) {
+            if let Some(hit) = player("k", PAUSES, PLAYS) {
                 return Some(hit);
             }
             if is_youtube_watch {
@@ -1035,7 +1061,7 @@ pub fn playback(goal: &str, snap: &UiSnapshot) -> Option<(&'static str, Value)> 
         }
         "play" | "play it" | "play video" | "play the video" | "play this video"
         | "resume" | "resume video" | "resume the video" | "resume music" | "unpause" => {
-            if let Some(hit) = find_yt_btn(&["Play (k)", "Play keyboard shortcut k"]) {
+            if let Some(hit) = player("k", PLAYS, PAUSES) {
                 return Some(hit);
             }
             if is_youtube_watch {
@@ -1044,7 +1070,7 @@ pub fn playback(goal: &str, snap: &UiSnapshot) -> Option<(&'static str, Value)> 
             is_media_window.then(|| ("hotkey", json!({"keys": "media_play_pause"})))
         }
         "mute" | "mute it" | "mute video" | "mute the video" => {
-            if let Some(hit) = find_yt_btn(&["Mute (m)", "Mute keyboard shortcut m"]) {
+            if let Some(hit) = player("m", MUTES, UNMUTES) {
                 return Some(hit);
             }
             if is_youtube_watch {
@@ -1053,7 +1079,7 @@ pub fn playback(goal: &str, snap: &UiSnapshot) -> Option<(&'static str, Value)> 
             Some(("set_volume", json!({"mute": true})))
         }
         "unmute" | "unmute it" | "unmute video" | "unmute the video" => {
-            if let Some(hit) = find_yt_btn(&["Unmute (m)", "Unmute keyboard shortcut m"]) {
+            if let Some(hit) = player("m", UNMUTES, MUTES) {
                 return Some(hit);
             }
             if is_youtube_watch {
@@ -1062,13 +1088,13 @@ pub fn playback(goal: &str, snap: &UiSnapshot) -> Option<(&'static str, Value)> 
             Some(("set_volume", json!({"mute": false})))
         }
         "fullscreen" | "full screen" | "make it fullscreen" | "make it full screen" => {
-            if let Some(hit) = find_yt_btn(&["Full screen (f)", "Full screen keyboard shortcut f"]) {
+            if let Some(hit) = player("f", FILLS, LEAVES) {
                 return Some(hit);
             }
             is_media_window.then(|| ("hotkey", json!({"keys": "f"})))
         }
         "exit fullscreen" | "exit full screen" | "leave fullscreen" => {
-            if let Some(hit) = find_yt_btn(&["Exit full screen (f)", "Exit full screen keyboard shortcut f"]) {
+            if let Some(hit) = player("f", LEAVES, FILLS) {
                 return Some(hit);
             }
             is_media_window.then(|| ("hotkey", json!({"keys": "escape"})))
@@ -1441,5 +1467,38 @@ mod tests {
         assert_eq!(playback("Play", &yt_snap).unwrap().1["keys"], "media_play_pause");
         assert_eq!(playback("Mute", &yt_snap).unwrap().1["mute"], true);
         assert_eq!(playback("Skip forward", &yt_snap).unwrap().1["keys"], "right");
+    }
+
+    /// The button of the page tells how things are, in both languages. What is so already stays so.
+    #[test]
+    fn asking_twice_does_not_undo_it() {
+        use buadive_uia::UiNode;
+        let page = |names: &[&str]| {
+            let mut s = UiSnapshot::default();
+            s.window.title = "Lofi - YouTube - Brave".into();
+            s.nodes.push(UiNode { id: "e1".into(), role: "doc".into(), value: Some("https://www.youtube.com/watch?v=abc".into()), ..Default::default() });
+            s.nodes.extend(names.iter().enumerate().map(|(i, n)| UiNode { id: format!("b{i}"), role: "btn".into(), name: n.to_string(), is_enabled: true, ..Default::default() }));
+            s
+        };
+        let loud = page(&["Pausar atalho do teclado k", "Desativar o som atalho do teclado m", "Tela cheia atalho do teclado f", "Próximo (SHIFT+n)"]);
+        let silent = page(&["Reproduzir (k)", "Ativar o som (m)", "Sair do modo de tela cheia (f)"]);
+        let english = page(&["Pause keyboard shortcut k", "Unmute (m)", "Full screen (f)"]);
+        for (say, on, button) in [
+            ("Tira o som", &loud, Some("b1")), ("Tira o som", &silent, None), ("Volta o som", &silent, Some("b1")), ("Volta o som", &loud, None), ("Volta o som", &english, Some("b1")), ("Muta", &english, None),
+            ("Tela cheia", &loud, Some("b2")), ("Tela cheia", &silent, None), ("Sai da tela cheia", &silent, Some("b2")), ("Sai da tela cheia", &loud, None), ("Coloca em tela cheia", &english, Some("b2")),
+        ] {
+            let (tool, args) = playback(say, on).unwrap();
+            assert_eq!((tool, args["id"].as_str()), (if button.is_some() { "click" } else { "wait" }, button), "{say}");
+        }
+    }
+
+    /// What plays anywhere is known without reading a page.
+    #[test]
+    fn music_needs_no_page() {
+        for (say, action, of) in [("Pausa a música", "pause", "music"), ("Para o vídeo", "pause", "video"), ("Pausa", "pause", ""), ("Dá play", "play", ""), ("Continua o vídeo", "play", "video")] {
+            let ev = buadive_core::SteerEvent::voice_final(say, 2);
+            let l = early_launch(&ev, None).unwrap();
+            assert_eq!((l.tool, l.args["action"].as_str(), l.args["of"].as_str()), ("media", Some(action), Some(of)), "{say}");
+        }
     }
 }

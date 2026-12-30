@@ -17,8 +17,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, RegisterClassW, SetWindowDisplayAffinity, ShowWindow, SW_HIDE, SW_SHOWNOACTIVATE,
-    WDA_EXCLUDEFROMCAPTURE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    CreateWindowExW, DefWindowProcW, RegisterClassW, ShowWindow, SW_HIDE, SW_SHOWNOACTIVATE,
+    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP,
 };
 
@@ -203,10 +203,7 @@ fn create_window() -> Result<HWND> {
             WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             w!("BUADiveReplyClass"), w!("BUADive Reply"), WS_POPUP, 0, 0, 16, 16, None, None, instance, None,
         )?;
-        // Older versions of Windows refuse this. See `own` for what happens then. Tests of that
-        // case ask for a bubble that can be seen.
-        let hidden = std::env::var_os("BUA_TEST_BUBBLE_IN_PICTURES").is_none() && SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok();
-        crate::own::asked(hidden);
+        crate::own::leave_out(hwnd);
         Ok(hwnd)
     }
 }

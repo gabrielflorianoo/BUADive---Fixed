@@ -47,4 +47,9 @@ if ($what -match "programs|all") {
     Ask $g; Start-Sleep 3; State $g
   }
 }
+if ($what -match "youtube|all") {
+  Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
+  Start-Process $edge -ArgumentList "https://www.youtube.com/results?search_query=lofi+hip+hop", "--no-first-run", "--window-position=0,0", "--window-size=1000,720"
+  foreach ($s in 4, 3, 6) { Start-Sleep $s; echo "=== youtube after $s more seconds"; & $exe uia-dump --max-nodes 160 2>&1 | Out-String -Width 400 }
+}
 Get-Content model.log; Get-Content model.err

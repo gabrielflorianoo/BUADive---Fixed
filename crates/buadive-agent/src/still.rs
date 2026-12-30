@@ -49,11 +49,20 @@ pub(crate) struct Rest {
     last: ScreenPrint,
     known: u64,
     moves: VecDeque<u64>,
+    /// The parts that count at all.
+    within: u64,
 }
 
 impl Rest {
     pub(crate) fn new(first: ScreenPrint) -> Self {
-        Self { known: restless(first.hwnd), last: first, moves: VecDeque::new() }
+        Self { known: restless(first.hwnd), last: first, moves: VecDeque::new(), within: u64::MAX }
+    }
+
+    /// Only these parts. Around a page the browser shows a wheel that turns while it loads, and the
+    /// title of the page up to a second late.
+    pub(crate) fn within(mut self, tiles: u64) -> Self {
+        self.within = tiles;
+        self
     }
 
     /// What never stops moving here.
@@ -64,7 +73,7 @@ impl Rest {
 
     /// What moved since the last look, apart from what never stops and from the program's own bar.
     pub(crate) fn moved(&mut self, now: ScreenPrint) -> u64 {
-        let changed = now.changed_tiles(&self.last) & !crate::eye::under_bar(&now);
+        let changed = now.changed_tiles(&self.last) & self.within & !crate::eye::under_bar(&now);
         self.last = now;
         self.count(changed);
         changed & !self.restless()
@@ -93,7 +102,7 @@ mod tests {
     use buadive_cursor::cv_watch::{PRINT_H, PRINT_W};
 
     fn rest() -> Rest {
-        Rest { last: ScreenPrint::from_luma(0, (0, 0, 960, 540), vec![90; PRINT_W * PRINT_H]), known: 0, moves: VecDeque::new() }
+        Rest { last: ScreenPrint::from_luma(0, (0, 0, 960, 540), vec![90; PRINT_W * PRINT_H]), known: 0, moves: VecDeque::new(), within: u64::MAX }
     }
 
     #[test]
