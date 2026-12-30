@@ -3733,7 +3733,7 @@ impl AgentHarness {
                             // something on it, look now, and wait for it like for anything new.
                             let node = last_snap.as_ref().and_then(|s| s.find_node(planned.args["id"].as_str(), planned.args["name"].as_str())).cloned();
                             let ready = match &node {
-                                Some(node) => matches!(self.executor.uia.aim_for(node, Vec::new(), false).await, Ok(buadive_uia::Aim::Ready { .. })),
+                                Some(node) => matches!(self.executor.still_free(node).await, Ok(buadive_uia::Aim::Ready { .. })),
                                 None => false,
                             };
                             if !ready {
