@@ -315,6 +315,8 @@ impl AgentHarness {
         const WAITS: Duration = Duration::from_millis(900);
         let (whole, mut begun) = (Instant::now(), Instant::now());
         loop {
+            // A program that has gone asks nothing.
+            if !program.is_empty() && self.executor.uia.list_windows().await.is_ok_and(|all| !all.iter().any(|w| w.process_name.eq_ignore_ascii_case(program))) { return None; }
             let read = self.executor.read().await;
             // A program that is busy with something can't show anything yet either.
             if read.is_none() && whole.elapsed() < Duration::from_secs(5) { begun = Instant::now(); }
@@ -4348,7 +4350,9 @@ impl AgentHarness {
                         let runs_on = pinned_hwnd.is_none() && !continuous_mode && input.is_final
                             && last_snap.as_ref().zip(coming.get(idx + 1)).is_some_and(|(s, next)| crate::pace::runs_on(s, &planned, next));
                         let brings_up = pinned_hwnd.is_none() && last_snap.as_ref().zip(coming.get(idx + 1)).is_some_and(|(s, next)| crate::pace::brings_up(s, &planned, next));
-                        let observe_after = step_needs_observe[idx] && !runs_on && !brings_up;
+                        // What may come up next is looked for in any case.
+                        let may_ask = pinned_hwnd.is_none() && coming.get(idx + 1).is_some_and(|next| next.args["if_there"] == true);
+                        let observe_after = step_needs_observe[idx] && !runs_on && !brings_up && !may_ask;
                         looked_like = if brings_up { self.preparer.last_look() } else { None };
                         let button = matches!(planned.tool.as_str(), "click" | "expand").then(|| last_snap.as_ref()).flatten()
                             .and_then(|s| Pressed::new(s, s.find_node(planned.args["id"].as_str(), planned.args["name"].as_str())?));

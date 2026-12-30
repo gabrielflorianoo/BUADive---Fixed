@@ -99,6 +99,37 @@ fn unsaved(ask: &str) -> Option<Vec<String>> {
     (rest != all).then(|| closed_name(&rest)).flatten()
 }
 
+/// "Escreve bom dia pessoal", while a field is ready to be written in: these very words. "Escreve
+/// um poema", "escreve para o João" and "digita a senha" only tell what the words are to be.
+fn to_write(ask: &str, front: &UiSnapshot) -> Option<String> {
+    /// The text begins like this only if it is described.
+    const TOLD: &[&str] = &[
+        "um", "uma", "uns", "umas", "o", "a", "os", "as", "isso", "isto", "esse", "essa", "este", "esta", "aquilo", "aquele", "aquela", "algo", "algum", "alguma", "mais", "de", "do", "da", "outro", "outra", "meu", "minha", "meus", "minhas",
+        "seu", "sua", "tudo", "sobre", "para", "pra", "pro", "por", "que", "como", "com", "em", "e", "novamente", "tambem", "ate", "so", "somente", "apenas", "agora", "ai", "la", "me", "lhe", "in", "the", "my",
+    ];
+    /// With one of these it needs to be made up, or belongs in another place.
+    const ELSEWHERE: &[&str] = &[
+        "sobre", "dizendo", "falando", "explicando", "pedindo", "agradecendo", "contando", "convidando", "no", "na", "nos", "nas", "campo", "barra", "aqui", "ali", "embaixo", "abaixo", "acima", "enter", "poema", "codigo", "email", "mail",
+        "mensagem", "texto", "carta", "historia", "resumo", "redacao", "lista", "funcao", "script", "comentario", "legenda", "titulo", "musica", "letra", "roteiro", "artigo", "post", "descricao", "receita", "convite", "nome", "nomes", "senha",
+        "endereco", "data", "numero", "telefone", "assinatura", "traducao", "frase", "frases", "palavras", "linhas", "paragrafo", "paragrafos", "ideias", "perguntas", "portugues", "ingles", "espanhol", "maiusculo", "maiuscula", "negrito",
+    ];
+    let field = front.nodes.iter().find(|n| n.has_focus && (matches!(n.role.as_str(), "edit" | "combo") || n.role == "doc" && !is_browser_process(&front.window.process_name)))?;
+    let mut said = ask.split_whitespace().skip_while(|w| matches!(words(w).concat().as_str(), "" | "jarvis" | "agora" | "pode" | "e" | "por" | "favor"));
+    if !matches!(words(said.next()?).concat().as_str(), "escreve" | "escreva" | "escrever" | "digita" | "digite" | "digitar") { return None; }
+    let text = said.collect::<Vec<_>>().join(" ");
+    let plain = words(&text);
+    if plain.is_empty() || plain.len() > 25 || TOLD.contains(&plain[0].as_str()) || plain.iter().any(|w| ELSEWHERE.contains(&w.as_str())) { return None; }
+    // The full stop is the recognizer's.
+    let text = text.strip_suffix('.').filter(|t| !t.ends_with('.')).unwrap_or(&text).trim_matches(['"', '“', '”', '\'']).to_string();
+    let about = fold(&field.name.to_lowercase());
+    let searches = ["search", "pesquis", "busc", "address", "endere", "url"].iter().any(|w| about.contains(w));
+    let mut letters = text.chars();
+    match letters.next() {
+        Some(first) if plain.len() > 1 && !searches => Some(first.to_uppercase().chain(letters).collect()),
+        _ => Some(text),
+    }
+}
+
 /// Whether the window in front shows the page that a step is for.
 pub(crate) fn shows_page(title: &str, page: &str) -> bool {
     titled(title, &words(page))
@@ -124,12 +155,18 @@ pub(crate) fn plan(whole: &str, windows: &[WindowInfo], front: Option<&UiSnapsho
     // The browser by its program is fine for moving it, never for closing it.
     // Apps from the store share one host program, so there the title has to be the name.
     let program = |name: &[String]| only(&|w| is_program(&name.join(" "), &w.process_name))
-        .or_else(|| only(&|w| w.process_name.eq_ignore_ascii_case("ApplicationFrameHost.exe") && words(&w.title) == *name));
+        .or_else(|| only(&|w| w.process_name.eq_ignore_ascii_case("ApplicationFrameHost.exe") && (words(&w.title) == *name || is_program(&name.join(" "), &w.title))));
     // The executor looks for this in the titles and program names, in this order of windows.
     let called = |w: &WindowInfo| {
         let by = |q: &str| mine.iter().find(|o| o.title.to_ascii_lowercase().contains(q) || o.process_name.to_ascii_lowercase().contains(q)).is_some_and(|o| o.hwnd == w.hwnd);
-        [w.process_name.to_ascii_lowercase(), w.title.to_ascii_lowercase()].into_iter().find(|q| by(q))
+        let (program, title) = (w.process_name.to_ascii_lowercase(), w.title.to_ascii_lowercase());
+        // The host of all apps from the store says nothing.
+        let both = if program == "applicationframehost.exe" { [title, program] } else { [program, title] };
+        both.into_iter().find(|q| by(q))
     };
+    if let Some(text) = front.filter(|_| asked.len() == 1).and_then(|s| to_write(ask, s)) {
+        return Some(write(vec![step("type_text", json!({"text": text}))], "Escrevi."));
+    }
     if let Some((keys, name)) = side(ask) {
         let w = program(&name).or_else(|| only(&|w| titled(&w.title, &name)))?;
         let mut steps = vec![step("hotkey", json!({"keys": keys}))];
@@ -248,6 +285,11 @@ mod tests {
         store.push(window(6, "Configurações", "ApplicationFrameHost.exe"));
         assert!(plan("Feche a calculadora", &store, None).unwrap().contains("calculadora"));
         assert!(plan("Fecha as configurações", &store, None).unwrap().contains("configurações"));
+        // The same on a Windows in English.
+        store.truncate(3);
+        store.extend([window(5, "Calculator", "ApplicationFrameHost.exe"), window(6, "Settings", "ApplicationFrameHost.exe")]);
+        assert!(plan("Feche a calculadora", &store, None).unwrap().contains("calculator"));
+        assert!(plan("Fecha as configurações", &store, None).unwrap().contains("settings"));
         // Two of them, not open, the browser, or something to look at first.
         let mut two = open();
         two.push(window(4, "outro.txt - Notepad", "Notepad.exe"));
@@ -255,6 +297,27 @@ mod tests {
         for ask in ["Feche o Spotify", "Feche o Google", "Feche o Brave", "Feche o Edge", "Feche o navegador", "Feche o Brave sem salvar", "Não feche o Notepad sem salvar", "Fecha o Notepad sem salvar e abre o Discord", "Fecha o Notepad e salva", "Feche o Notepad. Não, deixa aberto.", "Feche o Notepad. Espera.", "Fecha tudo", "Não feche o Notepad", "Fecha o Notepad e abre o Discord",
             "Fecha o aviso", "Pode fechar de novo", "Feche a outra aba", "Feche a conversa do Discord", "Abre o Notepad"] {
             assert_eq!(plan(ask, &open(), None), None, "{ask}");
+        }
+    }
+
+    #[test]
+    fn the_words_themselves_are_written_where_the_text_cursor_is() {
+        let with = |role: &str, name: &str, focus: bool, process: &str| UiSnapshot {
+            window: window(1, "x", process), nodes: vec![UiNode { id: "e1".into(), role: role.into(), name: name.into(), has_focus: focus, is_enabled: true, ..Default::default() }], ..Default::default()
+        };
+        let note = with("edit", "Text editor", true, "notepad.exe");
+        for (ask, text) in [("Escreve bom dia pessoal", "Bom dia pessoal"), ("Jarvis, escreva olá, tudo bem com você?", "Olá, tudo bem com você?"), ("Digita obrigado.", "obrigado"), ("Pode digitar até logo pessoal.", ""), ("digite 1234", "1234")] {
+            let p = plan(ask, &open(), Some(&note));
+            if text.is_empty() { assert_eq!(p, None, "{ask}"); continue; }
+            let p: Value = serde_json::from_str(&p.unwrap_or_else(|| panic!("{ask}"))).unwrap();
+            assert_eq!((p["steps"][0]["tool"].as_str(), p["steps"][0]["args"]["text"].as_str()), (Some("type_text"), Some(text)), "{ask}");
+        }
+        assert!(plan("escreve gatos fofos", &open(), Some(&with("edit", "Address and search bar", true, "msedge.exe"))).unwrap().contains(r#""text":"gatos fofos""#));
+        for ask in ["Escreve um poema", "escreve sobre cachorros", "escreve bom dia no WhatsApp", "digita a minha senha", "Escreve oi e manda para o João", "escreve isso de novo", "Escreve código em Python", "Não escreve nada", "Escreve", "escreve parabéns para ele em inglês", "Escreve oi e aperta enter"] {
+            assert_eq!(plan(ask, &open(), Some(&note)), None, "{ask}");
+        }
+        for front in [with("edit", "Text editor", false, "notepad.exe"), with("doc", "Page", true, "msedge.exe"), with("btn", "Save", true, "notepad.exe")] {
+            assert_eq!(plan("Escreve bom dia pessoal", &open(), Some(&front)), None);
         }
     }
 
