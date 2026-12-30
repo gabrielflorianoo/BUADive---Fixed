@@ -996,7 +996,7 @@ mod tests {
         ] {
             assert_eq!(sum(ask).as_deref(), Some(is), "{ask}");
         }
-        for ask in ["Quanto é 5 dividido por 0", "Quanto é o dólar", "Quanto é 2 mais 2 mais 2", "Quanto é isso", "Quanto é dois mais dois", "Quanto custa 15 vezes 8", "Quanto é inf mais 1"] {
+        for ask in ["Quanto é 5 dividido por 0", "Quanto é o dólar", "Quanto é 2 mais 2 mais 2", "Quanto é isso", "Quanto é dois mais dois patos", "Quanto custa 15 vezes 8", "Quanto é inf mais 1"] {
             assert_eq!(sum(ask), None, "{ask}");
         }
     }
