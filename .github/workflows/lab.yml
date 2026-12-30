@@ -27,10 +27,8 @@ jobs:
             target/debug
           key: win-clicks-v1-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.sha }}
           restore-keys: win-clicks-v1-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
-      - name: The finished program
+      - run: cargo build --locked -p buadive-app -j 4
+      - name: The program
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./.github/scripts/lab.ps1 -run 52713310058 -what "youtube"
-      - name: Music
-        if: success() || failure()
-        run: cargo test --locked -p buadive-agent --test speed -j 2 -- --ignored --nocapture --test-threads=1 music_behind
+        run: ./.github/scripts/lab.ps1 -run here -what "words"

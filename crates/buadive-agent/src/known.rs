@@ -4,7 +4,7 @@
 //! to the model.
 use buadive_core::portuguese::fold;
 use buadive_core::speech::{closing, is_program, parts, Closed};
-use buadive_uia::{is_browser_process, is_self_window, UiSnapshot, WindowInfo};
+use buadive_uia::{is_browser_process, is_self_window, UiNode, UiSnapshot, WindowInfo};
 use serde_json::{json, Value};
 
 fn words(text: &str) -> Vec<String> {
@@ -251,6 +251,9 @@ pub(crate) fn plan(whole: &str, windows: &[WindowInfo], front: Option<&UiSnapsho
     if let Some(text) = front.filter(|_| asked.len() == 1).and_then(|s| to_write(ask, s)) {
         return Some(write(vec![step("type_text", json!({"text": text}))], "Escrevi."));
     }
+    if let Some(what) = video_wanted(ask).filter(|_| asked.len() <= 1) {
+        return Some(play_first(&what, true));
+    }
     if let Some((action, name)) = sized(ask).filter(|_| asked.len() == 1) {
         let w = program(&name).or_else(|| only(&|w| titled(&w.title, &name)))?;
         return Some(write(vec![step("window_control", json!({"action": action, "title": called(w)?}))], "Pronto."));
@@ -337,6 +340,68 @@ fn said(ask: &str, name: &[String]) -> String {
     from.zip(to).filter(|(a, b)| a <= b).map_or_else(|| name.join(" "), |(a, b)| all[a..=b].join(" "))
 }
 
+/// "Toca lofi no YouTube": what is to be played there.
+pub(crate) fn video_wanted(ask: &str) -> Option<String> {
+    let said = buadive_core::portuguese::canonical(ask)?;
+    let what = said.strip_prefix("play ")?.strip_suffix(" on youtube")?.trim();
+    // "O segundo", "o mais visto", "o último do canal": somebody has to look for that one.
+    const PICKS: &[&str] = &["primeiro", "segundo", "terceiro", "ultimo", "ultima", "mais", "menos", "recente", "novo", "nova", "canal", "playlist", "inscricoes", "historico", "salvo", "curtido", "meu", "minha", "meus", "minhas", "outro", "outra", "qualquer", "algum", "alguma"];
+    let words = words(what);
+    (!words.is_empty() && words.len() <= 10 && !words.iter().any(|w| PICKS.contains(&w.as_str()))).then(|| what.to_string())
+}
+
+/// The first video in YouTube's list for these words, without the ones that somebody paid for, and
+/// the beginning of its title, which the window shows once the video is open.
+pub(crate) fn first_video(snap: &UiSnapshot, what: &str) -> Option<(String, String)> {
+    let list = snap.nodes.iter().filter(|n| n.role == "doc").filter_map(|n| n.value.as_deref()).find(|v| v.contains("youtube.com/results?"))?;
+    let asked = list.split_once("search_query=")?.1.split('&').next()?;
+    // Another list may still be shown while the new one is on its way.
+    if words(&unescaped(asked)) != words(what) { return None; }
+    let is_video = |n: &UiNode| n.role == "link" && n.value.as_deref().is_some_and(|v| v.contains("youtube.com/watch?v=")) && !n.name.trim().is_empty();
+    let videos: Vec<usize> = (0..snap.nodes.len()).filter(|i| is_video(&snap.nodes[*i])).collect();
+    let paid = |from: usize, to: usize| snap.nodes[from..to].iter().any(|n| matches!(words(&n.name).join(" ").as_str(), "sponsored" | "patrocinado" | "ad" | "anuncio" | "anuncio patrocinado"));
+    let at = videos.iter().enumerate().find(|(n, i)| {
+        let r = snap.nodes[**i].rect;
+        // Behind the bar at the top or below the edge there is nothing to click.
+        !r.is_empty() && r.top > snap.window.rect.top + 100 && r.bottom <= snap.window.rect.bottom && !paid(**i, videos.get(n + 1).copied().unwrap_or(snap.nodes.len()))
+    }).map(|(_, i)| *i)?;
+    let video = &snap.nodes[at];
+    Some((video.id.clone(), title_start(&video.name)))
+}
+
+/// "Best of lofi 2021 [beats to relax] 6 hours, 10 minutes": the title without the length behind it.
+fn title_start(name: &str) -> String {
+    let all: Vec<&str> = name.split_whitespace().collect();
+    let unit = |w: &str| ["hour", "minute", "second", "hora", "minuto", "segundo"].iter().any(|u| w.to_lowercase().starts_with(u));
+    let digits = |w: &str| w.chars().all(|c| c.is_ascii_digit());
+    let from = (1..all.len()).find(|&i| digits(all[i]) && all.get(i + 1).is_some_and(|w| unit(w)) && all[i..].iter().all(|w| digits(w) || unit(w) || matches!(*w, "e" | "and")));
+    all[..from.unwrap_or(all.len())].iter().take(7).copied().collect::<Vec<_>>().join(" ")
+}
+
+/// "m%C3%BAsica+relaxante" as it was typed.
+fn unescaped(text: &str) -> String {
+    let mut out = Vec::new();
+    let mut bytes = text.bytes();
+    while let Some(b) = bytes.next() {
+        match b {
+            b'+' => out.push(b' '),
+            b'%' => {
+                let hex: String = bytes.by_ref().take(2).map(char::from).collect();
+                out.push(u8::from_str_radix(&hex, 16).unwrap_or(b' '));
+            }
+            b => out.push(b),
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Opens the first video of the list. `open` is false if the list is on its way already.
+pub(crate) fn play_first(what: &str, open: bool) -> String {
+    let mut steps = vec![step("click", json!({"first_video": what}))];
+    if open { steps.insert(0, step("open_url", json!({"url": format!("https://www.youtube.com/results?search_query={}", crate::local::encode_query_param(what))}))); }
+    write(steps, &format!("Coloquei {what} no YouTube."))
+}
+
 pub(crate) fn asks_what_plays(ask: &str) -> bool {
     buadive_core::portuguese::canonical(ask).as_deref() == Some("what is playing")
 }
@@ -374,7 +439,7 @@ pub(crate) fn answer(ask: &str, now: chrono::DateTime<chrono::Local>) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use buadive_uia::{Rect, UiNode};
+    use buadive_uia::Rect;
 
     fn window(hwnd: isize, title: &str, process: &str) -> WindowInfo {
         WindowInfo { hwnd, title: title.into(), process_name: process.into(), rect: Rect { left: 0, top: 0, right: 1000, bottom: 700 }, ..Default::default() }
@@ -542,6 +607,35 @@ mod tests {
         for ask in ["Quanto é 5 dividido por 0", "Quanto é o dólar", "Quanto é 2 mais 2 mais 2", "Quanto é isso", "Quanto é dois mais dois", "Quanto custa 15 vezes 8", "Quanto é inf mais 1"] {
             assert_eq!(sum(ask), None, "{ask}");
         }
+    }
+
+    /// As YouTube's page was read on a real Windows, with an ad in front.
+    #[test]
+    fn the_first_video_of_the_list_is_played() {
+        let mut page = UiSnapshot { window: window(1, "lofi hip hop - YouTube - Edge", "msedge.exe"), ..Default::default() };
+        let mut add = |role: &str, name: &str, value: &str, top: i32| {
+            let id = format!("e{}", page.nodes.len());
+            page.nodes.push(UiNode { id, role: role.into(), name: name.into(), value: (!value.is_empty()).then(|| value.to_string()), rect: Rect { left: 500, top, right: 900, bottom: top + 30 }, is_enabled: true, ..Default::default() });
+        };
+        add("doc", "lofi hip hop - YouTube", "https://www.youtube.com/results?search_query=lofi+hip%20hop", 40);
+        add("link", "YouTube Home", "https://www.youtube.com/", 60);
+        add("link", "Hidden behind the bar", "https://www.youtube.com/watch?v=x", 90);
+        add("link", "Buy headphones 1 minute, 2 seconds", "https://www.youtube.com/watch?v=ad", 150);
+        add("text", "Sponsored", "", 170);
+        add("link", "Go to channel Lofi Girl", "https://www.youtube.com/channel/UC1", 180);
+        add("link", "Best of lofi hip hop 2021 [beats to relax/study to] 6 hours, 10 minutes", "https://www.youtube.com/watch?v=n61&list=RD", 300);
+        add("text", "59M", "", 320);
+        add("link", "Below the edge", "https://www.youtube.com/watch?v=y", 690);
+        assert_eq!(first_video(&page, "lofi hip hop"), Some(("e6".into(), "Best of lofi hip hop 2021 [beats".into())));
+        assert_eq!(first_video(&page, "gatos"), None, "the list of before");
+        assert_eq!(title_start("lofi hip hop radio 📚 beats"), "lofi hip hop radio 📚 beats");
+        assert_eq!(title_start("Bolo de cenoura 12 minutos e 3 segundos"), "Bolo de cenoura");
+        assert_eq!(unescaped("m%C3%BAsica+relaxante"), "música relaxante");
+        for (ask, what) in [("Toca lofi hip hop no YouTube", Some("lofi hip hop")), ("Bota Legião Urbana no YouTube", Some("legião urbana")), ("Toca o último vídeo do canal X no YouTube", None), ("Toca uma música no YouTube", None), ("Pesquisa gatos no YouTube", None), ("Toca minha playlist no YouTube", None)] {
+            assert_eq!(video_wanted(ask).as_deref(), what, "{ask}");
+        }
+        let p = plan("Toca lofi hip hop no YouTube", &open(), None).unwrap();
+        assert!(p.contains("results?search_query=lofi+hip+hop") && p.contains(r#""first_video":"lofi hip hop""#), "{p}");
     }
 
     #[test]

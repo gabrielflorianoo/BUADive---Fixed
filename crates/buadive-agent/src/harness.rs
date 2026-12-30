@@ -313,10 +313,13 @@ impl AgentHarness {
     /// that would ask. Once that is gone, nothing comes any more.
     async fn comes_up(&self, names: &str, was: isize, program: &str) -> Option<(UiSnapshot, String)> {
         const WAITS: Duration = Duration::from_millis(900);
-        let (whole, mut begun) = (Instant::now(), Instant::now());
+        let (whole, mut begun, mut missing) = (Instant::now(), Instant::now(), 0);
         loop {
-            // A program that has gone asks nothing.
-            if !program.is_empty() && self.executor.uia.list_windows().await.is_ok_and(|all| !all.iter().any(|w| w.process_name.eq_ignore_ascii_case(program))) { return None; }
+            // A program that has gone asks nothing. Its window can be left out of one list by accident,
+            // just while the question about saving comes to the front.
+            let gone = !program.is_empty() && self.executor.uia.list_windows().await.is_ok_and(|all| !all.iter().any(|w| w.process_name.eq_ignore_ascii_case(program)));
+            missing = if gone { missing + 1 } else { 0 };
+            if missing >= 3 { return None; }
             let read = self.executor.read().await;
             // A program that is busy with something can't show anything yet either.
             if read.is_none() && whole.elapsed() < Duration::from_secs(5) { begun = Instant::now(); }
@@ -333,6 +336,19 @@ impl AgentHarness {
             }
             tokio::time::sleep(Duration::from_millis(70)).await;
         }
+    }
+
+    /// The first video of YouTube's list for these words, as soon as it is there.
+    async fn first_video(&self, what: &str) -> Option<(UiSnapshot, String, String)> {
+        const WAITS: Duration = Duration::from_secs(8);
+        let begun = Instant::now();
+        while begun.elapsed() < WAITS && !self.hub.is_cancelled() {
+            if let Some(snap) = self.executor.read().await {
+                if let Some((id, title)) = crate::known::first_video(&snap, what) { return Some((snap, id, title)); }
+            }
+            tokio::time::sleep(Duration::from_millis(90)).await;
+        }
+        None
     }
 
     /// Where these words stand in the picture of the window in front.
@@ -749,6 +765,8 @@ impl AgentHarness {
         let mut already_said = false;
         // An app or page called during the sentence, with the window before it.
         let mut opening: Option<Opened> = None;
+        // What comes after a local action, if that is known too.
+        let mut goes_on: Option<String> = None;
         let mut ahead = Ahead::default();
         let mut trail = Trail::default();
         if matches!(input.signal, SteerSignal::Part | SteerSignal::Draft) {
@@ -1917,8 +1935,12 @@ impl AgentHarness {
                         (buadive_cursor::window_title(print.hwnd), print, ignore, switches, crate::pace::unhurried(crate::eye::REACTS, last_snap.as_ref()))
                     });
                     closed += closes;
+                    // The list of videos opens now, and the first one is meant.
+                    if input.is_final && tool == "open_url" && pinned_hwnd.is_none() {
+                        goes_on = crate::known::video_wanted(&input.text).map(|what| crate::known::play_first(&what, false));
+                    }
                     // While this opens, the second AI plans what comes after it.
-                    if input.is_final && has_trailing {
+                    if input.is_final && has_trailing && goes_on.is_none() {
                         let rest = left_for_the_model(&input.text, Some(&self.executor.apps));
                         if !rest.is_empty() {
                             next_part = Some(rest.clone());
@@ -2195,9 +2217,12 @@ impl AgentHarness {
             if asked_for.is_none() {
                 asked_for = wanted.clone();
             }
-            let mut prepared: Option<String> = None;
+            let mut prepared: Option<String> = goes_on.take();
             let mut from_memory = false;
-            if pending_images.is_empty() && pinned_hwnd.is_none() && !continuous_mode {
+            if prepared.is_some() {
+                trail.only_now();
+                self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision, "Clear enough without the model", &input.text));
+            } else if pending_images.is_empty() && pinned_hwnd.is_none() && !continuous_mode {
                 if let Some(ask) = wanted.as_ref().filter(|w| replayed.as_ref() != Some(w)) {
                     let app = last_snap.as_ref().map_or("", |s| s.window.process_name.as_str());
                     let there = |name: &str| last_snap.as_ref().is_some_and(|s| crate::pace::is_there(s, name, false));
@@ -3732,6 +3757,22 @@ impl AgentHarness {
                                     self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision, format!("\"{names}\" did not come up, not needed"), ""));
                                     batch_reports.push(format!("- {} not needed: \"{names}\" did not come up.", planned.tool));
                                     continue;
+                                }
+                            }
+                        }
+                        if let Some(what) = planned.args["first_video"].as_str().map(str::to_owned) {
+                            match self.first_video(&what).await {
+                                Some((fresh, id, title)) => {
+                                    last_snap = Some(fresh);
+                                    exec_gate.note_dom_refreshed();
+                                    unseen = false;
+                                    planned.args = serde_json::json!({"id": id, "name": title, "expect": title});
+                                }
+                                None => {
+                                    self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision, "The list of videos did not come", ""));
+                                    batch_reports.push(format!("- {} not run: YouTube's list for \"{what}\" is not on the screen. Look at the current screen and play the first video that fits.", planned.tool));
+                                    batch_failed = true;
+                                    break;
                                 }
                             }
                         }
