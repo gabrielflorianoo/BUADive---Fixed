@@ -164,6 +164,13 @@ pub(crate) fn runs_on(snap: &UiSnapshot, now: &PlannedStep, next: &PlannedStep) 
     stays && a.id != b.id && plain(&a.name) != plain(&b.name) && b.is_enabled && harmless(a) && harmless(b)
 }
 
+/// Whether the next step is for something that this one still has to bring up, like the entry of a
+/// menu. Then there is nothing to look at before that is there, and it is waited for in any case.
+pub(crate) fn brings_up(snap: &UiSnapshot, now: &PlannedStep, next: &PlannedStep) -> bool {
+    matches!(now.tool.as_str(), "click" | "expand" | "select" | "hotkey") && now.args["one_of"].is_null() && next.args["one_of"].is_null() && next.args["if_there"] != true
+        && aims_at(next).is_some_and(|name| !is_there(snap, name, false))
+}
+
 /// Whether the element is there. `sure`: a similar name is not enough yet.
 pub(crate) fn is_there(snap: &UiSnapshot, name: &str, sure: bool) -> bool {
     name.split('|').map(str::trim).filter(|n| !n.is_empty()).any(|n| if sure { exact(snap, n).is_some() } else { snap.find_node(None, Some(n)).is_some() })
@@ -184,8 +191,9 @@ pub(crate) fn alike<'a>(snap: &'a UiSnapshot, name: &str) -> Option<&'a str> {
         .find(|n| first(&n.name).is_some_and(|f| wanted.contains(&f))).map(|n| n.name.trim())
 }
 
-/// How long a menu gets before something with nearly the name that was looked for is taken.
-pub(crate) const MEANT_AFTER: Duration = Duration::from_millis(350);
+/// So long something with nearly the name that was looked for has to be there before it is taken.
+/// A menu comes at once with all its entries.
+pub(crate) const MEANT_HOLDS: Duration = Duration::from_millis(140);
 /// How long before a button that should have opened something is pressed in another way.
 pub(crate) const OPENS_WITHIN: Duration = Duration::from_millis(600);
 
@@ -310,6 +318,19 @@ mod tests {
         assert!(!runs_on(&snap, &click("name", "7"), &click("name", "OK")), "two of them");
         assert!(!runs_on(&snap, &click("name", "7"), &click("name", "Minus")), "not there yet");
         assert!(!runs_on(&snap, &step("click", json!({"id": "e1", "expect": "7"})), &click("name", "Plus")), "it promised something");
+    }
+
+    #[test]
+    fn the_entry_of_a_menu_is_waited_for_without_a_look_in_between() {
+        let node = |id: &str, name: &str| UiNode { id: id.into(), role: "btn".into(), name: name.into(), is_enabled: true, ..Default::default() };
+        let snap = UiSnapshot { nodes: vec![node("e1", "More actions"), node("e2", "Save")], ..Default::default() };
+        let click = |name: &str| step("click", json!({ "name": name }));
+        assert!(brings_up(&snap, &click("More actions"), &click("Rename")));
+        assert!(brings_up(&snap, &step("hotkey", json!({"keys": "ctrl+p"})), &click("Print|Imprimir")));
+        assert!(!brings_up(&snap, &click("More actions"), &click("Save")), "it is there already, and may change");
+        assert!(!brings_up(&snap, &click("More actions"), &step("click", json!({"id": "e2"}))));
+        assert!(!brings_up(&snap, &click("More actions"), &step("click", json!({"name": "Rename", "if_there": true}))));
+        assert!(!brings_up(&snap, &step("open_url", json!({"url": "x"})), &click("Rename")), "opening has its own wait");
     }
 
     #[test]
