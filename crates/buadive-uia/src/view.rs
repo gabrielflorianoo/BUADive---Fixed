@@ -63,6 +63,17 @@ pub fn fresh<'a>(snap: &'a UiSnapshot, before: &Seen) -> Vec<&'a UiNode> {
     if new.len() > 24 && new.len() * 10 > all.len() * 6 { Vec::new() } else { new }
 }
 
+/// The window shows something of which the list knows nothing: a game, a drawing, a page that is
+/// one picture. What the browser itself has around the page does not count.
+pub fn is_mute(snap: &UiSnapshot) -> bool {
+    // A page has an address. The text area of an editor is a "doc" as well.
+    let page = snap.nodes.iter().filter(|n| n.role == "doc" && n.value.as_deref().is_some_and(|v| v.contains("://"))).max_by_key(|n| n.rect.area());
+    snap.is_sparse || page.is_some_and(|p| snap.nodes.iter().filter(|n| {
+        let (x, y) = n.center();
+        tells(n) && n.role != "tab" && p.rect.contains_point(x, y)
+    }).count() < 3)
+}
+
 /// What matters now.
 #[derive(Default)]
 pub struct Focus<'a> {
@@ -282,6 +293,18 @@ mod tests {
             rect: Rect { left: x - w / 2, top: y - h / 2, right: x + w / 2, bottom: y + h / 2 },
             actions: if matches!(role, "btn" | "link" | "menu") { vec![UiAction::Invoke] } else { vec![] }, ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_page_that_is_one_picture_is_mute() {
+        let mut snap = runs(false);
+        snap.nodes[0].value = Some("https://example.com/runs".into());
+        assert!(!is_mute(&snap));
+        // Only the browser's own buttons and the page are left.
+        snap.nodes.truncate(23);
+        assert!(is_mute(&snap));
+        snap.nodes[0].value = Some("Dear all,".into());
+        assert!(!is_mute(&snap), "an editor with text");
     }
 
     /// Like the list of workflow runs, with the menu at the end of the page as such menus are.

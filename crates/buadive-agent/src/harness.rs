@@ -240,7 +240,7 @@ impl AgentHarness {
     async fn wait_for(&self, ears: &mut Ears<'_>, promise: Option<&str>, aim: Option<&str>, opened: bool, unseen: bool, known: Option<&UiSnapshot>, pressed: Option<&Pressed>) -> Watched {
         let begun = Instant::now();
         // A program that tells nothing about itself will not tell more in a moment.
-        let patience = if known.is_some_and(|s| s.is_sparse) && !opened { Duration::from_millis(700) } else { crate::pace::patience(opened) };
+        let patience = if known.is_some_and(buadive_uia::view::is_mute) && !opened { Duration::from_millis(400) } else { crate::pace::patience(opened) };
         let mut fresh: Option<Box<UiSnapshot>> = None;
         let mut helped = false;
         loop {
@@ -2097,7 +2097,7 @@ impl AgentHarness {
 
             // What is only in a picture, or in a program that tells nothing about itself.
             if let Some(snap) = last_snap.as_ref().filter(|s| !ready_made && pinned_hwnd.is_none() && !drafting && !is_canvas_app_snap(s) && !buadive_uia::is_self_window(&s.window)
-                && (s.is_sparse || crate::read::about_a_picture(&input.text)))
+                && (buadive_uia::view::is_mute(s) || crate::read::about_a_picture(&input.text)))
             {
                 let begun = Instant::now();
                 let lines = tokio::task::spawn_blocking(buadive_cursor::ocr::read_window);
@@ -3340,9 +3340,14 @@ impl AgentHarness {
                             unseen = false;
                         }
                         let promise = owed.take();
-                        let mut by_look: Option<(i32, i32)> = None;
                         while promise.is_some() || aim.is_some() {
-                            match self.wait_for(steer_rx, promise.as_deref(), aim.as_deref(), opened_here, unseen, last_snap.as_ref(), pressed.as_ref()).await {
+                            let watched = self.wait_for(steer_rx, promise.as_deref(), aim.as_deref(), opened_here, unseen, last_snap.as_ref(), pressed.as_ref()).await;
+                            // A game or a program without names: the words may be in the picture.
+                            let in_picture = match &watched {
+                                Watched::Missing(what, _) if planned.tool == "click" && aim.as_deref() == Some(what.as_str()) && planned.args["of"].is_null() && !crate::guard::is_risky(what) => self.find_words(what).await,
+                                _ => None,
+                            };
+                            match watched {
                                 Watched::Meant(name, fresh) => {
                                     self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision,
                                         format!("\"{name}\" is what was meant"), "").with_tool(&planned.tool, planned.args.clone()));
@@ -3365,11 +3370,8 @@ impl AgentHarness {
                                     }
                                     break;
                                 }
-                                Watched::Missing(what, fresh) if planned.tool == "click" && aim.as_deref() == Some(what.as_str()) && planned.args["of"].is_null()
-                                    && !crate::guard::is_risky(&what) && { by_look = self.find_words(&what).await; by_look.is_some() } =>
-                                {
-                                    // A game or a program without names: the words are in the picture.
-                                    let (x, y) = by_look.unwrap_or_default();
+                                Watched::Missing(what, fresh) if in_picture.is_some() => {
+                                    let (x, y) = in_picture.unwrap_or_default();
                                     self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision,
                                         format!("\"{what}\" is in the picture at ({x},{y})"), "").with_tool(&planned.tool, planned.args.clone()));
                                     if let Some(fresh) = fresh { last_snap = Some(*fresh); }
