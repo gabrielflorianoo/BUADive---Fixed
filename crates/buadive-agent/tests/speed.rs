@@ -178,6 +178,60 @@ async fn a_film_on_the_page_holds_nothing_up() {
     assert!(first.total_ms < 4_500 && second.total_ms < 4_000, "{} {}", first.total_ms, second.total_ms);
 }
 
+/// "Vai na parte que fala de …": the page scrolls there by itself, without the model, without a key
+/// and without looking for it screen by screen. A summary gets all of the page with one question.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens Edge"]
+async fn a_passage_far_down_is_shown_at_once_and_a_summary_has_it_all() {
+    let desk = desk_on("article", "passage", |_, prompt| {
+        let all = ["Paragraph 0 is", "Paragraph 70 is", "Paragraph 139 is", "42 metres deep"].iter().all(|t| prompt.contains(t));
+        json!({"done": if all { "É tudo sobre jardins e trens." } else { "Falta uma parte da página." }}).to_string()
+    }).await;
+    let shown = || async {
+        let snap = uia().snapshot_window(desk.hwnd, 160).await.unwrap();
+        snap.nodes.iter().find(|n| n.name.contains("harbour of Vila Serena")).map(|n| (n.rect, snap.window.rect))
+    };
+    assert!(shown().await.is_none_or(|(r, w)| r.top > w.bottom), "it is below the edge at first");
+    let out = desk.ask("Vai na parte que fala do harbour de Vila Serena", None).await;
+    let place = shown().await;
+    assert!(out.success && place.is_some_and(|(r, w)| r.top > w.top + 30 && r.bottom < w.bottom), "{} {place:?}", out.summary);
+    assert_eq!(desk.asked.lock().unwrap().len(), 0);
+    let summary = desk.ask("Resume essa página pra mim", Some(&out)).await;
+    assert_eq!((summary.summary.as_str(), desk.asked.lock().unwrap().len()), ("É tudo sobre jardins e trens.", 1));
+    eprintln!("[MEASURED] a passage far down: {} ms, a summary: {} ms", out.total_ms, summary.total_ms);
+    assert!(out.total_ms < 2_500, "{}", out.total_ms);
+}
+
+/// More than fits into one question: the second AI reads all parts at the same time, and the acting
+/// model gets notes on every one of them. And what a page loads only near its end is found too.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens Edge"]
+async fn a_very_long_page_is_read_in_parts_and_late_comments_are_found() {
+    let desk = desk_on("article?long", "long", |_, prompt| {
+        if prompt.starts_with("REQUEST:") {
+            let last = prompt.split("Paragraph ").last().and_then(|p| p.split(' ').next()).unwrap_or("?").to_string();
+            return format!("Read up to number {last}.");
+        }
+        let notes = prompt.split("[PAGE TEXT").nth(1).unwrap_or("");
+        json!({"done": if notes.contains("Read up to number 1199.") && notes.contains("[Part 1 of") { format!("Li {} partes.", notes.matches("Read up to number").count()) } else { "Falta uma parte.".into() }}).to_string()
+    }).await;
+    let out = desk.ask("Faz um resumo dessa página", None).await;
+    let questions = desk.asked.lock().unwrap().len();
+    eprintln!("[MEASURED] a page of 1200 paragraphs: {} ms, {questions} questions, {}", out.total_ms, out.summary);
+    assert!(out.summary.starts_with("Li ") && questions >= 5, "{}", out.summary);
+    let run = desk.traces.get_run(&out.run_id).unwrap();
+    assert!(run.events.iter().any(|e| e.title.starts_with("Read ") && e.title.contains("parts of a long page")));
+    drop(desk);
+
+    let desk = desk_on("article?late", "late-comments", |_, _| json!({"done": "Não achei."}).to_string()).await;
+    let out = desk.ask("Vai na parte que fala da ferry para Ponta Clara", None).await;
+    let snap = uia().snapshot_window(desk.hwnd, 160).await.unwrap();
+    let place = snap.nodes.iter().find(|n| n.name.contains("ferry to Ponta Clara")).map(|n| n.rect);
+    eprintln!("[MEASURED] a comment that was not loaded yet: {} ms, {place:?}", out.total_ms);
+    assert!(out.success && place.is_some_and(|r| r.top > snap.window.rect.top + 30 && r.bottom <= snap.window.rect.bottom), "{} {place:?}", out.summary);
+    assert_eq!(desk.asked.lock().unwrap().len(), 0);
+}
+
 /// Music in a window that is not in front. Windows knows who plays, so nothing is read or asked, and
 /// "pausa" said twice does not start it again.
 #[tokio::test(flavor = "multi_thread")]

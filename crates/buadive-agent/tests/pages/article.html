@@ -7,4 +7,8 @@ const p=t=>{const e=document.createElement('p');e.textContent=t;m.append(e)};
 for(let i=0;i<70;i++)p('Paragraph '+i+' is about gardens, cooking and the weather, and it goes on for a while without saying anything of use.');
 p('The harbour of Vila Serena is 42 metres deep, which makes it the deepest of the coast.');
 for(let i=70;i<140;i++)p('Paragraph '+i+' is about trains, music and old furniture, and it goes on for a while without saying anything of use.');
+// "?long": eight times as much. "?late": the comments come only once somebody is near the end.
+if(location.search==='?long')for(let i=140;i<1200;i++)p('Paragraph '+i+' is about rivers, bridges and small towns, and it goes on for a while without saying anything of use.');
+if(location.search==='?late'){let come=0;addEventListener('scroll',()=>{if(come++||scrollY+innerHeight<document.body.scrollHeight-900){if(come>0)come--;return}
+  come=99;setTimeout(()=>{for(let i=0;i<30;i++)p('Comment '+i+' says that this was a pleasant thing to read, all things considered.');p('Someone asks about the ferry to Ponta Clara and when it leaves in winter.')},500)})}
 </script>

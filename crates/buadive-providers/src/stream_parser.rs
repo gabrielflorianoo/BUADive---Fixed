@@ -499,6 +499,8 @@ pub fn is_allowed_tool(tool: &str) -> bool {
             | "set_volume"
             | "media"
             | "set_brightness"
+            | "read_page"
+            | "scroll_to"
             | "lock_screen"
             | "move_reply"
             | "listen"

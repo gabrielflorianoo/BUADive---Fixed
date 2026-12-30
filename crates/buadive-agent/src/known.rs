@@ -92,6 +92,34 @@ fn found_on_page(ask: &str) -> Option<String> {
     (from < to && to - from <= 5 && !is(from, &["isso", "isto", "um", "uma", "o", "a", "os", "as"])).then(|| all[from..to].join(" "))
 }
 
+/// "Vai na parte que fala de preço", "desce até onde diz o prazo", "me mostra a seção de garantia":
+/// what the passage of the page is about.
+fn passage(ask: &str) -> Option<String> {
+    let all: Vec<&str> = ask.split_whitespace().map(|w| w.trim_matches([',', '.', '!', '?', '"', '“', '”'])).filter(|w| !w.is_empty()).collect();
+    let plain: Vec<String> = all.iter().map(|w| words(w).concat()).collect();
+    let is = |i: usize, list: &[&str]| plain.get(i).is_some_and(|w| list.contains(&w.as_str()));
+    let skip = |mut i: usize, list: &[&str]| { while is(i, list) { i += 1; } i };
+    let at = skip(0, &["jarvis", "agora", "pode", "e", "por", "favor", "voce", "me", "ai", "quero", "que"]);
+    if !is(at, &["vai", "va", "ir", "desce", "desca", "descer", "rola", "role", "rolar", "sobe", "suba", "mostra", "mostre", "mostrar", "acha", "ache", "achar", "procura", "procure", "procurar", "encontra", "encontre", "localiza", "localize", "leva", "leve", "pula", "pule"]) { return None; }
+    let mut at = skip(at + 1, &["me", "ate", "para", "pra", "pro", "na", "no", "a", "o", "em", "direto", "la"]);
+    let part = is(at, &["parte", "trecho", "secao", "sessao", "paragrafo", "pedaco", "topico", "capitulo"]);
+    if part { at += 1; }
+    let says = is(at, &["que", "onde", "em"]);
+    if says {
+        at = skip(at, &["que", "onde", "em", "ele", "ela", "se"]);
+        if !is(at, &["fala", "falam", "fale", "diz", "dizem", "explica", "explicam", "trata", "conta", "mostra", "tem", "aparece", "menciona", "cita", "descreve", "esta", "ta"]) { return None; }
+        at += 1;
+    }
+    if !part && !says { return None; }
+    at = skip(at, &["de", "do", "da", "dos", "das", "sobre", "o", "a", "os", "as", "escrito", "que"]);
+    let mut to = plain.len();
+    for end in [&["na", "pagina"][..], &["da", "pagina"], &["nessa", "pagina"], &["dessa", "pagina"], &["desse", "site"], &["do", "site"], &["por", "favor"], &["pra", "mim"]] {
+        if to >= at + end.len() + 1 && plain[to - end.len()..to].iter().zip(end).all(|(a, b)| a == b) { to -= end.len(); }
+    }
+    (at < to && to - at <= 8 && !is(at, &["cima", "baixo", "tras", "frente", "isso", "isto", "final", "fim", "inicio", "comeco", "topo"])
+        && !plain[at..to].iter().any(|w| matches!(w.as_str(), "clica" | "clique" | "abre" | "abra" | "copia" | "copie" | "resume" | "explica" | "depois"))).then(|| all[at..to].join(" "))
+}
+
 /// "Quanto é 15 vezes 8": the sum itself. More than two numbers, or words for them, go to the model.
 fn sum(ask: &str) -> Option<String> {
     let text = fold(&ask.to_lowercase());
@@ -292,8 +320,8 @@ pub(crate) fn plan(whole: &str, windows: &[WindowInfo], front: Option<&UiSnapsho
         return free.then(|| write(vec![step("open_url", json!({"url": format!("https://www.google.com/search?q={}", crate::local::encode_query_param(&what))}))], &format!("Pesquisei {what}.")));
     }
     if asked.len() == 1 && browser.is_some() {
-        if let Some(what) = found_on_page(ask) {
-            return Some(write(vec![step("hotkey", json!({"keys": "ctrl+f"})), step("type_text", json!({"text": what, "press_enter": true}))], &format!("Procurei {what} na página.")));
+        if let Some(what) = passage(ask).or_else(|| found_on_page(ask)) {
+            return Some(write(vec![step("scroll_to", json!({"text": what}))], &format!("Aqui está a parte sobre {what}.")));
         }
         let plain = words(ask);
         let plain: Vec<&str> = plain.iter().map(String::as_str).filter(|w| !matches!(*w, "por" | "favor" | "jarvis" | "agora" | "pode" | "pra" | "mim" | "ai" | "a" | "o" | "os" | "do" | "no" | "nos" | "aos" | "essa" | "esta" | "esse" | "navegador")).collect();
@@ -392,10 +420,7 @@ pub(crate) fn video_wanted(ask: &str) -> Option<String> {
 /// The first video in YouTube's list for these words, without the ones that somebody paid for, and
 /// the beginning of its title, which the window shows once the video is open.
 pub(crate) fn first_video(snap: &UiSnapshot, what: &str) -> Option<(String, String)> {
-    let list = snap.nodes.iter().filter(|n| n.role == "doc").filter_map(|n| n.value.as_deref()).find(|v| v.contains("youtube.com/results?"))?;
-    let asked = list.split_once("search_query=")?.1.split('&').next()?;
-    // Another list may still be shown while the new one is on its way.
-    if words(&unescaped(asked)) != words(what) { return None; }
+    if !lists_for(snap, what) { return None; }
     let is_video = |n: &UiNode| n.role == "link" && n.value.as_deref().is_some_and(|v| v.contains("youtube.com/watch?v=")) && !n.name.trim().is_empty();
     let videos: Vec<usize> = (0..snap.nodes.len()).filter(|i| is_video(&snap.nodes[*i])).collect();
     let paid = |from: usize, to: usize| snap.nodes[from..to].iter().any(|n| matches!(words(&n.name).join(" ").as_str(), "sponsored" | "patrocinado" | "ad" | "anuncio" | "anuncio patrocinado"));
@@ -414,6 +439,32 @@ pub(crate) fn first_video(snap: &UiSnapshot, what: &str) -> Option<(String, Stri
     }).map(|(_, i)| *i)?;
     let video = &snap.nodes[at];
     Some((video.id.clone(), title_start(&video.name)))
+}
+
+/// The first video of the whole list, also below the edge of the window, where the ads push it: its
+/// address and the beginning of its title.
+pub(crate) fn first_video_of_all(items: &[buadive_uia::PageItem]) -> Option<(String, String)> {
+    let video = |i: &buadive_uia::PageItem| i.link.as_deref().is_some_and(|l| l.contains("youtube.com/watch?v="));
+    let channel = |i: &buadive_uia::PageItem| i.link.as_deref().is_some_and(|l| l.contains("youtube.com/channel/") || l.contains("youtube.com/@"));
+    let paid = |i: &buadive_uia::PageItem| i.link.as_deref().is_some_and(|l| l.contains("googleadservices.") || l.contains("doubleclick.")) || matches!(words(&i.text).join(" ").as_str(), "sponsored" | "patrocinado" | "anuncio");
+    (0..items.len()).find(|&i| {
+        let one = &items[i];
+        if !video(one) { return false; }
+        let to = (i + 1..items.len()).find(|&n| video(&items[n]) && items[n].text != one.text).unwrap_or(items.len()).min(i + 14);
+        let twin = (i.saturating_sub(2)..(i + 3).min(items.len())).any(|n| items[n].link.is_none() && items[n].text == one.text);
+        twin && items[i..to].iter().any(channel) && !items[i.saturating_sub(3)..to].iter().any(paid)
+    }).map(|i| {
+        let link = items[i].link.clone().unwrap_or_default();
+        // Without what the list adds for itself, such as a mix that begins with the video.
+        (link.split('&').next().unwrap_or(&link).to_string(), title_start(&items[i].text))
+    })
+}
+
+/// Whether this is YouTube's list for these words. Another one may still be shown while the new one
+/// is on its way.
+pub(crate) fn lists_for(snap: &UiSnapshot, what: &str) -> bool {
+    snap.nodes.iter().filter(|n| n.role == "doc").filter_map(|n| n.value.as_deref()).filter(|v| v.contains("youtube.com/results?"))
+        .filter_map(|v| v.split_once("search_query=")?.1.split('&').next()).any(|asked| words(&unescaped(asked)) == words(what))
 }
 
 /// Whether any video is listed yet, also one that is not certain enough to be played.
@@ -673,7 +724,14 @@ mod tests {
     fn the_browser_has_keys_for_it() {
         let page = browser(&[("Contrato - Google Drive", true)]);
         let p = plan("Procura a palavra multa na página", &open(), Some(&page)).unwrap();
-        assert!(p.contains("ctrl+f") && p.contains(r#""text":"multa""#), "{p}");
+        assert!(p.contains("scroll_to") && p.contains(r#""text":"multa""#), "{p}");
+        for (ask, what) in [
+            ("Vai na parte que fala de preço", "preço"), ("Desce até onde fala do frete.", "frete"), ("Me mostra a seção de garantia da página", "garantia"), ("Jarvis, vai pra parte sobre troca e devolução, por favor", "troca e devolução"),
+            ("Acha onde diz o prazo de entrega", "prazo de entrega"), ("rola até a parte dos comentários", "comentários"),
+        ] {
+            assert!(plan(ask, &open(), Some(&page)).unwrap_or_default().contains(&format!(r#""text":"{what}""#)), "{ask}: {:?}", passage(ask));
+        }
+        for ask in ["Vai na parte de cima", "Desce até o final", "Mostra a pasta", "Vai na parte que fala de preço e clica em comprar", "Vai no YouTube", "Mostra onde está o botão entrar e clica"] { assert_eq!(passage(ask), None, "{ask}"); }
         assert!(plan("Localiza prazo de entrega nessa página.", &open(), Some(&page)).unwrap().contains(r#""text":"prazo de entrega""#));
         assert!(plan("Abre o histórico do navegador", &open(), Some(&page)).unwrap().contains("ctrl+h"));
         assert!(plan("Abre os favoritos", &open(), Some(&page)).unwrap().contains("ctrl+shift+o"));
@@ -753,6 +811,22 @@ mod tests {
         }
         let p = plan("Toca lofi hip hop no YouTube", &open(), None).unwrap();
         assert!(p.contains("results?search_query=lofi+hip+hop") && p.contains(r#""first_video":"lofi hip hop""#), "{p}");
+    }
+
+    /// The list for "Legião Urbana" as it was on a real Windows, where an ad fills the window.
+    #[test]
+    fn the_first_video_is_found_below_an_ad() {
+        let item = |text: &str, link: &str| buadive_uia::PageItem { text: text.into(), link: (!link.is_empty()).then(|| link.to_string()) };
+        let mut items = vec![
+            item("Get Spotify 2026 Free - Tap to Play", "https://www.googleadservices.com/pagead/aclk?sa=L"), item("Sponsored", ""), item("Watch", "https://www.youtube.com/watch?v=ad"), item("apk1a.com", ""),
+            item("Legiao Urbana", ""), item("View Channel", "https://www.youtube.com/@legiaourbana5229"), item("Mix", "https://www.youtube.com/watch?v=DEw&list=RD"), item("YouTube Music", "https://music.youtube.com/channel/UC7"),
+        ];
+        assert_eq!(first_video_of_all(&items), None);
+        items.extend([
+            item("Tempo Perdido 5 minutes, 2 seconds", ""), item("Tempo Perdido 5 minutes, 2 seconds", "https://www.youtube.com/watch?v=real&pp=abc"), item("59M views", ""), item("Legião Urbana", "https://www.youtube.com/@legiao"),
+            item("Pais e Filhos", ""), item("Pais e Filhos", "https://www.youtube.com/watch?v=next"), item("Legião Urbana", "https://www.youtube.com/@legiao"),
+        ]);
+        assert_eq!(first_video_of_all(&items), Some(("https://www.youtube.com/watch?v=real".into(), "Tempo Perdido".into())));
     }
 
     #[test]

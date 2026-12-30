@@ -9,6 +9,79 @@ use std::collections::HashMap;
 /// What goes with a question by itself, and what the model gets when it asks for the page.
 pub(crate) const ALONG: usize = 2200;
 pub(crate) const ASKED: usize = 6000;
+/// For a summary: about 6000 tokens, a page of ten minutes of reading.
+pub(crate) const WHOLE: usize = 24_000;
+
+/// "Resume essa página", "do que se trata esse texto", "traduz a página": all of it counts.
+pub(crate) fn wants_whole(request: &str) -> bool {
+    let words = words(request);
+    let is = |all: &[&str]| words.iter().any(|w| all.iter().any(|a| w.starts_with(a)));
+    let line = words.join(" ");
+    let about_page = is(&["pagina", "site", "texto", "artigo", "materia", "noticia", "conteudo", "aqui", "isso", "isto", "post", "materia", "page", "article", "text", "this"]);
+    is(&["resum", "sumari", "summar", "tldr", "sintese", "sintetiz"]) || line.contains("pontos principais") || line.contains("se trata") || line.contains("do que fala") || line.contains("sobre o que e")
+        || about_page && (is(&["traduz", "translat", "analis", "critic", "corrig", "revis"]) || is(&["explic", "explain"]) && !line.contains("parte") && !line.contains("trecho"))
+}
+
+/// All of the text, one piece a line, without the rows of links around it.
+pub(crate) fn without_menus(texts: &[String]) -> String {
+    let all = chunks(texts);
+    let says: Vec<&String> = all.iter().filter(|c| c.matches(" | ").count() * 25 <= c.chars().count()).collect();
+    if says.len() * 4 >= all.len() { says.iter().map(|c| c.as_str()).collect::<Vec<_>>().join("\n") } else { all.join("\n") }
+}
+
+/// All of the page without its menus, and evenly less of everything if that is still too much.
+pub(crate) fn whole(texts: &[String], most: usize) -> String {
+    let all = chunks(texts);
+    let size = |all: &[String]| all.iter().map(|c| c.chars().count() + 1).sum::<usize>();
+    if size(&all) <= most { return all.join("\n"); }
+    let says: Vec<String> = all.iter().filter(|c| c.matches(" | ").count() * 25 <= c.chars().count()).cloned().collect();
+    let all = if says.len() * 4 >= all.len() { says } else { all };
+    if size(&all) <= most { return all.join("\n"); }
+    let step = size(&all) as f64 / most as f64;
+    let (mut out, mut due) = (String::new(), 0.0);
+    let mut skipped = false;
+    for (i, chunk) in all.iter().enumerate() {
+        // The beginning tells what it is about and stays whole.
+        if i >= 12 && (i as f64) < due { skipped = true; continue; }
+        due = due.max(i as f64) + if i < 12 { 0.0 } else { step };
+        if out.len() + chunk.len() > most * 5 / 4 || out.chars().count() + chunk.chars().count() > most { break; }
+        if skipped { out += "[…] "; skipped = false; }
+        out += chunk;
+        out.push('\n');
+    }
+    out
+}
+
+/// Which of the texts is the place that the words mean: the heading "Preços" rather than the link
+/// with the same name in the menu. `None` if the page does not say anything like it.
+pub(crate) fn place(texts: &[String], what: &str) -> Option<usize> {
+    let asked = { let t = topic(what); if t.is_empty() { words(what) } else { t } };
+    if asked.is_empty() { return None; }
+    let split: Vec<Vec<String>> = texts.iter().map(|t| words(t)).collect();
+    let has = |i: usize, w: &str| split[i].iter().any(|c| alike(c, w));
+    let rare: Vec<f32> = asked.iter().map(|w| {
+        let with = (0..split.len()).filter(|i| has(*i, w)).count();
+        if with == 0 { 0.0 } else { (1.0 + split.len() as f32 / with as f32).ln() }
+    }).collect();
+    // Half of what was asked for has to be there, by weight of the words that the page knows.
+    let known = rare.iter().filter(|r| **r > 0.0).count();
+    if known * 2 < asked.len() || known == 0 { return None; }
+    let exact = words(what).join(" ");
+    let near = |i: usize, w: &str| (i.saturating_sub(1)..(i + 4).min(split.len())).any(|j| j != i && has(j, w));
+    let score = |i: usize| -> f32 {
+        let own: f32 = asked.iter().zip(&rare).map(|(w, r)| if has(i, w) { *r } else if near(i, w) { r * 0.4 } else { 0.0 }).sum();
+        if !asked.iter().any(|w| has(i, w)) { return 0.0; }
+        // A heading is short and says just this. Something to read follows it, unlike in a menu.
+        let heading = if split[i].len() <= asked.len() + 3 { 1.3 } else { 1.0 };
+        let follows = if (i..(i + 3).min(texts.len())).any(|j| texts[j].chars().count() >= 80) { 1.4 } else { 1.0 };
+        let in_menu = i >= 2 && texts[i - 2..i].iter().all(|t| t.chars().count() < 25);
+        let follows = if in_menu { follows * 0.8 } else { follows };
+        let whole = if split[i].join(" ").contains(&exact) { 1.3 } else { 1.0 };
+        own * heading * follows * whole
+    };
+    let best = (0..texts.len()).map(|i| (i, score(i))).fold((0, 0.0), |a, b| if b.1 > a.1 { b } else { a });
+    (best.1 > 0.0).then_some(best.0)
+}
 
 /// The request is about what a page says, unlike "abra o Discord".
 pub(crate) fn wants_reading(request: &str) -> bool {
@@ -177,6 +250,34 @@ mod tests {
         t.push("For 3D scenes most users prefer Grok 4.7, because it sees the picture that it made.".into());
         for i in 0..80 { t.push(format!("Another line {i} that has nothing to do with it at all, only to make the page a long one.")); }
         t
+    }
+
+    #[test]
+    fn the_place_that_is_meant_is_found() {
+        let long = |t: &str| format!("{t} {}", "e isso segue por algumas linhas para que alguém tenha o que ler aqui".repeat(2));
+        let texts: Vec<String> = [
+            "Início", "Preços", "Contato", "Garantia", &long("Bem-vindo à nossa loja de bicicletas."), "Preços", &long("Cada bicicleta custa a partir de 900 reais."),
+            "Garantia e devolução", &long("Você tem trinta dias para devolver."), &long("O frete para o interior de São Paulo é grátis."), "Fale com a gente",
+        ].iter().map(|t| t.to_string()).collect();
+        assert_eq!(place(&texts, "preço"), Some(5), "the heading and not the menu");
+        assert_eq!(place(&texts, "garantia"), Some(7));
+        assert_eq!(place(&texts, "frete para o interior"), Some(9));
+        assert_eq!(place(&texts, "a devolução"), Some(7));
+        assert_eq!(place(&texts, "parcelamento no cartão"), None);
+        assert_eq!(place(&[], "preço"), None);
+    }
+
+    #[test]
+    fn a_summary_gets_all_of_the_page() {
+        for ask in ["Resume essa página", "Faz um resumo do site", "Do que se trata esse artigo?", "Quais são os pontos principais?", "Traduz esse texto", "Me explica essa página", "summarize this page"] { assert!(wants_whole(ask), "{ask}"); }
+        for ask in ["Qual é o preço?", "Abre o Discord", "Explica a parte do frete dessa página", "Clica em entrar"] { assert!(!wants_whole(ask), "{ask}"); }
+        let texts: Vec<String> = (0..400).map(|i| format!("Parágrafo número {i} conta alguma coisa que só ele conta, com mais algumas palavras para ficar longo o bastante e terminar aqui.")).collect();
+        let all = whole(&texts, 100_000);
+        assert!(all.contains("número 0 ") && all.contains("número 399 "));
+        let less = whole(&texts, 10_000);
+        assert!(less.chars().count() <= 10_000 && less.contains("número 0 ") && less.contains("número 5 "));
+        let last = (0..400).rev().find(|i| less.contains(&format!("número {i} "))).unwrap();
+        assert!(last > 340, "the end of the page counts too: {last}");
     }
 
     #[test]

@@ -28,7 +28,8 @@ open_url {url,new_tab?,incognito?} loads in the tab that already shows the site.
   Direct: https://www.youtube.com/results?search_query=Q , https://www.youtube.com/@Handle/videos , https://www.google.com/search?q=Q , https://github.com/owner/repo , https://docs.new
 switch_tab {target,fallback_url?,fallback_app?} goes to an open tab or window (see TABS, RECENT TABS & APPS, OPEN).
 open_app {app,args?,new?} brings the open window forward; new:true only for another one | list_apps {query?} | open_path {path} opens a folder or file | list_files {path,query?,sort?:"newest|name"} | read_file {path}
-read_page {about?} gives you the text of the whole page in the browser, also below the edge of the window. Use it instead of scrolling to read. For a question the parts about it come by themselves as [PAGE TEXT].
+read_page {about?} gives you the text of the whole page in the browser, also below the edge of the window. Use it instead of scrolling to read. For a question the parts about it come by themselves as [PAGE TEXT], for a summary all of it.
+scroll_to {text} goes straight to the passage of the page that says this, however far down. text: a few words as they stand in [PAGE TEXT]. Never scroll step by step to look for something.
 list_windows {} | window_control {action:"focus|minimize|maximize|restore|close",title}
 click {id|name,of?|at|x,y,double?,right?,if_there?} (if_there:true for what may not come at all: a notice, "Don't save|Não salvar". The step is skipped if it doesn't.) | type_text {text,id?|name?,clear?,press_enter?} | toggle {id|name} | select {id|name} | expand {id|name,expand}
 set_volume {to:0-100|mute:true|false} is the computer's volume, exact and at once | media {action:"pause|play",of?:"music|video"} for what plays in any program, also behind others | set_brightness {to:0-100|by:20} of a notebook

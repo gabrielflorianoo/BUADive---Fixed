@@ -101,8 +101,9 @@ fn opening_no(text: &str) -> Option<(usize, usize)> {
     None
 }
 
-/// Milliseconds. The mouth is closed for up to a tenth of a second in "não pesquisa" and "não toca".
-const PAUSE: usize = 160;
+/// Milliseconds. In 16 orders said in one breath the longest silence was 60, for the closed mouth in
+/// "não pesquisa" and "não toca", and with a pause of a quarter of a second it was 140 or more.
+const PAUSE: usize = 95;
 
 /// "Não, abre o YouTube" and "não abre o YouTube" are the same letters. What tells them apart is the
 /// moment of silence behind the first word, whatever the model writes. In milliseconds.
@@ -141,9 +142,9 @@ fn silence_after_no(scores: &[f32], tokens: &[String], pcm: &[f32]) -> Option<us
     levels.sort_unstable_by(f32::total_cmp);
     let voice = levels[levels.len() * 9 / 10];
     // The model may tell of a letter a little before or after it is heard. So the silence counts
-    // only between two sounds, and not the one before the sentence.
+    // only after a sound, and not the one before the sentence.
     let (mut run, mut longest, mut begun) = (0, 0, false);
-    for part in pcm[sample(words[at].1)..sample(next.1 + 2)].chunks(WINDOW) {
+    for part in pcm[sample(words[at].1)..sample(next.1 + 3)].chunks(WINDOW) {
         let level = loud(part);
         if level > voice * 0.1 {
             if begun { longest = longest.max(run); }
@@ -153,6 +154,8 @@ fn silence_after_no(scores: &[f32], tokens: &[String], pcm: &[f32]) -> Option<us
             run += part.len();
         }
     }
+    // It often knows the next word before the sound of it, and then the silence is the end of this.
+    if begun { longest = longest.max(run); }
     Some(longest / 16)
 }
 

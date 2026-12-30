@@ -20,7 +20,7 @@ use windows::Win32::UI::Accessibility::{
     CUIAutomation, CUIAutomation8, ExpandCollapseState_Collapsed, ExpandCollapseState_Expanded, IUIAutomation, IUIAutomation2,
     IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationScrollPattern,
-    UIA_E_TIMEOUT, IUIAutomationSelectionItemPattern, IUIAutomationTextPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern,
+    UIA_E_TIMEOUT, IUIAutomationScrollItemPattern, IUIAutomationSelectionItemPattern, IUIAutomationTextPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern,
     ScrollAmount_LargeDecrement, ScrollAmount_LargeIncrement, ScrollAmount_NoAmount,
     ToggleState_On, TreeScope_Children, TreeScope_Element, TreeScope_Subtree,
     UIA_AutomationIdPropertyId,
@@ -38,7 +38,7 @@ use windows::Win32::UI::Accessibility::{
     UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_PaneControlTypeId,
     UIA_RadioButtonControlTypeId, UIA_ScrollPatternId, UIA_SelectionItemIsSelectedPropertyId,
     UIA_SelectionItemPatternId, UIA_SliderControlTypeId, UIA_SplitButtonControlTypeId,
-    UIA_TabControlTypeId, UIA_TabItemControlTypeId, UIA_TextControlTypeId, UIA_TextPatternId, UIA_TogglePatternId,
+    UIA_ScrollItemPatternId, UIA_TabControlTypeId, UIA_TabItemControlTypeId, UIA_TextControlTypeId, UIA_TextPatternId, UIA_TogglePatternId,
     UIA_ToggleToggleStatePropertyId, UIA_ToolBarControlTypeId, UIA_TreeControlTypeId,
     UIA_TreeItemControlTypeId, UIA_ValuePatternId, UIA_ValueValuePropertyId,
     UIA_WindowControlTypeId,
@@ -55,6 +55,13 @@ pub struct UiaActionResult {
     pub center: Option<(i32, i32)>,
 }
 
+/// One text of a page, and where it leads if it is a link.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PageItem {
+    pub text: String,
+    pub link: Option<String>,
+}
+
 enum UiaCommand {
     ReadTextRows {
         element_id: String,
@@ -63,9 +70,15 @@ enum UiaCommand {
     QueryFocused {
         reply: oneshot::Sender<Result<Option<UiNode>>>,
     },
-    PageText {
+    PageItems {
         hwnd: isize,
-        reply: oneshot::Sender<Result<Vec<String>>>,
+        reply: oneshot::Sender<Result<Vec<PageItem>>>,
+    },
+    PageJump {
+        hwnd: isize,
+        text: String,
+        nth: usize,
+        reply: oneshot::Sender<Result<Rect>>,
     },
     FocusedText {
         reply: oneshot::Sender<Result<Option<String>>>,
@@ -259,8 +272,11 @@ impl UiaEngine {
                             })();
                             let _ = reply.send(result);
                         }
-                        UiaCommand::PageText { hwnd, reply } => {
-                            let _ = reply.send(page_text(&automation, HWND(hwnd as *mut core::ffi::c_void)));
+                        UiaCommand::PageJump { hwnd, text, nth, reply } => {
+                            let _ = reply.send(page_jump(&automation, HWND(hwnd as *mut core::ffi::c_void), &text, nth));
+                        }
+                        UiaCommand::PageItems { hwnd, reply } => {
+                            let _ = reply.send(page_items(&automation, HWND(hwnd as *mut core::ffi::c_void)));
                         }
                         UiaCommand::FocusedText { reply } => {
                             let _ = reply.send(Ok(focused_text(&automation, &few)));
@@ -482,9 +498,22 @@ impl UiaEngine {
 
     /// All the text of the page in a browser window, in its order, also what is not on the screen.
     pub async fn page_text(&self, hwnd: isize) -> Result<Vec<String>> {
+        Ok(self.page_items(hwnd).await?.into_iter().map(|i| i.text).collect())
+    }
+
+    /// Like [`Self::page_text`], with the address behind every link.
+    pub async fn page_items(&self, hwnd: isize) -> Result<Vec<PageItem>> {
         let (reply, rx) = oneshot::channel();
-        self.tx.send(UiaCommand::PageText { hwnd, reply }).map_err(|_| anyhow!("UIA worker disconnected"))?;
-        Self::await_reply(rx, "page_text", Duration::from_millis(2500)).await
+        self.tx.send(UiaCommand::PageItems { hwnd, reply }).map_err(|_| anyhow!("UIA worker disconnected"))?;
+        Self::await_reply(rx, "page_items", Duration::from_millis(5000)).await
+    }
+
+    /// Brings one text of the page into view, however far down it is, and tells where it is then.
+    /// `text` is one of [`Self::page_text`], and `nth` which one of those that are the same.
+    pub async fn page_jump(&self, hwnd: isize, text: &str, nth: usize) -> Result<Rect> {
+        let (reply, rx) = oneshot::channel();
+        self.tx.send(UiaCommand::PageJump { hwnd, text: text.to_owned(), nth, reply }).map_err(|_| anyhow!("UIA worker disconnected"))?;
+        Self::await_reply(rx, "page_jump", Duration::from_millis(3000)).await
     }
 
     /// All the text in the field that has the focus. `None` when it doesn't tell, as games and
@@ -2330,12 +2359,15 @@ fn build_roles_condition(
 }
 
 /// Only names and kinds are asked for, so a long page takes no longer than what is on the screen.
-fn page_text(automation: &IUIAutomation, hwnd: HWND) -> Result<Vec<String>> {
-    const MOST: i32 = 5000;
+fn page_items(automation: &IUIAutomation, hwnd: HWND) -> Result<Vec<PageItem>> {
+    /// A book of a thousand pages has about this many.
+    const MOST: i32 = 60_000;
     unsafe {
         let kind = |id: i32| automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &windows::core::VARIANT::from(id));
         let names = automation.CreateCacheRequest()?;
         names.AddProperty(UIA_NamePropertyId)?;
+        names.AddProperty(UIA_ControlTypePropertyId)?;
+        names.AddProperty(UIA_ValueValuePropertyId)?;
         names.SetTreeScope(TreeScope_Element)?;
         let window = automation.ElementFromHandle(hwnd)?;
         let page = window.FindFirst(TreeScope_Subtree, &kind(UIA_DocumentControlTypeId.0)?)?;
@@ -2343,10 +2375,44 @@ fn page_text(automation: &IUIAutomation, hwnd: HWND) -> Result<Vec<String>> {
         let found = page.FindAllBuildCache(TreeScope_Subtree, &texts, &names)?;
         let mut out = Vec::new();
         for i in 0..found.Length()?.min(MOST) {
-            let name = found.GetElement(i)?.CachedName()?.to_string();
-            if !name.trim().is_empty() { out.push(name); }
+            let one = found.GetElement(i)?;
+            let text = one.CachedName()?.to_string();
+            if text.trim().is_empty() { continue; }
+            let link = one.CachedControlType().is_ok_and(|t| t.0 == UIA_HyperlinkControlTypeId.0)
+                .then(|| BSTR::try_from(&one.GetCachedPropertyValue(UIA_ValueValuePropertyId).ok()?).ok().map(|v| v.to_string())).flatten();
+            out.push(PageItem { text, link });
         }
         Ok(out)
+    }
+}
+
+/// The page scrolls by itself, like for a screen reader. Nothing is typed or clicked.
+fn page_jump(automation: &IUIAutomation, hwnd: HWND, text: &str, nth: usize) -> Result<Rect> {
+    unsafe {
+        let window = automation.ElementFromHandle(hwnd)?;
+        let kind = |id: i32| automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &windows::core::VARIANT::from(id));
+        let page = window.FindFirst(TreeScope_Subtree, &kind(UIA_DocumentControlTypeId.0)?)?;
+        let texts = automation.CreateOrCondition(&kind(UIA_TextControlTypeId.0)?, &kind(UIA_HyperlinkControlTypeId.0)?)?;
+        let named = automation.CreatePropertyCondition(UIA_NamePropertyId, &windows::core::VARIANT::from(BSTR::from(text)))?;
+        let found = page.FindAll(TreeScope_Subtree, &automation.CreateAndCondition(&texts, &named)?)?;
+        let n = found.Length()?;
+        if n == 0 { return Err(anyhow!("this text is not on the page any more")); }
+        let element = found.GetElement((nth as i32).min(n - 1))?;
+        element.GetCurrentPattern(UIA_ScrollItemPatternId)?.cast::<IUIAutomationScrollItemPattern>()?.ScrollIntoView()?;
+        let place = || -> Result<Rect> {
+            let r = element.CurrentBoundingRectangle()?;
+            Ok(Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom })
+        };
+        // Pages scroll smoothly, so the place counts once it stays.
+        let mut last = place()?;
+        let begun = std::time::Instant::now();
+        while begun.elapsed() < Duration::from_millis(900) {
+            std::thread::sleep(Duration::from_millis(45));
+            let now = place()?;
+            if now == last && begun.elapsed() > Duration::from_millis(120) { break; }
+            last = now;
+        }
+        Ok(last)
     }
 }
 
