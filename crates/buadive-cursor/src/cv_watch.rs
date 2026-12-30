@@ -1,4 +1,4 @@
-use crate::screenshot::capture_scaled_bgra;
+use crate::screenshot::{capture_scaled_bgra, Copied, ScreenResolution, ScreenshotResult};
 use anyhow::{anyhow, Result};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, RECT};
@@ -306,21 +306,17 @@ const PRINT_TILE_H: usize = PRINT_H / TILE_ROWS;
 impl ScreenPrint {
     /// `None` when `hwnd` is not in front.
     pub fn capture(hwnd: isize) -> Option<Self> {
-        let window = HWND(hwnd as *mut core::ffi::c_void);
-        let mut r = RECT::default();
-        if hwnd == 0 || unsafe { GetForegroundWindow() } != window || unsafe { GetWindowRect(window, &mut r) }.is_err() {
-            return None;
-        }
-        let (width, height) = (r.right - r.left, r.bottom - r.top);
-        if width <= 40 || height <= 40 {
-            return None;
-        }
-        let bgra = capture_scaled_bgra(Some(window), r.left, r.top, width, height, PRINT_W as i32, PRINT_H as i32).ok()?;
-        let luma: Vec<u8> = bgra
-            .chunks_exact(4)
-            .map(|px| ((77 * u32::from(px[2]) + 150 * u32::from(px[1]) + 29 * u32::from(px[0])) >> 8) as u8)
-            .collect();
-        (luma.len() == PRINT_W * PRINT_H).then_some(Self { hwnd, bounds: (r.left, r.top, width, height), luma })
+        Some(Self::from_copy(hwnd, &Copied::of(hwnd)?))
+    }
+
+    /// This and a picture for the model, both of the same moment.
+    pub fn capture_with(hwnd: isize, resolution: ScreenResolution) -> Option<(Self, ScreenshotResult)> {
+        let copy = Copied::of(hwnd)?;
+        Some((Self::from_copy(hwnd, &copy), copy.shot(resolution).ok()?))
+    }
+
+    fn from_copy(hwnd: isize, copy: &Copied) -> Self {
+        Self { hwnd, bounds: copy.bounds, luma: copy.luma(PRINT_W, PRINT_H) }
     }
 
     pub fn from_luma(hwnd: isize, bounds: (i32, i32, i32, i32), luma: Vec<u8>) -> Self {

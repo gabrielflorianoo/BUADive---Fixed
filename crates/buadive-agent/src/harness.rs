@@ -300,7 +300,7 @@ impl AgentHarness {
                 } => {}
             }
             looked = buadive_cursor::front_app_window().and_then(buadive_cursor::ScreenPrint::capture);
-            match self.executor.read().await {
+            match self.executor.read_after(looked.clone()).await {
                 Some(now) => fresh = Some(Box::new(now)),
                 None if begun.elapsed() >= patience => return Watched::Missing(promise.or(aim).unwrap_or_default().to_string(), None),
                 None => {}
@@ -2200,8 +2200,7 @@ impl AgentHarness {
                 if (waits || row || !std::mem::take(&mut rested)) && crate::eye::settle(hwnd, pictures.last(), if waits { crate::eye::REACTS } else if row { ROW_REACTS } else { soon }).await {
                     if let Some(fresh) = self.executor.look().await { last_snap = Some(fresh); }
                 }
-                quiet = pictures.last().zip(buadive_cursor::ScreenPrint::capture(hwnd).as_ref())
-                    .is_some_and(|(a, b)| a.hwnd == b.hwnd && a.changed_tiles(b) & !crate::eye::under_bar(b) == 0);
+                quiet = pictures.shows_the_same(hwnd);
                 if let Some((row, snap)) = row_clicked.take().zip(last_snap.as_ref()).filter(|(_, s)| buadive_uia::is_browser_process(&s.window.process_name)) {
                     let title = buadive_uia::aim::same_element(&row, &[], &snap.nodes).filter(|_| quiet)
                         .and_then(|row| buadive_uia::aim::title_link(row, &snap.nodes)).filter(|n| !crate::guard::is_risky(&n.name));
@@ -2213,6 +2212,7 @@ impl AgentHarness {
                         if let Ok(done) = self.executor.execute_observed("click", &args, Some(snap), &cfg, true, Some(self.hub.clone())).await {
                             last_action_report.push_str(&format!("\n- The row did nothing, so its title \"{name}\" was clicked: {}", done.output));
                             crate::eye::settle(hwnd, pictures.last(), soon).await;
+                            quiet = pictures.shows_the_same(hwnd);
                             if let Some(fresh) = self.executor.look().await { last_snap = Some(fresh); }
                         }
                     }
@@ -2221,6 +2221,7 @@ impl AgentHarness {
                 if let Some((button, snap)) = pressed.take().zip(last_snap.as_ref()) {
                     if self.open_another_way(&button, snap).await {
                         crate::eye::settle(hwnd, pictures.last(), soon).await;
+                        quiet = pictures.shows_the_same(hwnd);
                         if let Some(fresh) = self.executor.look().await { last_snap = Some(fresh); }
                         self.note_behind(&mut Some(button), last_snap.as_ref());
                     }
@@ -2622,6 +2623,9 @@ impl AgentHarness {
             // Tokens read by the server, and those it still had.
             let tokens_read = Arc::new(RwLock::new(None::<(u64, u64)>));
             let read_slot = Arc::clone(&tokens_read);
+            // The answer was late and the question went out twice: whether the second one was first.
+            let asked_twice = Arc::new(RwLock::new(None::<bool>));
+            let twice_slot = Arc::clone(&asked_twice);
             // An answer to a question is read while it is written. What claims that something was
             // done waits for the proof.
             let show_answer = cfg.reply_bubble && pinned_hwnd.is_none() && !ready_made && !drafting && input.is_final && !proof.is_needed(&input.text, "");
@@ -2636,6 +2640,10 @@ impl AgentHarness {
                 while let Some(d) = delta_rx.recv().await {
                     if let TurnDelta::Read { tokens, known } = d {
                         *read_slot.write() = Some((tokens, known));
+                        continue;
+                    }
+                    if let TurnDelta::Twice { second } = d {
+                        *twice_slot.write() = Some(second);
                         continue;
                     }
                     let _ = token_at.compare_exchange(0, turn_at.elapsed().as_millis() as u64,
@@ -3174,9 +3182,10 @@ impl AgentHarness {
             }
 
             if !ready_made { self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::StatusUpdate,
-                format!("Model turn: first token {} ms, total {} ms, prompt {} chars, {} picture(s), asked after {prepared_in}{}",
+                format!("Model turn: first token {} ms, total {} ms, prompt {} chars, {} picture(s), asked after {prepared_in}{}{}",
                     first_token.load(std::sync::atomic::Ordering::Relaxed), resp.elapsed_ms, sent_chars, sent_pictures,
-                    tokens_read.read().map_or(String::new(), |(all, known)| format!(", {all} tokens, {known} known before"))), "")); }
+                    tokens_read.read().map_or(String::new(), |(all, known)| format!(", {all} tokens, {known} known before")),
+                    asked_twice.read().map_or("", |second| if second { ", late, the second question was answered first" } else { ", late, but before the second question" })), "")); }
 
             let decision = match extract_decision(&resp.raw_text) {
                 Ok(d) if ready_made => d,

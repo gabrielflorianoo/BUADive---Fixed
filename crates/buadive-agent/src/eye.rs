@@ -177,6 +177,12 @@ impl Pictures {
         self.seen.as_ref()
     }
 
+    /// Whether this window still looks like that.
+    pub(crate) fn shows_the_same(&self, hwnd: isize) -> bool {
+        self.seen.as_ref().zip(ScreenPrint::capture(hwnd).as_ref())
+            .is_some_and(|(a, b)| a.hwnd == b.hwnd && a.changed_tiles(b) & !under_bar(b) == 0)
+    }
+
     /// Next time, send one with small text readable even if nothing changed.
     pub(crate) fn ask_larger(&mut self) {
         self.sent = None;
@@ -184,15 +190,16 @@ impl Pictures {
     }
 
     pub(crate) fn view(&mut self, hwnd: isize) -> View {
-        let Some(now) = ScreenPrint::capture(hwnd) else { return View::Hidden };
-        self.seen = Some(now.clone());
-        let same = |sent: &ScreenPrint| sent.hwnd == hwnd && sent.changed_tiles(&now) & !under_bar(&now) == 0;
-        if self.sent.as_ref().is_some_and(same) {
-            return View::Unchanged;
+        // With an own key the model never has the last picture, so there is nothing to compare.
+        if let Some(sent) = &self.sent {
+            let Some(now) = ScreenPrint::capture(hwnd) else { return View::Hidden };
+            let same = sent.hwnd == hwnd && sent.changed_tiles(&now) & !under_bar(&now) == 0;
+            self.seen = Some(now);
+            if same { return View::Unchanged; }
         }
         let size = if std::mem::take(&mut self.larger) { ScreenResolution::P720 } else { ScreenResolution::P480 };
-        let Ok(shot) = capture_screenshot(size, ScreenshotScope::Window, &[]) else { return View::Hidden };
-        self.sent = Some(now.clone());
+        let Some((now, shot)) = ScreenPrint::capture_with(hwnd, size) else { return View::Hidden };
+        (self.seen, self.sent) = (Some(now.clone()), Some(now.clone()));
         View::New(shot, now)
     }
 }

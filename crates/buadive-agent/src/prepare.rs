@@ -77,27 +77,28 @@ impl SessionPreparer {
     /// Returns a recent snapshot, one that still holds, joins one in progress, or captures a new one.
     #[track_caller]
     pub fn snapshot<'a>(&'a self, uia: &'a UiaEngine, max_age: Duration) -> impl Future<Output = Option<UiSnapshot>> + Send + 'a {
-        self.get(uia, max_age, Trust::Calm, std::panic::Location::caller())
+        self.get(uia, max_age, Trust::Calm, None, std::panic::Location::caller())
     }
 
     /// The same for something that a moment's delay in the list can't spoil.
     #[track_caller]
     pub fn glance<'a>(&'a self, uia: &'a UiaEngine) -> impl Future<Output = Option<UiSnapshot>> + Send + 'a {
-        self.get(uia, Duration::ZERO, Trust::SameLooks, std::panic::Location::caller())
+        self.get(uia, Duration::ZERO, Trust::SameLooks, None, std::panic::Location::caller())
     }
 
-    /// Reads now, whatever is known, for example while waiting for something to appear.
+    /// Reads now, whatever is known, for example while waiting for something to appear. `print`:
+    /// how the window looks right now, if that is known already.
     #[track_caller]
-    pub fn read<'a>(&'a self, uia: &'a UiaEngine) -> impl Future<Output = Option<UiSnapshot>> + Send + 'a {
-        self.get(uia, Duration::ZERO, Trust::Nothing, std::panic::Location::caller())
+    pub fn read<'a>(&'a self, uia: &'a UiaEngine, print: Option<ScreenPrint>) -> impl Future<Output = Option<UiSnapshot>> + Send + 'a {
+        self.get(uia, Duration::ZERO, Trust::Nothing, print, std::panic::Location::caller())
     }
 
-    async fn get(&self, uia: &UiaEngine, max_age: Duration, trust: Trust, from: &'static std::panic::Location<'static>) -> Option<UiSnapshot> {
+    async fn get(&self, uia: &UiaEngine, max_age: Duration, trust: Trust, print: Option<ScreenPrint>, from: &'static std::panic::Location<'static>) -> Option<UiSnapshot> {
         let recent = || (max_age > Duration::ZERO).then(|| self.fresh_snapshot(max_age)).flatten();
         if let Some(snap) = recent() {
             return Some(snap);
         }
-        let print = buadive_cursor::foreground_window_rect().and_then(|w| ScreenPrint::capture(w.0));
+        let print = print.or_else(|| buadive_cursor::foreground_window_rect().and_then(|w| ScreenPrint::capture(w.0)));
         let (since, holds) = self.compare(uia, print.as_ref(), trust == Trust::SameLooks);
         if holds.is_some_and(|calm| trust == Trust::SameLooks || trust == Trust::Calm && calm) {
             if let Some(mut snap) = self.fresh_snapshot(SAME_LOOKS) {

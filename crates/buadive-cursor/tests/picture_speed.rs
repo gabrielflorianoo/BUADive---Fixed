@@ -67,17 +67,9 @@ fn how_long_pictures_take() {
     let (w, h) = (r - l, b - tp);
     let _ = HWND::default();
     t("print", &mut || ScreenPrint::capture(hwnd).map_or(0, |_| 1));
-    t("print again", &mut || ScreenPrint::capture(hwnd).map_or(0, |_| 1));
-    t("own 1:1", &mut || grab(l, tp, w, h, w, h, HALFTONE).len());
-    t("own coloroncolor 480", &mut || grab(l, tp, w, h, 480, 270, COLORONCOLOR).len());
-    t("own halftone 480", &mut || grab(l, tp, w, h, 480, 270, HALFTONE).len());
-    t("own halftone 854", &mut || grab(l, tp, w, h, 854, 480, HALFTONE).len());
-    let whole = grab(l, tp, w, h, w, h, HALFTONE);
-    t("shrink to print", &mut || shrink(&whole, w as usize, h as usize, 480, 270).len());
-    t("shrink to 480p", &mut || shrink(&whole, w as usize, h as usize, 667, 480).len());
-    t("just the DC", &mut || unsafe { let d = GetDC(None); ReleaseDC(None, d); 0 });
-    t("one pixel", &mut || grab(l, tp, 1, 1, 1, 1, HALFTONE).len());
+    t("print and picture", &mut || ScreenPrint::capture_with(hwnd, ScreenResolution::P480).map_or(0, |s| s.1.base64_data.len()));
     t("window 480", &mut || capture_screenshot(ScreenResolution::P480, ScreenshotScope::Window, &[]).map_or(0, |s| s.base64_data.len()));
-    t("whole screen 1:1", &mut || { let (sw, sh) = (1024, 768); grab(0, 0, sw, sh, sw, sh, HALFTONE).len() });
+    let _ = (l, tp, w, h, grab, shrink);
+    if let Some((_, shot)) = ScreenPrint::capture_with(hwnd, ScreenResolution::P480) { println!("[SHOT]{}", shot.base64_data); }
     let _ = edge.kill();
 }
