@@ -219,7 +219,12 @@ impl UiaEngine {
                 let mut element_cache: HashMap<String, (IUIAutomationElement, Rect)> = HashMap::new();
                 let mut woken_hwnds: HashSet<isize> = HashSet::new();
 
+                // When the places in the cache were read last.
+                let mut read_at = Instant::now();
+
                 while let Ok(cmd) = rx.recv() {
+                    let reads = matches!(cmd, UiaCommand::QueryFocused { .. } | UiaCommand::QueryControls { .. } | UiaCommand::QueryRegion { .. }
+                        | UiaCommand::ExpandSubtree { .. } | UiaCommand::SnapshotForeground { .. } | UiaCommand::SnapshotWindow { .. });
                     match cmd {
                         UiaCommand::ReadTextRows { element_id, reply } => {
                             let result = (|| -> Result<Vec<String>> {
@@ -384,7 +389,7 @@ impl UiaEngine {
                             let _ = reply.send(res);
                         }
                         UiaCommand::Aim { node, inside, by_place, reply } => {
-                            let _ = reply.send(Ok(exec_aim(&automation, &element_cache, &node, &inside, by_place)));
+                            let _ = reply.send(Ok(exec_aim(&automation, &element_cache, &node, &inside, by_place && read_at.elapsed() < STILL_THERE)));
                         }
                         UiaCommand::At { x, y, reply } => {
                             let _ = reply.send(Ok(exec_at(&automation, x, y)));
@@ -418,6 +423,7 @@ impl UiaEngine {
                             let _ = reply.send(res);
                         }
                     }
+                    if reads { read_at = Instant::now(); }
                 }
 
                 drop(element_cache);
@@ -1508,19 +1514,22 @@ fn exec_at(automation: &IUIAutomation, x: i32, y: i32) -> Option<(String, String
     }
 }
 
+/// What is where it was so long ago is not sliding into place any more.
+const STILL_THERE: Duration = Duration::from_millis(250);
+
 fn exec_aim(
     automation: &IUIAutomation,
     cache: &HashMap<String, (IUIAutomationElement, Rect)>,
     node: &UiNode,
     inside: &[Rect],
-    by_place: bool,
+    may_slide: bool,
 ) -> Aim {
     let Some((id, elem)) = cached_as(cache, node) else { return Aim::Unknown };
     let id = id.clone();
     // A button that is still sliding into place is waited for.
     let Some(mut rect) = current_rect(elem) else { return Aim::Gone };
     let started = Instant::now();
-    while (by_place || rect != node.rect) && started.elapsed() < Duration::from_millis(1500) {
+    while (may_slide || rect != node.rect) && started.elapsed() < Duration::from_millis(1500) {
         std::thread::sleep(Duration::from_millis(60));
         let Some(now) = current_rect(elem) else { return Aim::Gone };
         if std::mem::replace(&mut rect, now) == now {
