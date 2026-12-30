@@ -111,14 +111,16 @@ pub async fn desk_on(page: &str, name: &str, script: Script) -> Desk {
         .spawn().unwrap();
     start();
     let (url, asked, looks) = model(script, name.starts_with("slow"), Duration::from_millis(if name.starts_with("real") { 1500 } else { 300 })).await;
-    let mut executor = ToolExecutor::new(uia(), None, AppCatalog::default());
-    executor.memory = MemoryStore::in_dir(dir.join("memory"));
     let (hub, traces) = (SteeringHub::new(), TraceStore::new());
+    // The drawn cursor is on by default, and it once held up every wait for the screen.
+    let cursor = buadive_cursor::CursorAnimator::start(hub.clone(), false).unwrap();
+    let mut executor = ToolExecutor::new(uia(), Some(cursor), AppCatalog::default());
+    executor.memory = MemoryStore::in_dir(dir.join("memory"));
     let harness = AgentHarness::new(ProviderEngine::new(), executor, traces.clone(), hub.clone());
     let mut cfg = AppConfig::default();
     (cfg.provider, cfg.model) = (ProviderKind::OpenAiByok, "scripted".into());
     (cfg.byok.openai_base_url, cfg.byok.openai_api_key) = (url, "test-key".into());
-    (cfg.animate_cursor, cfg.network_health_monitoring, cfg.screen_watcher, cfg.think_ahead, cfg.reply_bubble) = (false, false, true, false, false);
+    (cfg.animate_cursor, cfg.network_health_monitoring, cfg.screen_watcher, cfg.think_ahead, cfg.reply_bubble) = (true, false, true, false, false);
     for i in 0..300 {
         tokio::time::sleep(Duration::from_millis(200)).await;
         // The first start on a cold machine sometimes comes to nothing.

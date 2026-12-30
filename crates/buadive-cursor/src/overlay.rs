@@ -15,9 +15,9 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    PeekMessageW, RegisterClassW, SetWindowPos, ShowWindow, TranslateMessage,
+    PeekMessageW, RegisterClassW, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage,
     UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, MSG, PM_REMOVE, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WNDCLASSW, WS_EX_LAYERED,
+    SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WNDCLASSW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
@@ -175,6 +175,8 @@ fn run_overlay_loop(
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         if visible && is_escape_pressed() { hub.request_cancel(); }
+        // Older versions of Windows can't leave it out of the pictures. There it stays away.
+        if crate::own::in_pictures() { motion = None; pending = None; }
         let now = Instant::now();
         if hub.is_cancelled() { motion = None; pending = None; }
         if let Some(m) = &mut motion {
@@ -257,6 +259,9 @@ fn create_cursor_window() -> Result<HWND> {
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         );
+        // It moves for a second after every click, right where the page reacts. In the pictures of
+        // the screen that looked like a reaction, and the wait for the screen to rest took as long.
+        if std::env::var_os("BUA_OLD_CURSOR").is_none() { crate::own::asked(SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok()); }
         Ok(hwnd)
     }
 }

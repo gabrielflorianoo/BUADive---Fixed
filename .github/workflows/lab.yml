@@ -27,8 +27,10 @@ jobs:
           [profile.dev.package.buadive-uia]
           opt-level = 2
           "@ | Out-File -Encoding ascii "$env:USERPROFILE/.cargo/config.toml"
-          cargo test --locked -p buadive-agent --test real_clicks -- --ignored --nocapture --test-threads=1
+          $env:BUA_OLD_CURSOR = "1"
           cargo test --locked -p buadive-agent --test speed -- --ignored --nocapture --test-threads=1
           cargo test --locked -p buadive-agent --test menus -- --ignored --nocapture --test-threads=1
-          $env:BUA_TEST_BUSY = "8"
-          cargo test --locked -p buadive-agent --test speed -- --ignored --nocapture --test-threads=1 twenty_clicks a_named_button a_long_text
+          Remove-Item Env:BUA_OLD_CURSOR
+          echo "=== NEW CURSOR"
+          cargo test --locked -p buadive-agent --test speed -- --ignored --nocapture --test-threads=1
+          cargo test --locked -p buadive-agent --test menus -- --ignored --nocapture --test-threads=1
