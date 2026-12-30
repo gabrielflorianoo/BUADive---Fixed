@@ -184,6 +184,9 @@ async fn a_film_on_the_page_holds_nothing_up() {
 #[ignore = "Opens Edge"]
 async fn a_passage_far_down_is_shown_at_once_and_a_summary_has_it_all() {
     let desk = desk_on("article", "passage", |_, prompt| {
+        if prompt.contains("profundidade do cais") && !prompt.contains("The page shows this passage now") {
+            return plan(&[step("scroll_to", json!({"text": if prompt.contains("42 metres deep") { "The harbour of Vila Serena" } else { "nothing" }})), step("done", json!({"summary": "Aqui está."}))]);
+        }
         let all = ["Paragraph 0 is", "Paragraph 70 is", "Paragraph 139 is", "42 metres deep"].iter().all(|t| prompt.contains(t));
         json!({"done": if all { "É tudo sobre jardins e trens." } else { "Falta uma parte da página." }}).to_string()
     }).await;
@@ -198,7 +201,13 @@ async fn a_passage_far_down_is_shown_at_once_and_a_summary_has_it_all() {
     assert_eq!(desk.asked.lock().unwrap().len(), 0);
     let summary = desk.ask("Resume essa página pra mim", Some(&out)).await;
     assert_eq!((summary.summary.as_str(), desk.asked.lock().unwrap().len()), ("É tudo sobre jardins e trens.", 1));
-    eprintln!("[MEASURED] a passage far down: {} ms, a summary: {} ms", out.total_ms, summary.total_ms);
+    // The page says it in another language. The model gets all of it, and names the passage.
+    let _ = buadive_cursor::send_hotkey("ctrl+home");
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let other = desk.ask("Vai na parte que fala da profundidade do cais", Some(&summary)).await;
+    let place = shown().await;
+    assert!(place.is_some_and(|(r, w)| r.top > w.top + 30 && r.bottom < w.bottom), "{} {place:?}", other.summary);
+    eprintln!("[MEASURED] a passage far down: {} ms, a summary: {} ms, in other words: {} ms", out.total_ms, summary.total_ms, other.total_ms);
     assert!(out.total_ms < 2_500, "{}", out.total_ms);
 }
 

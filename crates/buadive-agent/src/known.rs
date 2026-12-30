@@ -94,7 +94,7 @@ fn found_on_page(ask: &str) -> Option<String> {
 
 /// "Vai na parte que fala de preço", "desce até onde diz o prazo", "me mostra a seção de garantia":
 /// what the passage of the page is about.
-fn passage(ask: &str) -> Option<String> {
+pub(crate) fn passage(ask: &str) -> Option<String> {
     let all: Vec<&str> = ask.split_whitespace().map(|w| w.trim_matches([',', '.', '!', '?', '"', '“', '”'])).filter(|w| !w.is_empty()).collect();
     let plain: Vec<String> = all.iter().map(|w| words(w).concat()).collect();
     let is = |i: usize, list: &[&str]| plain.get(i).is_some_and(|w| list.contains(&w.as_str()));
