@@ -520,7 +520,10 @@ impl ScreenEye {
                 Ok(Err(e)) => format!("{e:#}"),
                 Err(_) => {
                     engine.cancel_inflight(&cfg.provider).await;
-                    "no answer in time".into()
+                    // Seen with Gemini Helium: a second try then takes as long again, 20 seconds
+                    // in which nothing happens. The acting model looks itself instead.
+                    tracing::warn!("Check by {} gave no answer in time", all[choice]);
+                    break;
                 }
             };
             tracing::warn!("Check by {} failed: {failed}", all[choice]);

@@ -214,6 +214,20 @@ impl ToolExecutor {
         false
     }
 
+    /// The text of the page in front. A browser that is still loading, or busy on a slow PC, can
+    /// refuse the first time, and a refused reading costs the model a whole turn.
+    async fn page_text_of(&self, hwnd: isize, title: &str) -> Result<Vec<String>> {
+        let mut why = String::new();
+        for wait in [0, 500, 1200] {
+            tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+            match self.uia.page_text(hwnd).await {
+                Ok(texts) => return Ok(texts),
+                Err(e) => why = format!("{e:#}"),
+            }
+        }
+        Err(anyhow!("the window in front, \"{title}\", has no page that can be read ({why})"))
+    }
+
     pub fn new(uia: UiaEngine, cursor: Option<CursorAnimator>, apps: AppCatalog) -> Self {
         Self {
             uia,
@@ -861,7 +875,7 @@ impl ToolExecutor {
             "read_page" => {
                 let hwnd = front_app_window().unwrap_or(window);
                 let title = window_title(hwnd);
-                let texts = self.uia.page_text(hwnd).await.map_err(|_| anyhow!("the window in front, \"{title}\", has no page that can be read"))?;
+                let texts = self.page_text_of(hwnd, &title).await?;
                 let about = args["about"].as_str().unwrap_or("");
                 summary = "Reading the page".into();
                 output = format!("Text of \"{title}\", the parts about \"{}\":\n{}", short_label(about, 80), crate::read::relevant(&texts, about, &title, crate::read::ASKED));
@@ -872,7 +886,7 @@ impl ToolExecutor {
                 if what.is_empty() { return Err(anyhow!("scroll_to needs 'text'")); }
                 let hwnd = front_app_window().unwrap_or(window);
                 let title = window_title(hwnd);
-                let mut texts = self.uia.page_text(hwnd).await.map_err(|_| anyhow!("the window in front, \"{title}\", has no page that can be read"))?;
+                let mut texts = self.page_text_of(hwnd, &title).await?;
                 // Comments and endless lists are there only once somebody comes near them.
                 let mut place = crate::read::place(&texts, what);
                 let begun = Instant::now();
