@@ -378,21 +378,19 @@ impl TraceStore {
         let _ = self.tx.send((run_id.to_string(), event));
         #[cfg(not(test))]
         if let Some(md) = exported {
-            Self::write_latest_trace(&md);
+            Self::write_latest_trace(md);
         }
         #[cfg(test)]
         let _ = exported;
     }
 
     #[cfg(not(test))]
-    fn write_latest_trace(md: &str) {
+    fn write_latest_trace(md: String) {
         let log_dir = crate::AppConfig::config_path()
             .parent()
             .map(|p| p.join("logs"))
             .unwrap_or_else(|| std::env::temp_dir().join("buadive-logs"));
-        if std::fs::create_dir_all(&log_dir).is_ok() {
-            let _ = std::fs::write(log_dir.join("latest-trace.md"), md);
-        }
+        crate::later::write(log_dir.join("latest-trace.md"), md);
     }
 
     pub fn update_goal(&self, run_id: &str, goal: impl Into<String>) {
@@ -427,13 +425,7 @@ impl TraceStore {
         };
         #[cfg(not(test))]
         if let Some(md) = exported {
-            let log_dir = crate::AppConfig::config_path()
-                .parent()
-                .map(|p| p.join("logs"))
-                .unwrap_or_else(|| std::env::temp_dir().join("buadive-logs"));
-            if std::fs::create_dir_all(&log_dir).is_ok() {
-                let _ = std::fs::write(log_dir.join("latest-trace.md"), md);
-            }
+            Self::write_latest_trace(md);
         }
         #[cfg(test)]
         let _ = exported;

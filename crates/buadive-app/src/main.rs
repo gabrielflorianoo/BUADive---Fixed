@@ -434,6 +434,7 @@ fn run_gui(rt: tokio::runtime::Runtime) -> Result<()> {
 
     notch::release_shortcut();
     voice.shutdown();
+    buadive_core::later::flush();
     rt.block_on(async { tokio::join!(providers.shutdown_all(), helpers.close_helper()) });
     let result = updates::finish();
     if let Err(e) = &result { package::report_error(e); }
@@ -487,6 +488,7 @@ async fn obey_stop_and_quit(hub: SteeringHub, harness: AgentHarness, mic: VoiceE
         quit.notify_one();
         // The window normally ends the program. This is for a window that hangs.
         tokio::time::sleep(Duration::from_secs(8)).await;
+        buadive_core::later::flush();
         std::process::exit(0);
     }
 }

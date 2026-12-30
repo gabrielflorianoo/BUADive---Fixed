@@ -319,14 +319,13 @@ impl MemoryStore {
         }
         let path = self.root.join("recent-tabs.json");
         if let Ok(json) = serde_json::to_string_pretty(&visits) {
-            let _ = fs::write(path, json);
+            crate::later::write(path, json);
         }
     }
 
     fn load_recent_visits(&self) -> Vec<RecentVisit> {
         let path = self.root.join("recent-tabs.json");
-        fs::read_to_string(path)
-            .ok()
+        crate::later::read(&path)
             .and_then(|raw| serde_json::from_str::<Vec<RecentVisit>>(&raw).ok())
             .unwrap_or_default()
     }
