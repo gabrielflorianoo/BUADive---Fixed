@@ -44,7 +44,8 @@ fn ways_to_read_a_page() {
     let show = |name: &str, mut times: Vec<f64>, count: usize| { times.sort_by(f64::total_cmp); println!("[READ] {name}: {count} elements, median {:.0} ms, best {:.0}, worst {:.0}", times[times.len() / 2], times[0], times[times.len() - 1]); };
     let mut times = Vec::new();
     let mut count = 0;
-    for _ in 0..9 { let b = Instant::now(); let s = rt.block_on(engine.snapshot_window(hwnd, 90)).unwrap(); times.push(b.elapsed().as_secs_f64() * 1000.0); count = s.nodes.len(); }
+    for _ in 0..9 { let b = Instant::now(); let s = rt.block_on(engine.snapshot_window(hwnd, 90)).unwrap(); times.push(b.elapsed().as_secs_f64() * 1000.0); count = s.nodes.len();
+        if times.len() == 1 { println!("[READ] tabs {:?}\n[READ] first {:?}\n[READ] last {:?}", s.browser_tabs, s.nodes.iter().take(12).map(|n| format!("{} {}", n.role, n.name)).collect::<Vec<_>>(), s.nodes.iter().rev().take(6).map(|n| format!("{} {} {:?}", n.role, n.name, n.actions)).collect::<Vec<_>>()); } }
     show("the program itself", times, count);
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);

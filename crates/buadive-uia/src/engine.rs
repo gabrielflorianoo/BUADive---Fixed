@@ -809,8 +809,8 @@ fn capture_window_snapshot(
     // saves copying about twenty properties of each one from the browser.
     let named = unsafe { without_unnamed_boxes(automation, &cond) };
     let all_elements = named
-        .and_then(|cond| unsafe { root.FindAllBuildCache(TreeScope_Subtree, &cond, cache_req) })
-        .or_else(|_| unsafe { root.FindAllBuildCache(TreeScope_Subtree, &cond, cache_req) });
+        .and_then(|cond| unsafe { read_at_once(automation, hwnd, &cond, cache_req) })
+        .or_else(|_| unsafe { one_by_one(&root, &cond, cache_req) });
 
     let mut nodes: Vec<UiNode> = Vec::new();
     element_cache.clear();
@@ -818,10 +818,12 @@ fn capture_window_snapshot(
     let mut idx = 1usize;
     let mut hit_scan_cap = false;
 
-    if let Ok(arr) = all_elements {
-        let raw_len = unsafe { arr.Length().unwrap_or(0) };
-        hit_scan_cap = raw_len >= 2400;
-        let len = raw_len.min(2400);
+    let mut tabs_seen: Vec<BrowserTab> = Vec::new();
+    if let Ok(all) = all_elements {
+        hit_scan_cap = all.len() >= SCANNED;
+        if is_browser_process(&win_info.process_name) {
+            tabs_seen = all.iter().filter(|(_, in_page)| *in_page == Some(false)).filter_map(|(e, _)| tab_of(e, &win_info)).collect();
+        }
         let mut item_count = 0usize;
         let mut repeated_btn_names: HashMap<String, usize> = HashMap::new();
         let mut repeated_text_names: HashMap<(String, (i32, i32)), usize> = HashMap::new();
@@ -834,13 +836,10 @@ fn capture_window_snapshot(
         // An icon that waits for the text inside it to give it a name.
         let mut unnamed: Option<(UiNode, IUIAutomationElement, Rect)> = None;
 
-        for i in 0..len {
+        for (elem, _) in all {
             if nodes.len() >= max_nodes + EXTRA_ROWS {
                 break;
             }
-            let Ok(elem) = (unsafe { arr.GetElement(i) }) else {
-                continue;
-            };
             if let Some((mut node, mut rect)) = extract_node(&elem, idx, &win_info.rect) {
                 // Icons in a rail, such as Discord's servers, have no name of their own, only a
                 // hidden text inside. Without this they were missing from the list.
@@ -1003,7 +1002,9 @@ fn capture_window_snapshot(
         }
     }
 
-    let browser_tabs = if is_browser_process(&win_info.process_name) {
+    let browser_tabs = if tabs_seen.iter().any(|t| t.is_selected) {
+        tabs_seen
+    } else if is_browser_process(&win_info.process_name) {
         recent_tabs(&win_info, || {
             collect_browser_tab_elements_from_root(
                 automation,
@@ -1028,6 +1029,64 @@ fn capture_window_snapshot(
         captured_ms: start.elapsed().as_millis() as u64,
         is_sparse: interactive_count < 3,
     })
+}
+
+/// More elements than this are not looked at.
+const SCANNED: usize = 2400;
+
+/// The browser's own tab that this element is, unless it is an empty one.
+fn tab_of(elem: &IUIAutomationElement, window: &WindowInfo) -> Option<BrowserTab> {
+    let title = unsafe {
+        if elem.CachedControlType().ok()? != UIA_TabItemControlTypeId { return None; }
+        elem.CachedName().ok()?.to_string().trim().to_string()
+    };
+    (!title.is_empty() && !title.eq_ignore_ascii_case("New Tab")).then(|| BrowserTab {
+        title,
+        is_selected: get_cached_bool(elem, UIA_SelectionItemIsSelectedPropertyId),
+        hwnd: window.hwnd,
+        process_name: window.process_name.clone(),
+    })
+}
+
+/// Every element that fits, as one tree in one answer, and whether it belongs to a page. Asking for the same elements as a list took
+/// 1.6 times as long in Edge, because the tree is then walked from outside of the program.
+unsafe fn read_at_once(
+    automation: &IUIAutomation,
+    hwnd: HWND,
+    cond: &windows::Win32::UI::Accessibility::IUIAutomationCondition,
+    cache_req: &IUIAutomationCacheRequest,
+) -> windows::core::Result<Vec<(IUIAutomationElement, Option<bool>)>> {
+    unsafe {
+        let tree = cache_req.Clone()?;
+        tree.SetTreeScope(TreeScope_Subtree)?;
+        // Without this the parts that programs mark as internal come too.
+        tree.SetTreeFilter(&automation.CreateAndCondition(cond, &automation.ControlViewCondition()?)?)?;
+        let root = automation.ElementFromHandleBuildCache(hwnd, &tree)?;
+        // From top to bottom, as a list would have them.
+        let (mut found, mut open) = (Vec::new(), vec![(root, false)]);
+        while let Some((elem, in_page)) = open.pop() {
+            if let Ok(kids) = elem.GetCachedChildren() {
+                let page = in_page || elem.CachedControlType().is_ok_and(|k| k == UIA_DocumentControlTypeId);
+                let from = open.len();
+                open.extend((0..kids.Length().unwrap_or(0)).filter_map(|i| Some((kids.GetElement(i).ok()?, page))));
+                open[from..].reverse();
+            }
+            found.push((elem, Some(in_page)));
+            if found.len() >= SCANNED { break; }
+        }
+        Ok(found)
+    }
+}
+
+unsafe fn one_by_one(
+    root: &IUIAutomationElement,
+    cond: &windows::Win32::UI::Accessibility::IUIAutomationCondition,
+    cache_req: &IUIAutomationCacheRequest,
+) -> windows::core::Result<Vec<(IUIAutomationElement, Option<bool>)>> {
+    unsafe {
+        let list = root.FindAllBuildCache(TreeScope_Subtree, cond, cache_req)?;
+        Ok((0..list.Length()?.min(SCANNED as i32)).filter_map(|i| Some((list.GetElement(i).ok()?, None))).collect())
+    }
 }
 
 /// `cond`, but not an unnamed group or pane.
