@@ -634,7 +634,12 @@ impl CompanionState {
 
     fn restart_for_update(&mut self) {
         if let (Some(deps), Some(app)) = (&self.deps, &self.app_handle) {
-            if deps.harness.status().running || deps.voice.is_listening() || self.test_running || self.connecting.is_some() || self.installing.is_some() {return;}
+            if deps.harness.status().running || self.test_running || self.connecting.is_some() || self.installing.is_some() {
+                self.update_status = "Finish what is running first, then click again".into();
+                return;
+            }
+            // Closing ends the listening anyway, so the microphone is no reason to refuse.
+            deps.voice.stop_listening();
             crate::updates::restart();
             app.quit();
         }
