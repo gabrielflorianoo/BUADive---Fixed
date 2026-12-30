@@ -4,149 +4,12 @@
 //! Needs a desktop and `--test-threads=1`.
 #![cfg(windows)]
 
-use buadive_agent::{AgentHarness, AgentRunOutcome, ToolExecutor};
-use buadive_core::memory::MemoryStore;
-use buadive_core::{AppConfig, ProviderKind, SteerEvent, SteeringHub, TraceStore};
-use buadive_cursor::{AppCatalog, WindowAction};
-use buadive_providers::ProviderEngine;
-use buadive_uia::UiaEngine;
-use serde_json::{json, Value};
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+mod desk;
+
+use desk::{desk, desk_on, plan, step, uia};
+use serde_json::json;
+use std::sync::Mutex;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::TcpListener;
-
-fn uia() -> UiaEngine {
-    static UIA: OnceLock<UiaEngine> = OnceLock::new();
-    UIA.get_or_init(|| UiaEngine::start().unwrap()).clone()
-}
-
-type Script = fn(usize, &str) -> String;
-
-/// Answers the acting model by the number of the question, and says yes to every check. `slow`: the
-/// answer arrives in pieces, as from a real model, so its first step runs before the last one is known.
-async fn model(script: Script, slow: bool) -> (String, Arc<Mutex<Vec<String>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/v1", listener.local_addr().unwrap());
-    let asked: Arc<Mutex<Vec<String>>> = Default::default();
-    let log = asked.clone();
-    tokio::spawn(async move {
-        while let Ok((sock, _)) = listener.accept().await {
-            let log = log.clone();
-            tokio::spawn(async move {
-                let mut reader = BufReader::new(sock);
-                let mut length = 0;
-                loop {
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).await.unwrap_or(0) == 0 || line.trim().is_empty() { break; }
-                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") { length = v.trim().parse().unwrap_or(0); }
-                }
-                let mut body = vec![0u8; length];
-                if reader.read_exact(&mut body).await.is_err() { return; }
-                let body: Value = serde_json::from_slice(&body).unwrap();
-                let messages = body["messages"].as_array().unwrap();
-                let last = &messages.last().unwrap()["content"];
-                let prompt = last.as_str().or_else(|| last[0]["text"].as_str()).unwrap_or("").to_string();
-                let reply = if messages[0]["content"].as_str().is_some_and(|s| s.starts_with("You are the eyes")) {
-                    json!({"now": "The page.", "done": "yes", "missing": ""}).to_string()
-                } else if prompt.contains("Connection check only") { "{\"done\":\"READY\"}".into() } else {
-                    let n = { let mut log = log.lock().unwrap(); log.push(prompt.clone()); log.len() - 1 };
-                    tokio::time::sleep(Duration::from_millis(300)).await;
-                    script(n, &prompt)
-                };
-                let mut sock = reader.into_inner();
-                let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").await;
-                let letters: Vec<char> = reply.chars().collect();
-                for piece in letters.chunks(if slow { 12 } else { letters.len().max(1) }) {
-                    let chunk = json!({"choices": [{"index": 0, "delta": {"content": piece.iter().collect::<String>()}}]});
-                    let _ = sock.write_all(format!("data: {chunk}\n\n").as_bytes()).await;
-                    if slow { tokio::time::sleep(Duration::from_millis(45)).await; }
-                }
-            });
-        }
-    });
-    (url, asked)
-}
-
-struct Desk {
-    harness: AgentHarness,
-    hub: SteeringHub,
-    traces: TraceStore,
-    cfg: AppConfig,
-    hwnd: isize,
-    dir: PathBuf,
-    asked: Arc<Mutex<Vec<String>>>,
-}
-
-impl Drop for Desk {
-    fn drop(&mut self) {
-        let _ = buadive_cursor::manage_window_hwnd(self.hwnd, WindowAction::Close);
-        std::thread::sleep(Duration::from_millis(800));
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
-async fn desk(name: &str, script: Script) -> Desk {
-    desk_on("menus", name, script).await
-}
-
-async fn desk_on(page: &str, name: &str, script: Script) -> Desk {
-    let edge = [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"]
-        .into_iter().find(|p| std::path::Path::new(p).exists()).expect("Edge is not installed");
-    let dir = std::env::temp_dir().join(format!("bua-menus-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let (page, query) = page.split_once('?').map_or((page, String::new()), |(p, q)| (p, format!("?{q}")));
-    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/pages/{page}.html"));
-    std::process::Command::new(edge)
-        .args([&format!("--app=file:///{}{query}", file.display().to_string().replace('\\', "/")), &format!("--user-data-dir={}", dir.join("edge").display())])
-        .args(["--no-first-run", "--no-default-browser-check", "--disable-sync", "--force-renderer-accessibility", "--window-position=0,0", "--window-size=1000,720"])
-        .spawn().unwrap();
-    let (url, asked) = model(script, name.starts_with("slow")).await;
-    let mut executor = ToolExecutor::new(uia(), None, AppCatalog::default());
-    executor.memory = MemoryStore::in_dir(dir.join("memory"));
-    let (hub, traces) = (SteeringHub::new(), TraceStore::new());
-    let harness = AgentHarness::new(ProviderEngine::new(), executor, traces.clone(), hub.clone());
-    let mut cfg = AppConfig::default();
-    (cfg.provider, cfg.model) = (ProviderKind::OpenAiByok, "scripted".into());
-    (cfg.byok.openai_base_url, cfg.byok.openai_api_key) = (url, "test-key".into());
-    (cfg.animate_cursor, cfg.network_health_monitoring, cfg.screen_watcher, cfg.think_ahead, cfg.reply_bubble) = (false, false, true, false, false);
-    for _ in 0..150 {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        if let Some(w) = uia().list_windows().await.unwrap_or_default().into_iter().find(|w| w.process_name.eq_ignore_ascii_case("msedge.exe") && w.title.starts_with("HIT 0")) {
-            let _ = buadive_cursor::manage_window_hwnd(w.hwnd, WindowAction::Focus);
-            tokio::time::sleep(Duration::from_millis(1800)).await;
-            return Desk { harness, hub, traces, cfg, hwnd: w.hwnd, dir, asked };
-        }
-    }
-    panic!("the page did not open");
-}
-
-impl Desk {
-    /// What the page says was pressed last.
-    fn hit(&self) -> String {
-        buadive_cursor::window_title(self.hwnd).split_whitespace().nth(2).unwrap_or("").to_string()
-    }
-
-    async fn ask(&self, text: &str, before: Option<&AgentRunOutcome>) -> AgentRunOutcome {
-        let ev = SteerEvent::voice_final(text, text.split_whitespace().count()).in_session(9);
-        let out = self.harness.run_with_events(ev, self.cfg.clone(), None, before, &mut self.hub.subscribe()).await.unwrap();
-        for e in self.traces.get_run(&out.run_id).unwrap().events {
-            eprintln!("  {} | {} {:?}", e.title, e.content.lines().next().unwrap_or("").chars().take(150).collect::<String>(), e.duration_ms);
-        }
-        eprintln!("[MEASURED] \"{text}\": {} questions so far, {} ms, pressed {}", self.asked.lock().unwrap().len(), out.total_ms, self.hit());
-        out
-    }
-}
-
-fn step(tool: &str, args: Value) -> Value {
-    json!({"tool": tool, "args": args})
-}
-
-fn plan(steps: &[Value]) -> String {
-    json!({ "steps": steps }).to_string()
-}
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "Opens Edge"]
@@ -236,8 +99,10 @@ async fn words_in_a_picture_can_be_read_and_clicked() {
     let begun = std::time::Instant::now();
     let lines = buadive_cursor::ocr::read_window();
     eprintln!("[MEASURED] read {} lines in the picture in {:?}: {:?}", lines.len(), begun.elapsed(), lines.iter().map(|l| l.text()).collect::<Vec<_>>());
-    let first = desk.ask("clique em carregar jogo", None).await;
+    let first = desk.ask("quero voltar para a partida que eu salvei", None).await;
     assert_eq!((desk.hit().as_str(), desk.asked.lock().unwrap().len()), ("load", 1));
+    let first = desk.ask("clique em carregar jogo", Some(&first)).await;
+    assert_eq!((desk.hit().as_str(), desk.asked.lock().unwrap().len()), ("load", 1), "no model for a button that is named");
     let out = desk.ask("Nessa imagem, qual é o endereço?", Some(&first)).await;
     assert!(out.summary.contains("7d07c8d1"), "{}", out.summary);
 }
@@ -251,7 +116,8 @@ async fn a_row_that_does_nothing_is_opened_by_its_title() {
             0 => plan(&[step("click", json!({"name": "Run 28 of the app"}))]),
             _ => json!({"done": "Abri o run 28."}).to_string(),
         }).await;
-        let out = desk.ask("Abra o run 28", None).await;
+        // "Abra o run 28" would need no model at all, see `reflex.rs`.
+        let out = desk.ask("Quero ver o run 28", None).await;
         assert!(out.success, "{}", out.summary);
         assert_eq!((desk.hit().as_str(), desk.asked.lock().unwrap().len()), ("title28", 2), "{name}");
     }

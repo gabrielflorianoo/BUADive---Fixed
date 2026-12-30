@@ -1,0 +1,8 @@
+<!doctype html><meta charset="utf-8"><title>HIT 0 ready</title>
+<style>body{margin:0;font:15px Segoe UI,sans-serif;background:#f4f5f7}button,a{position:absolute;padding:8px 14px}#body{position:absolute;left:40px;top:200px}</style>
+<button style="left:40px;top:40px" onclick="hit('settings')">Settings</button>
+<button style="left:180px;top:40px" onclick="setTimeout(()=>{body.innerHTML='<h2>Quarterly report</h2><p>Revenue grew by 12 percent.</p><button style=&quot;left:0;top:90px&quot; onclick=&quot;hit(\'export\')&quot;>Export as PDF</button>';hit('report')},700)">Open report</button>
+<button style="left:330px;top:40px" onclick="0">Does nothing</button>
+<a href="#" style="left:480px;top:40px" onclick="event.preventDefault();hit('profile')">Your profile</a>
+<div id="body">Nothing here yet.</div>
+<script>let hits=0;const hit=k=>{document.title='HIT '+(++hits)+' '+k}</script>

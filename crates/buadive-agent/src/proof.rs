@@ -91,6 +91,8 @@ pub(crate) struct Proof {
     pub misses: usize,
     /// Said while the check ran.
     pub heard: Vec<buadive_core::SteerEvent>,
+    /// What the last visible step promised, seen on the screen after it and not before.
+    pub witness: Option<String>,
     /// The acting model was already asked to look for itself.
     pub looked_itself: bool,
 }
@@ -106,6 +108,7 @@ impl Proof {
             _ => false,
         };
         self.visible |= shows;
+        if shows { self.witness = None; }
         let acts = act(tool, args, self.acts.last());
         self.acts.extend(acts);
         if !matches!(tool, "done" | "wait" | "inspect" | "screenshot" | "list_windows" | "list_apps") {
@@ -120,6 +123,13 @@ impl Proof {
             Some(last @ (Act::Closed(_) | Act::Click)) => *last = Act::Closed(title.into()),
             _ => {}
         }
+    }
+
+    /// What was promised came, so nobody has to look at a picture. Not after something went wrong,
+    /// and not for what can't be undone.
+    pub(crate) fn witnessed(&self, request: &str) -> Option<&str> {
+        self.witness.as_deref().filter(|_| self.misses == 0 && !speech::denies(request) && !crate::recipes::is_complaint(request)
+            && ![Risk::Close, Risk::Erase, Risk::Buy, Risk::Send, Risk::Start].into_iter().any(|r| speech::asks_for(request, r)))
     }
 
     /// Whether the facts could settle this request, so that looking them up is worth it.

@@ -88,6 +88,18 @@ pub(crate) fn shows(snap: &UiSnapshot, expect: &str) -> bool {
     })
 }
 
+/// Whether what a step promised came with it: it is there now, was not before, and is more than the
+/// words that were typed. The program sees that at once, and a look by the second AI takes two
+/// to three seconds.
+pub(crate) fn appeared(before: &UiSnapshot, now: &UiSnapshot, expect: &str, typed: &str) -> bool {
+    let typed = plain(typed);
+    let named = |s: &UiSnapshot, e: &str| s.nodes.iter().any(|n| !matches!(n.role.as_str(), "edit" | "combo" | "doc" | "win" | "pane" | "tab") && plain(&n.name).contains(e));
+    expect.split('|').map(plain).filter(|e| e.chars().count() >= 3).any(|e| {
+        let title = |s: &UiSnapshot| plain(&s.window.title).contains(&e);
+        title(now) && !title(before) || !typed.contains(&e) && named(now, &e) && !named(before, &e)
+    })
+}
+
 /// A place that the model saw in a picture, `"at":[across,down]` in thousandths of it, becomes
 /// the x and y of the screen. Models that answer without thinking got this sum wrong.
 pub(crate) fn aim_at(args: &mut Value, sight: Option<[i32; 4]>) {
@@ -258,6 +270,23 @@ pub(crate) fn may_start(step: &PlannedStep, label: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_promise_counts_only_if_it_came_with_the_step() {
+        let screen = |title: &str, names: &[(&str, &str)]| {
+            let mut s = UiSnapshot { nodes: names.iter().map(|(r, n)| UiNode { role: r.to_string(), name: n.to_string(), ..Default::default() }).collect(), ..Default::default() };
+            s.window.title = title.into();
+            s
+        };
+        let before = screen("Hydrogen - Search", &[("edit", "Search"), ("link", "Price"), ("tab", "Grok")]);
+        let loading = screen("Hydrogen - Search", &[("edit", "Grok 4"), ("link", "Price"), ("tab", "Grok")]);
+        let after = screen("Grok 4 - Search", &[("edit", "Grok 4"), ("link", "Grok 4 is out")]);
+        assert!(!appeared(&before, &loading, "Grok", "Grok 4"), "only the typed words are there");
+        assert!(!appeared(&before, &loading, "Price", ""), "it was there before");
+        assert!(appeared(&before, &after, "Grok", "Grok 4"));
+        assert!(appeared(&before, &after, "Nope|is out", ""));
+        assert!(!appeared(&before, &after, "ok", ""), "too short to mean anything");
+    }
 
     fn step(tool: &str, args: Value) -> PlannedStep {
         PlannedStep { tool: tool.into(), args }

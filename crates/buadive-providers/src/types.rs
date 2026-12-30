@@ -42,6 +42,21 @@ pub struct ChatImage {
     pub base64_data: String,
 }
 
+/// Line in a prompt after which everything only describes this moment: the picture notes and the
+/// list of what is on the screen. The conversation keeps what stands before it. Two things come
+/// of that: old screens are not read again with every question, and the start of the next question
+/// is letter for letter the start of this one, so the server has it ready.
+pub const RIGHT_NOW: &str = "\n[RIGHT NOW]\n";
+
+/// A question as later questions of the same conversation remember it.
+pub fn remembered(prompt: &str, pictures: usize) -> String {
+    match prompt.rsplit_once(RIGHT_NOW) {
+        Some((lasting, _)) => format!("{lasting}\n[The screen of that moment is left out, its ids are not valid any more]"),
+        None if pictures > 0 => format!("{prompt}\n[{pictures} picture(s) were attached]"),
+        None => prompt.to_string(),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TurnRequest {
     pub system_prompt: String,

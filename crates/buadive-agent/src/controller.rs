@@ -190,8 +190,21 @@ pub fn decide(
             return interpret_type_ranking(s, &payload, ranked);
         }
 
-        // 4b. Direct click ("click <target>" / "press <target>" / "tap <target>")
-        if let Some(target) = extract_direct_click_target(cmd) {
+        // 4b. Direct click ("click <target>" / "press <target>" / "tap <target>"), also by the
+        // button's name in the other language, and "abra o run 28" if that is on the screen.
+        let target = extract_direct_click_target(cmd);
+        let harmless = |args: &Value| {
+            let label = args["name"].as_str().unwrap_or("");
+            !crate::guard::is_risky(label) && !crate::guard::clicks_close(args) && !is_consequential_step("click", args)
+        };
+        let known = match &target {
+            Some(target) => crate::reflex::find(s, target).map(|(n, _)| json!({ "id": n.id, "name": n.name })),
+            None => crate::reflex::opens(s, trimmed),
+        };
+        if let Some(args) = known.filter(harmless) {
+            return ControllerDecision::ExecuteLocal { tool: "click", args, has_trailing_clause: false, confidence: 0.97, candidates: vec![] };
+        }
+        if let Some(target) = target {
             let ranked = rank_candidates(s, CandidateIntent::Click, &target);
             if ranked.first().is_some_and(|b| buadive_core::portuguese::is_risky_button(&b.label)) {
                 return ControllerDecision::ConsultPlanner {

@@ -205,17 +205,34 @@ const STILL_EVERY: Duration = Duration::from_millis(100);
 const STILL_TIMES: usize = 2;
 /// How long to wait for any change at all. Some menus and pages take most of a second to react,
 /// and the agent would be told that its click did nothing.
-const REACTS: Duration = Duration::from_millis(850);
+pub(crate) const REACTS: Duration = Duration::from_millis(850);
+/// The same if the question can be asked again for a screen that changes later.
+pub(crate) const REACTS_SOON: Duration = Duration::from_millis(300);
 const STILL_LIMIT: Duration = Duration::from_millis(1500);
+
+/// Whether anything changes within `limit`, or another window comes to the front.
+pub(crate) async fn reacts(before: &ScreenPrint, limit: Duration) -> bool {
+    let begun = Instant::now();
+    loop {
+        let front = buadive_cursor::front_app_window().unwrap_or(0);
+        if front != before.hwnd || ScreenPrint::capture(front).is_none_or(|now| now.changed_tiles(before) & !under_bar(&now) != 0) {
+            return true;
+        }
+        if begun.elapsed() >= limit {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
 
 /// Waits until what a step set off has stopped moving. A page that is still loading gives a
 /// picture of the page before, and the agent then thinks that its click failed. True if it moved.
 /// `before` is what the agent saw last, to tell whether anything happened yet.
-pub(crate) async fn settle(hwnd: isize, before: Option<&ScreenPrint>) -> bool {
+pub(crate) async fn settle(hwnd: isize, before: Option<&ScreenPrint>, reacts: Duration) -> bool {
     let Some(mut last) = ScreenPrint::capture(hwnd) else { return false };
     let (started, mut still, mut moved) = (Instant::now(), 0, false);
     let mut reacted = before.is_none_or(|b| b.hwnd != hwnd || b.changed_tiles(&last) & !under_bar(&last) != 0);
-    while (still < STILL_TIMES || !reacted && started.elapsed() < REACTS) && started.elapsed() < STILL_LIMIT {
+    while (still < STILL_TIMES || !reacted && started.elapsed() < reacts) && started.elapsed() < STILL_LIMIT {
         tokio::time::sleep(STILL_EVERY).await;
         let Some(now) = ScreenPrint::capture(hwnd) else { break };
         let changed = now.changed_tiles(&last) & !under_bar(&now);
@@ -298,6 +315,11 @@ impl Album {
             self.frames.pop_front();
         }
         Added { note, before }
+    }
+
+    /// The newest picture, if it shows this window and was taken just now.
+    pub(crate) fn just_taken(&self, hwnd: isize) -> Option<(ScreenshotResult, ScreenPrint)> {
+        self.frames.back().filter(|f| f.print.hwnd == hwnd && f.at.elapsed() < Duration::from_millis(1500)).map(|f| (f.shot.clone(), f.print.clone()))
     }
 
     /// The picture that many looks before the newest one, and its age in seconds.

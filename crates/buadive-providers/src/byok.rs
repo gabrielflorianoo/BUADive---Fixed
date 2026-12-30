@@ -7,7 +7,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, Mutex, Notify};
 
-const MAX_BYOK_HISTORY_TURNS: usize = 10;
+/// Questions are kept without their screens, so a long conversation stays short.
+pub const MAX_BYOK_HISTORY_TURNS: usize = 24;
 
 #[derive(Debug, Clone, Default)]
 struct ByokSession {
@@ -173,12 +174,7 @@ impl WarmByokClient {
         if !raw_text.trim().is_empty() {
             let mut guard = self.sessions.lock().await;
             let entry = guard.entry(kind.clone()).or_default();
-            let compact_user = if req.images.is_empty() {
-                req.prompt.clone()
-            } else {
-                format!("[{} screenshot(s) attached]\n{}", req.images.len(), req.prompt)
-            };
-            entry.turns.push((compact_user, raw_text.clone()));
+            entry.turns.push((crate::types::remembered(&req.prompt, req.images.len()), raw_text.clone()));
             if entry.turns.len() > MAX_BYOK_HISTORY_TURNS {
                 let drop_n = entry.turns.len() - MAX_BYOK_HISTORY_TURNS;
                 entry.turns.drain(0..drop_n);
@@ -756,6 +752,37 @@ mod tests {
         assert!(reqs[1].contains("First turn"));
         assert!(reqs[1].contains("step1"));
         assert!(reqs[1].contains("Second turn"));
+    }
+
+    /// What the server has read already must come again letter for letter, or it reads it again.
+    #[tokio::test]
+    async fn the_next_question_starts_like_the_last_one_and_old_screens_are_gone() {
+        let sse = || ("text/event-stream", "data: {\"choices\":[{\"delta\":{\"content\":\"{}\"}}]}\n\ndata: [DONE]\n\n".to_string());
+        let (base, srv) = spawn_mock_http(vec![sse(), sse(), sse()]).await;
+        let client = WarmByokClient::new();
+        let cfg = ByokConfig { openai_api_key: "k".into(), openai_base_url: base, ..Default::default() };
+        for n in 1..=3 {
+            let ask = TurnRequest {
+                system_prompt: "SYS".into(), prompt: format!("GOAL: number {n}.{}e1 btn \"Old button {n}\"", crate::types::RIGHT_NOW),
+                images: vec![ChatImage { mime_type: "image/jpeg".into(), base64_data: "PICTURE".into() }],
+                model: "m".into(), effort: ReasoningEffort::Low, new_session: n == 1,
+            };
+            client.send_turn(&ProviderKind::OpenAiByok, &cfg, &ask, None).await.unwrap();
+        }
+        // Every text of a request in the order in which the model reads it.
+        let read = |r: &String| -> Vec<String> {
+            let body: Value = serde_json::from_str(r.split_once("\r\n\r\n").unwrap().1).unwrap();
+            body["messages"].as_array().unwrap().iter().map(|m| m["content"].as_str().or_else(|| m["content"][0]["text"].as_str()).unwrap().to_string()).collect()
+        };
+        let asked: Vec<Vec<String>> = srv.await.unwrap().iter().map(read).collect();
+        assert_eq!(asked[2].len(), 6);
+        for (before, now) in asked.iter().zip(&asked[1..]) {
+            let last = before.len() - 1;
+            assert_eq!(before[..last], now[..last], "nothing in the middle changed");
+            let lasting = before[last].split(crate::types::RIGHT_NOW).next().unwrap();
+            assert!(now[last].starts_with(lasting) && !now[last].contains("Old button"), "{}", now[last]);
+        }
+        assert!(asked[2][5].contains("Old button 3"));
     }
 
     #[tokio::test]

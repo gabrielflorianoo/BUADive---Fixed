@@ -1,0 +1,88 @@
+//! How long a request takes, and what it does not wait for. The scripted model answers after 0.3
+//! seconds. A real one needs two, so every question and every look less counts for more than here.
+//! Needs a desktop and `--test-threads=1`.
+#![cfg(windows)]
+
+mod desk;
+
+use desk::{desk_on, plan, step, uia};
+use serde_json::json;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+/// A button is named in the other language, and one that does nothing is left to the model.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens Edge"]
+async fn a_named_button_needs_no_model() {
+    let desk = desk_on("late", "reflex", |_, _| json!({"done": "Esse botão não faz nada."}).to_string()).await;
+    let first = desk.ask("Clica em configurações", None).await;
+    assert!(first.success, "{}", first.summary);
+    assert_eq!((desk.hit().as_str(), desk.asked.lock().unwrap().len()), ("settings", 0));
+    let second = desk.ask("Abra o seu perfil", Some(&first)).await;
+    assert_eq!((desk.hit().as_str(), desk.asked.lock().unwrap().len()), ("profile", 0));
+    assert!(first.total_ms < 1500 && second.total_ms < 1500, "{} {}", first.total_ms, second.total_ms);
+    let third = desk.ask("Clique em does nothing", Some(&second)).await;
+    let asked = desk.asked.lock().unwrap();
+    assert!(asked.len() == 1 && asked[0].contains("did not change at all"), "{} {}", asked.len(), third.summary);
+}
+
+/// The page comes 0.7 seconds after the click. The question goes out before that, and again with
+/// the new page. What the model promised came true, so the second AI is not asked.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens Edge"]
+async fn a_late_page_is_asked_about_again_and_a_kept_promise_needs_no_look() {
+    let desk = desk_on("late", "late", |_, prompt| {
+        if !prompt.contains("LAST RESULT") { return plan(&[step("click", json!({"name": "Open report"}))]); }
+        if prompt.contains("Export as PDF") { return plan(&[step("click", json!({"name": "Export as PDF", "expect": "export"})), step("done", json!({"summary": "Exportei o relatório."}))]); }
+        json!({"done": "O relatório não abriu."}).to_string()
+    }).await;
+    let out = desk.ask("Quero o relatório em PDF", None).await;
+    assert!(out.success, "{}", out.summary);
+    assert_eq!(desk.hit(), "export");
+    assert_eq!(desk.looks.load(Ordering::SeqCst), 0, "the title says it");
+    let asked = desk.asked.lock().unwrap();
+    // Old screens are not in the conversation any more, and every question says what is now.
+    assert!(asked.iter().all(|a| a.matches("[RIGHT NOW]").count() == 1));
+    eprintln!("[MEASURED] {} questions for it", asked.len());
+}
+
+/// What a browser tells about a page that is still loading. Only prints, to build on facts.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens Edge"]
+async fn what_loading_looks_like() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/page", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let slow = String::from_utf8_lossy(&buf[..n]).contains("GET /slow");
+                if slow { tokio::time::sleep(Duration::from_secs(5)).await; }
+                let body = if slow { String::new() } else { "<!doctype html><title>Loading test</title><h1>First part</h1><button>One</button><script src='/slow.js'></script><h2>Last part</h2>".to_string() };
+                let _ = sock.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+            });
+        }
+    });
+    let edge = [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"]
+        .into_iter().find(|p| std::path::Path::new(p).exists()).expect("Edge is not installed");
+    let dir = std::env::temp_dir().join(format!("bua-loading-{}", std::process::id()));
+    std::process::Command::new(edge).args([&format!("--user-data-dir={}", dir.display()), "--no-first-run", "--no-default-browser-check", "--disable-sync", "--force-renderer-accessibility", "--new-window", &url]).spawn().unwrap();
+    let begun = std::time::Instant::now();
+    let mut told = String::new();
+    while begun.elapsed() < Duration::from_secs(14) {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let Some(w) = uia().list_windows().await.unwrap_or_default().into_iter().find(|w| w.process_name.eq_ignore_ascii_case("msedge.exe")) else { continue };
+        let Ok(snap) = uia().snapshot_window(w.hwnd, 90).await else { continue };
+        let top = snap.nodes.iter().find(|n| n.role == "doc").map_or(i32::MAX, |d| d.rect.top);
+        let bar: Vec<String> = snap.nodes.iter().filter(|n| n.role == "btn" && n.rect.top < top).map(|n| format!("{}[{}]", n.name, n.state.clone().unwrap_or_default())).collect();
+        let tabs: Vec<&str> = snap.nodes.iter().filter(|n| n.role == "tab").map(|n| n.name.as_str()).collect();
+        let docs: Vec<String> = snap.nodes.iter().filter(|n| n.role == "doc").map(|n| format!("{}|{:?}|{:?}", n.name, n.value, n.state)).collect();
+        let now = format!("title {:?} tabs {tabs:?} docs {docs:?} bar {bar:?} page {}", w.title, snap.nodes.iter().filter(|n| n.rect.top >= top).count());
+        if now != told { eprintln!("[LOADING] {} ms: {now}", begun.elapsed().as_millis()); told = now; }
+    }
+    for w in uia().list_windows().await.unwrap_or_default().into_iter().filter(|w| w.process_name.eq_ignore_ascii_case("msedge.exe")) {
+        let _ = buadive_cursor::manage_window_hwnd(w.hwnd, buadive_cursor::WindowAction::Close);
+    }
+}

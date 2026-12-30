@@ -44,6 +44,9 @@ jobs:
       - name: Menus on a crowded page
         if: success() || failure()
         run: cargo test --locked -p buadive-agent --test menus -j 2 -- --ignored --nocapture --test-threads=1
+      - name: How fast it is
+        if: success() || failure()
+        run: cargo test --locked -p buadive-agent --test speed -j 2 -- --ignored --nocapture --test-threads=1
       - name: Its own words in the pictures
         if: success() || failure()
         run: cargo test --locked -p buadive-agent --test own_texts -j 2 -- --ignored --nocapture
