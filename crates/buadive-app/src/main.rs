@@ -435,9 +435,12 @@ fn run_gui(rt: tokio::runtime::Runtime) -> Result<()> {
     notch::release_shortcut();
     voice.shutdown();
     buadive_core::later::flush();
-    rt.block_on(async { tokio::join!(providers.shutdown_all(), helpers.close_helper()) });
+    // A helper that hangs must not keep the update from being installed.
+    rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(providers.shutdown_all(), helpers.close_helper()) }).await.ok() });
     let result = updates::finish();
     if let Err(e) = &result { package::report_error(e); }
+    // Nor may this process linger: the updated one waits only a few seconds for it to end.
+    rt.shutdown_timeout(Duration::from_secs(2));
     result
 }
 

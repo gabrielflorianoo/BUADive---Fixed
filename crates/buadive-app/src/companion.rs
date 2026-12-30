@@ -3415,6 +3415,9 @@ fn apply_window_icon_from_exe() {
 
 /// Launches the pure-Rust GPU-rendered Rune Companion App window.
 pub fn run_rune_companion(deps: Arc<AppDeps>) {
+    // Without this the window library ends the process as soon as the window closes, and nothing
+    // after `run` happens: the update was downloaded and never installed.
+    rune::orderly_exit();
     let spec = AppSpec::<CompanionState> {
         fonts: rune_theme_opencode::FONTS,
         families: rune_theme_opencode::FAMILIES,
