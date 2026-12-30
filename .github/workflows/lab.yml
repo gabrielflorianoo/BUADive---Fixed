@@ -31,4 +31,4 @@ jobs:
       - name: The program
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./.github/scripts/lab.ps1 -run here -what "words"
+        run: ./.github/scripts/lab.ps1 -run here -what "youtube"

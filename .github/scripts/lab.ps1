@@ -50,9 +50,11 @@ if ($what -match "programs|all") {
   }
 }
 if ($what -match "youtube|all") {
-  Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
-  Start-Process $edge -ArgumentList "https://www.youtube.com/results?search_query=lofi+hip+hop", "--no-first-run", "--window-position=0,0", "--window-size=1000,720"
-  foreach ($s in 4, 3, 6) { Start-Sleep $s; echo "=== youtube after $s more seconds"; & $exe uia-dump --max-nodes 160 2>&1 | Out-String -Width 400 }
+  foreach ($u in "https://www.youtube.com/results?search_query=bach&hl=pt-BR", "https://www.youtube.com/results?search_query=bolo+de+cenoura&hl=pt-BR", "https://www.youtube.com/results?search_query=notebook&hl=pt-BR", "https://www.youtube.com/results?search_query=legi%C3%A3o+urbana&hl=pt-BR", "https://www.youtube.com/watch?v=dQw4w9WgXcQ&hl=pt-BR") {
+    Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
+    Start-Process $edge -ArgumentList $u, "--no-first-run", "--window-position=0,0", "--window-size=1000,720"
+    Start-Sleep 13; echo "=== youtube $u"; & $exe uia-dump --max-nodes 160 2>&1 | Out-String -Width 400
+  }
 }
 if ($what -match "words|all") {
   Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
