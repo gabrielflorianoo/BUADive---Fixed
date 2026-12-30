@@ -437,8 +437,9 @@ impl UiaEngine {
                     if reads { read_at = Instant::now(); }
                 }
 
+                // All of these have to go before COM does.
                 drop(element_cache);
-                drop(cache_req);
+                drop((cache_req, few));
                 drop(automation);
                 unsafe { CoUninitialize() };
             })?;
