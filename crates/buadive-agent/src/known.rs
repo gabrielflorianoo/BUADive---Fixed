@@ -328,11 +328,15 @@ pub(crate) fn plan(whole: &str, windows: &[WindowInfo], front: Option<&UiSnapsho
         let keys = match plain[..] {
             ["abre" | "abra" | "abrir" | "mostra" | "mostre", "historico"] => Some(("ctrl+h", "Abri o histórico.")),
             ["abre" | "abra" | "abrir" | "mostra" | "mostre", "favoritos"] => Some(("ctrl+shift+o", "Abri os favoritos.")),
+            ["salva" | "salve" | "adiciona" | "adicione" | "coloca" | "coloque", "favoritos"] | ["favorita" | "favorite", "pagina" | "site"] | ["salva" | "salve" | "adiciona" | "adicione", "pagina" | "site", "favoritos"] => Some(("ctrl+d", "Salvei nos favoritos.")),
             ["abre" | "abra" | "abrir", "uma", "nova", "janela"] | ["abre" | "abra" | "abrir", "nova" | "outra", "janela"] | ["nova", "janela"] => Some(("ctrl+n", "Abri uma nova janela.")),
             _ => None,
         };
         if let Some((keys, done)) = keys {
-            return Some(write(vec![step("hotkey", json!({"keys": keys}))], done));
+            let mut steps = vec![step("hotkey", json!({"keys": keys}))];
+            // The browser asks for the name of the bookmark, and what it suggests is fine.
+            if keys == "ctrl+d" { steps.push(step("wait", json!({"ms": 350}))); steps.push(step("hotkey", json!({"keys": "enter"}))); }
+            return Some(write(steps, done));
         }
     }
     if buadive_core::portuguese::canonical(ask).as_deref() == Some("copy all") && asked.len() == 1 {
@@ -506,11 +510,33 @@ pub(crate) fn play_first(what: &str, open: bool) -> String {
 }
 
 const ASKS_ABOUT_NO: &str = "Você quer que eu faça isto:";
+const ASKS_ABOUT_POWER: &str = "Quer mesmo";
+/// What a "sim" to that question becomes. Nobody says it like this by accident.
+const CONFIRMED: &str = ", confirmado por mim agora";
+
+/// "Desliga o computador", "reinicia o PC", "coloca o notebook para dormir", and whether the user
+/// was asked already.
+fn power(ask: &str) -> Option<(&'static str, bool)> {
+    let (ask, sure) = ask.strip_suffix(CONFIRMED).map_or((ask, false), |a| (a, true));
+    let plain = words(ask);
+    let plain: Vec<&str> = plain.iter().map(String::as_str).filter(|w| !matches!(*w, "por" | "favor" | "jarvis" | "agora" | "pode" | "voce" | "o" | "a" | "meu" | "pra" | "para" | "mim" | "ai" | "e")).collect();
+    let machine = |w: &str| matches!(w, "computador" | "pc" | "notebook" | "windows" | "maquina" | "laptop");
+    let action = match plain[..] {
+        ["desliga" | "desligue" | "desligar", m] if machine(m) => "shutdown",
+        ["reinicia" | "reinicie" | "reiniciar", m] if machine(m) => "restart",
+        ["suspende" | "suspenda" | "suspender" | "hiberna" | "hiberne", m] if machine(m) => "sleep",
+        ["coloca" | "coloque" | "bota" | "bote" | "poe", m, "dormir" | "descansar"] if machine(m) => "sleep",
+        ["coloca" | "coloque" | "bota" | "bote" | "poe", m, "em" | "no", "suspensao" | "repouso"] if machine(m) => "sleep",
+        _ => return None,
+    };
+    Some((action, sure))
+}
 
 /// The order that a "sim" stands for, if the last thing said was the question above.
 pub(crate) fn settles_no(asked: &str, answered: &str, reply: &str) -> Option<String> {
-    if !answered.starts_with(ASKS_ABOUT_NO) { return None; }
-    let No::Unclear(order) = opening_no(asked, None) else { return None };
+    let order = if answered.starts_with(ASKS_ABOUT_POWER) && power(asked).is_some() { format!("{}{CONFIRMED}", asked.trim_end_matches(['.', '!', '?'])) }
+        else if answered.starts_with(ASKS_ABOUT_NO) { match opening_no(asked, None) { No::Unclear(order) => order, _ => return None } }
+        else { return None };
     let said: Vec<String> = words(reply).into_iter().filter(|w| !matches!(w.as_str(), "e" | "isso" | "por" | "favor" | "jarvis" | "que" | "voce" | "ai" | "agora")).collect();
     let yes = matches!(said.iter().map(String::as_str).collect::<Vec<_>>()[..], ["sim"] | ["sim", _] | ["pode"] | ["pode", "fazer"] | ["pode", "sim"] | ["faz"] | ["faca"] | ["pra", "fazer"] | ["para", "fazer"] | ["quero"] | ["quero", _] | ["claro"]);
     yes.then_some(order)
@@ -534,6 +560,17 @@ pub(crate) fn answer(ask: &str, now: chrono::DateTime<chrono::Local>) -> Option<
     use chrono::{Datelike, Timelike};
     if let Some(sum) = sum(ask) {
         return Some(write(vec![], &sum));
+    }
+    if crate::remind::cancels(ask) {
+        return Some(write(vec![step("remind", json!({"clear": true}))], "Tirei os lembretes."));
+    }
+    if let Some(one) = crate::remind::wanted(ask, now) {
+        let about = if one.text == "O tempo acabou." { String::new() } else { format!(": {}", one.text) };
+        return Some(write(vec![step("remind", json!({"due": one.due.to_rfc3339(), "text": one.text}))], &format!("Certo, te aviso {}{about}.", crate::remind::when(one.due, now)).replace("..", ".")));
+    }
+    if let Some((action, sure)) = power(ask) {
+        return Some(if action == "sleep" || sure { write(vec![step("power", json!({"action": action, "confirmed": true}))], "Até logo.") }
+            else { write(vec![], &format!("{ASKS_ABOUT_POWER} {} o computador agora?", if action == "restart" { "reiniciar" } else { "desligar" })) });
     }
     // Closing or deleting what was not to be closed is worse than a short question.
     if let No::Unclear(order) = opening_no(ask, None) {
@@ -745,6 +782,32 @@ mod tests {
         }
         let all = plan("Copia tudo", &open(), None).unwrap();
         assert!(all.find("ctrl+a").unwrap() < all.find("ctrl+c").unwrap());
+    }
+
+    #[test]
+    fn the_computer_is_only_turned_off_after_a_yes() {
+        let now = chrono::Local::now();
+        let said = |plan: &str| serde_json::from_str::<Value>(plan).unwrap();
+        let asks = said(&answer("Desliga o computador, por favor", now).unwrap());
+        assert_eq!(asks["steps"][0]["args"]["summary"], "Quer mesmo desligar o computador agora?");
+        assert!(!asks.to_string().contains("power"));
+        let yes = settles_no("Desliga o computador, por favor", "Quer mesmo desligar o computador agora?", "Sim").unwrap();
+        assert!(answer(&yes, now).unwrap().contains(r#""action":"shutdown""#));
+        assert_eq!(settles_no("Desliga o computador", "Quer mesmo desligar o computador agora?", "Não"), None);
+        assert_eq!(settles_no("Abre o Discord", "Quer mesmo desligar o computador agora?", "Sim"), None);
+        assert!(answer("Reinicia o PC", now).unwrap().contains("reiniciar"));
+        assert!(answer("Coloca o notebook para dormir", now).unwrap().contains(r#""action":"sleep""#));
+        for ask in ["Desliga o som", "Reinicia o jogo", "Como desligo o computador?", "Desliga o computador do João", "Não desliga o computador"] {
+            assert!(answer(ask, now).is_none_or(|p| !p.contains("power") && !p.contains("Quer mesmo")), "{ask}");
+        }
+    }
+
+    #[test]
+    fn reminders_are_set_without_the_model() {
+        let now = chrono::Local::now();
+        let p = answer("Me avisa em 10 minutos pra tirar o bolo", now).unwrap();
+        assert!(p.contains(r#""tool":"remind""#) && p.contains("Tirar o bolo") && p.contains("Certo, te aviso em 10 minutos: Tirar o bolo."), "{p}");
+        assert!(answer("Cancela o timer", now).unwrap().contains(r#""clear":true"#));
     }
 
     #[test]

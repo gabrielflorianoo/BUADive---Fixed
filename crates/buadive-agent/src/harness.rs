@@ -160,6 +160,7 @@ impl AgentHarness {
         hub: SteeringHub,
     ) -> Self {
         let recipes = Recipes::in_dir(executor.memory.root());
+        crate::remind::open(executor.memory.root());
         let behind = Behind::in_dir(executor.memory.root());
         Self {
             recipes,

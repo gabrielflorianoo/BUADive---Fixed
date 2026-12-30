@@ -184,7 +184,7 @@ async fn a_film_on_the_page_holds_nothing_up() {
 #[ignore = "Opens Edge"]
 async fn a_passage_far_down_is_shown_at_once_and_a_summary_has_it_all() {
     let desk = desk_on("article", "passage", |_, prompt| {
-        if prompt.contains("profundidade do cais") && !prompt.contains("The page shows this passage now") {
+        if prompt.contains("profundidade do cais") {
             return plan(&[step("scroll_to", json!({"text": if prompt.contains("42 metres deep") { "The harbour of Vila Serena" } else { "nothing" }})), step("done", json!({"summary": "Aqui está."}))]);
         }
         let all = ["Paragraph 0 is", "Paragraph 70 is", "Paragraph 139 is", "42 metres deep"].iter().all(|t| prompt.contains(t));
@@ -239,6 +239,25 @@ async fn a_very_long_page_is_read_in_parts_and_late_comments_are_found() {
     eprintln!("[MEASURED] a comment that was not loaded yet: {} ms, {place:?}", out.total_ms);
     assert!(out.success && place.is_some_and(|r| r.top > snap.window.rect.top + 30 && r.bottom <= snap.window.rect.bottom), "{} {place:?}", out.summary);
     assert_eq!(desk.asked.lock().unwrap().len(), 0);
+}
+
+/// Set without the model, told at its time, and taken back by a word.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens Edge"]
+async fn a_reminder_comes_at_its_time() {
+    let desk = desk_on("note", "remind", |_, _| json!({"done": "Não sei."}).to_string()).await;
+    let set = desk.ask("Me avisa em 4 segundos pra beber água", None).await;
+    assert!(set.success && set.summary.contains("Beber água"), "{}", set.summary);
+    assert_eq!(buadive_agent::reminders_to_come(), 1);
+    tokio::time::sleep(Duration::from_millis(5500)).await;
+    assert_eq!(buadive_agent::reminders_to_come(), 0);
+    desk.ask("Coloca um timer de 20 minutos", None).await;
+    assert_eq!(buadive_agent::reminders_to_come(), 1);
+    let off = desk.ask("Cancela o timer", None).await;
+    assert_eq!((buadive_agent::reminders_to_come(), desk.asked.lock().unwrap().len()), (0, 0), "{}", off.summary);
+    // Never turned off without a yes, which nobody says here.
+    let asks = desk.ask("Desliga o computador", None).await;
+    assert_eq!(asks.summary, "Quer mesmo desligar o computador agora?");
 }
 
 /// Music in a window that is not in front. Windows knows who plays, so nothing is read or asked, and

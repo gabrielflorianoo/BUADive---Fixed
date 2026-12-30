@@ -9,6 +9,7 @@ pub mod media;
 pub mod notch;
 pub mod ocr;
 pub mod overlay;
+pub mod power;
 pub mod own;
 pub mod reply;
 pub mod screenshot;

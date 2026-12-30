@@ -425,6 +425,17 @@ pub fn launch_with_catalog_state(
         "chess" | "chess.com" | "chess dot com" => Some(("open_url", json!({"url":"https://www.chess.com/"}))),
         "krillion" | "krillian" | "krilion" | "krilian" | "grillian" | "guralian" | "crillion"
         | "krillion game" => Some(("open_url", json!({"url":"https://krillion.io/"}))),
+        // Pages of the settings of Windows have addresses of their own.
+        "wifi settings" => Some(("open_app", json!({"app": "ms-settings:network-wifi"}))),
+        "bluetooth settings" => Some(("open_app", json!({"app": "ms-settings:bluetooth"}))),
+        "sound settings" => Some(("open_app", json!({"app": "ms-settings:sound"}))),
+        "display settings" => Some(("open_app", json!({"app": "ms-settings:display"}))),
+        "battery settings" => Some(("open_app", json!({"app": "ms-settings:batterysaver"}))),
+        "windows update" => Some(("open_app", json!({"app": "ms-settings:windowsupdate"}))),
+        "installed apps" => Some(("open_app", json!({"app": "ms-settings:appsfeatures"}))),
+        "printer settings" => Some(("open_app", json!({"app": "ms-settings:printers"}))),
+        "wallpaper settings" => Some(("open_app", json!({"app": "ms-settings:personalization-background"}))),
+        "notification center" => Some(("open_app", json!({"app": "ms-actioncenter:"}))),
         "downloads" | "my downloads" | "downloads folder" | "file explorer downloads" => {
             Some(("open_path", json!({"path":"Downloads"})))
         }
@@ -577,6 +588,8 @@ fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
         "snap window right" => Some(("hotkey", json!({"keys": "win+right"}))),
         "snap window left" => Some(("hotkey", json!({"keys": "win+left"}))),
         // Windows keeps it in Pictures\Screenshots, and it can be pasted.
+        // It goes to the clipboard.
+        "copy a picture of the window" => Some(("hotkey", json!({"keys": "alt+printscreen"}))),
         "take a screenshot" => Some(("hotkey", json!({"keys": "win+printscreen"}))),
         "print page" => Some(("hotkey", json!({"keys": "ctrl+p"}))),
         "open task manager" => Some(("hotkey", json!({"keys": "ctrl+shift+escape"}))),
@@ -1498,6 +1511,15 @@ mod tests {
             let (tool, args) = playback(say, on).unwrap();
             assert_eq!((tool, args["id"].as_str()), (if button.is_some() { "click" } else { "wait" }, button), "{say}");
         }
+    }
+
+    #[test]
+    fn pages_of_the_settings_open_directly() {
+        for (say, page) in [("Abre o Wi-Fi", "ms-settings:network-wifi"), ("Abre as configurações de Bluetooth", "ms-settings:bluetooth"), ("Abre as configurações de som", "ms-settings:sound"), ("Abre a central de notificações", "ms-actioncenter:"), ("Abre o Windows Update", "ms-settings:windowsupdate")] {
+            let l = early_launch(&buadive_core::SteerEvent::voice_final(say, 4), None).unwrap();
+            assert_eq!((l.tool, l.args["app"].as_str()), ("open_app", Some(page)), "{say}");
+        }
+        assert_eq!(early_launch(&buadive_core::SteerEvent::voice_final("Tira um print dessa janela", 5), None).unwrap().args["keys"], "alt+printscreen");
     }
 
     #[test]
