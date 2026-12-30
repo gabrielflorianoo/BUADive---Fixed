@@ -535,13 +535,15 @@ impl UiaEngine {
 
     #[track_caller]
     pub fn snapshot_foreground(&self, max_nodes: usize) -> impl Future<Output = Result<UiSnapshot>> + Send + '_ {
-        let from = std::panic::Location::caller();
-        async move {
-            let begun = Instant::now();
-            let read = self.capture_foreground(max_nodes, false).await;
-            self.spent.lock().push((from.file().rsplit(['/', '\\']).next().unwrap_or(""), from.line(), begun.elapsed().as_millis() as u64));
-            read
-        }
+        self.snapshot_for(max_nodes, std::panic::Location::caller())
+    }
+
+    /// `from`: the place in the code that wants it, for the log.
+    pub async fn snapshot_for(&self, max_nodes: usize, from: &'static std::panic::Location<'static>) -> Result<UiSnapshot> {
+        let begun = Instant::now();
+        let read = self.capture_foreground(max_nodes, false).await;
+        self.spent.lock().push((from.file().rsplit(['/', '\\']).next().unwrap_or(""), from.line(), begun.elapsed().as_millis() as u64));
+        read
     }
 
     // Watcher snapshots must never replace the agent's ID -> element bindings.

@@ -165,12 +165,12 @@ impl AgentHarness {
             recipes,
             behind,
             providers,
+            preparer: executor.preparer.clone(),
             executor,
             traces,
             hub,
             live_status: Arc::new(RwLock::new(LiveStatus::default())),
             dom_watch_flag: None,
-            preparer: SessionPreparer::new(),
             verifier: VerificationTracker::new(),
             lens: DiveLensStore::new(),
             context_sync: None,
@@ -286,10 +286,10 @@ impl AgentHarness {
                 } => {}
             }
             looked = buadive_cursor::front_app_window().and_then(buadive_cursor::ScreenPrint::capture);
-            match self.executor.uia.snapshot_foreground(90).await {
-                Ok(now) => fresh = Some(Box::new(now)),
-                Err(_) if begun.elapsed() >= patience => return Watched::Missing(promise.or(aim).unwrap_or_default().to_string(), None),
-                Err(_) => {}
+            match self.executor.read().await {
+                Some(now) => fresh = Some(Box::new(now)),
+                None if begun.elapsed() >= patience => return Watched::Missing(promise.or(aim).unwrap_or_default().to_string(), None),
+                None => {}
             }
         }
     }
@@ -300,7 +300,7 @@ impl AgentHarness {
         const WAITS: Duration = Duration::from_millis(900);
         let begun = Instant::now();
         loop {
-            if let Ok(snap) = self.executor.uia.snapshot_foreground(90).await {
+            if let Some(snap) = self.executor.read().await {
                 // The same button of another program is not meant.
                 let asks = program.is_empty() || snap.window.process_name.eq_ignore_ascii_case(program);
                 if let Some(name) = names.split('|').map(str::trim).filter(|n| asks && !n.is_empty()).find(|n| crate::pace::is_there(&snap, n, true)) {
@@ -423,7 +423,7 @@ impl AgentHarness {
         // A page that is still white would only be judged "not done", and then the model has to be
         // asked once more. Four of five wrong verdicts in a real session were pages that loaded.
         while begun.elapsed() < Duration::from_millis(3500) && !self.hub.is_cancelled() {
-            let Ok(now) = self.executor.uia.snapshot_foreground(40).await else { break };
+            let Some(now) = self.preparer.glance(&self.executor.uia).await else { break };
             // A game has no names either, but it is not one plain color.
             let plain = buadive_uia::view::page(&now).zip(buadive_cursor::ScreenPrint::capture(now.window.hwnd))
                 .is_some_and(|(p, print)| buadive_uia::view::is_blank(&now) && print.is_plain((p.left, p.top, p.right, p.bottom)));
@@ -1684,7 +1684,7 @@ impl AgentHarness {
                             }
                             if !cached && (last_snap.is_some() || !steer_rx.is_empty()) {
                                 if last_snap.is_some() {
-                                    last_snap = self.executor.uia.snapshot_foreground(90).await.ok();
+                                    last_snap = self.executor.look().await;
                                     exec_gate.note_dom_refreshed();
                                 }
                                 round = round.saturating_sub(1);
@@ -1958,7 +1958,7 @@ impl AgentHarness {
                             }
                             if redirected {
                                 if last_snap.is_none() && !speaking {
-                                    last_snap = self.executor.uia.snapshot_foreground(90).await.ok();
+                                    last_snap = self.executor.look().await;
                                     if last_snap.is_some() { exec_gate.note_dom_refreshed(); }
                                 }
                                 continue;
@@ -1981,7 +1981,7 @@ impl AgentHarness {
                             self.live_status.write().action_flash = None;
                             self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::Error,
                                 "Local action failed", e.to_string()));
-                            last_snap = self.executor.uia.snapshot_foreground(90).await.ok();
+                            last_snap = self.executor.look().await;
                             if last_snap.is_some() { exec_gate.note_dom_refreshed(); }
                         }
                     }
@@ -1996,7 +1996,7 @@ impl AgentHarness {
                 }
             }
             if last_snap.is_none() && pinned_hwnd.is_none() {
-                last_snap = self.executor.uia.snapshot_foreground(90).await.ok();
+                last_snap = self.executor.look().await;
                 if last_snap.is_some() { exec_gate.note_dom_refreshed(); }
             }
 
@@ -2159,7 +2159,7 @@ impl AgentHarness {
                 look_again = !waits;
                 // The last step was watched until it came to rest. What comes later is asked about again.
                 if (waits || !std::mem::take(&mut rested)) && crate::eye::settle(hwnd, pictures.last(), if waits { crate::eye::REACTS } else { crate::eye::REACTS_SOON }).await {
-                    if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await { last_snap = Some(fresh); }
+                    if let Some(fresh) = self.executor.look().await { last_snap = Some(fresh); }
                 }
                 quiet = pictures.last().zip(buadive_cursor::ScreenPrint::capture(hwnd).as_ref())
                     .is_some_and(|(a, b)| a.hwnd == b.hwnd && a.changed_tiles(b) & !crate::eye::under_bar(b) == 0);
@@ -2174,7 +2174,7 @@ impl AgentHarness {
                         if let Ok(done) = self.executor.execute_observed("click", &args, Some(snap), &cfg, true, Some(self.hub.clone())).await {
                             last_action_report.push_str(&format!("\n- The row did nothing, so its title \"{name}\" was clicked: {}", done.output));
                             crate::eye::settle(hwnd, pictures.last(), crate::eye::REACTS).await;
-                            if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await { last_snap = Some(fresh); }
+                            if let Some(fresh) = self.executor.look().await { last_snap = Some(fresh); }
                         }
                     }
                 }
@@ -2182,7 +2182,7 @@ impl AgentHarness {
                 if let Some((button, snap)) = pressed.take().zip(last_snap.as_ref()) {
                     if self.open_another_way(&button, snap).await {
                         crate::eye::settle(hwnd, pictures.last(), crate::eye::REACTS).await;
-                        if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await { last_snap = Some(fresh); }
+                        if let Some(fresh) = self.executor.look().await { last_snap = Some(fresh); }
                         self.note_behind(&mut Some(button), last_snap.as_ref());
                     }
                 }
@@ -2770,7 +2770,7 @@ impl AgentHarness {
                         if !going {
                             // The screen may have changed since the question, so look again before aiming.
                             if unseen && label.is_some() {
-                                if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await { last_snap = Some(fresh); }
+                                if let Some(fresh) = self.executor.look().await { last_snap = Some(fresh); }
                                 unseen = false;
                             }
                             if streamed_actions_in_turn > 0 {
@@ -3609,7 +3609,7 @@ impl AgentHarness {
                                 break;
                             }
                             // What closes is the page in front now, not the one from before.
-                            if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await { last_snap = Some(fresh); }
+                            if let Some(fresh) = self.executor.look().await { last_snap = Some(fresh); }
                             unseen = false;
                             if let Some(args) = planned.args.as_object_mut() { args.remove("in_title"); }
                         }
@@ -3622,7 +3622,7 @@ impl AgentHarness {
                         let aim = crate::pace::aims_at(&planned).map(str::to_owned).or(by_id)
                             .filter(|_| pinned_hwnd.is_none() && planned.args.get("one_of").is_none() && !is_color);
                         if unseen && aim.is_none() && planned.args["id"].is_string() {
-                            if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await { last_snap = Some(fresh); }
+                            if let Some(fresh) = self.executor.look().await { last_snap = Some(fresh); }
                             unseen = false;
                         }
                         if std::mem::take(&mut ran_on) {
@@ -3638,7 +3638,7 @@ impl AgentHarness {
                                     args.remove("id");
                                     args.insert("name".into(), serde_json::json!(node.name));
                                 }
-                                if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await { last_snap = Some(fresh); }
+                                if let Some(fresh) = self.executor.read().await { last_snap = Some(fresh); }
                             }
                         }
                         let promise = owed.take();
@@ -3730,7 +3730,7 @@ impl AgentHarness {
                             if let Some((tool, args, before)) = just_opened.take() {
                                 if !self.wait_until_landed(&tool, &args, before).await {
                                     batch_reports.push(format!("- done not accepted: after {tool} the window in front is \"{}\".", front_title()));
-                                    last_snap = self.executor.uia.snapshot_foreground(90).await.ok();
+                                    last_snap = self.executor.look().await;
                                     batch_failed = true;
                                     trouble = true;
                                     if from_memory { self.recipes.forget(asked_for.as_deref()); }
@@ -3785,7 +3785,7 @@ impl AgentHarness {
                             batch_reports.push(format!(
                                 "- Not sent yet. The pasted picture shows {from}. Look at it in the attached picture of the window. If it is what the user asked for, send it now. If not, remove it, go back to the page and copy the right one."
                             ));
-                            if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await {
+                            if let Some(fresh) = self.executor.look().await {
                                 last_snap = Some(fresh);
                             }
                             break;

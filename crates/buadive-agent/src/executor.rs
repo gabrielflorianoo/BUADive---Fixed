@@ -45,6 +45,7 @@ pub struct ToolExecutor {
     browser: std::sync::Arc<std::sync::Mutex<Option<LastBrowser>>>,
     /// "Color 2" of Paint was chosen on purpose, so the next color is meant for it.
     second_color: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) preparer: crate::prepare::SessionPreparer,
 }
 
 /// Short verbs for the notch and overlay. Never expose clipboard or typed content here.
@@ -192,7 +193,20 @@ impl ToolExecutor {
             made: Default::default(),
             browser: Default::default(),
             second_color: Default::default(),
+            preparer: Default::default(),
         }
+    }
+
+    /// The screen as it is now. Not read again if nothing changed since the last time.
+    #[track_caller]
+    pub(crate) fn look(&self) -> impl Future<Output = Option<UiSnapshot>> + Send + '_ {
+        self.preparer.snapshot(&self.uia, Duration::ZERO)
+    }
+
+    /// The screen read anew in any case.
+    #[track_caller]
+    pub(crate) fn read(&self) -> impl Future<Output = Option<UiSnapshot>> + Send + '_ {
+        self.preparer.read(&self.uia)
     }
 
     fn remember_browser(&self, exe: &str, hwnd: isize, site: Option<String>) {
@@ -289,7 +303,7 @@ impl ToolExecutor {
             }
         }
         let front = front_app_window().filter(|&w| w != observed)?;
-        let fresh = self.uia.snapshot_foreground(90).await.ok()?;
+        let fresh = self.look().await?;
         if fresh.window.hwnd != front {
             return None;
         }
@@ -2146,7 +2160,7 @@ impl ToolExecutor {
                     aborted_by_user = true;
                     break;
                 }
-                if let Ok(snap) = self.uia.snapshot_foreground(90).await {
+                if let Some(snap) = self.read().await {
                     if let Some(hit) = eval_dom_watch_predicate(&spec, &snap, last_snap) {
                         triggered_msg = Some(hit);
                         latest = Some(snap);
@@ -2270,7 +2284,7 @@ impl ToolExecutor {
             let mut fresh = if same_sparse_gpu_window {
                 last_snap.cloned()
             } else {
-                self.uia.snapshot_foreground(90).await.ok()
+                self.look().await
             };
             // Browser navigation and sorting can briefly expose the old results.
             // Recheck locally only when needed (CV already settled normal clicks & waits!).
@@ -2382,7 +2396,7 @@ impl ToolExecutor {
                 };
                 if !pending { break; }
                 tokio::time::sleep(Duration::from_millis(65)).await;
-                fresh = self.uia.snapshot_foreground(90).await.ok();
+                fresh = self.read().await;
             }
             fresh
         } else {
