@@ -46,6 +46,8 @@ pub struct ToolExecutor {
     /// "Color 2" of Paint was chosen on purpose, so the next color is meant for it.
     second_color: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(crate) preparer: crate::prepare::SessionPreparer,
+    /// Gives the clipboard back after a long text went through it.
+    giving_back: std::sync::Arc<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>>,
 }
 
 /// Short verbs for the notch and overlay. Never expose clipboard or typed content here.
@@ -154,6 +156,7 @@ impl ToolExecutor {
     /// Writes a long text with one paste and gives the clipboard back. False if nothing arrived,
     /// or if it could not be seen whether it did.
     async fn type_at_once(&self, window: isize, text: &str) -> bool {
+        self.own_clipboard().await;
         // Of a very long text only the beginning is read, and where the same words are there already
         // nothing would seem to change.
         // A field in a page that was only just clicked needs a moment to be the one with the focus.
@@ -181,10 +184,11 @@ impl ToolExecutor {
             }
         }
         // Some programs read the clipboard a second time for other formats.
-        std::thread::spawn(move || {
+        let giving = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(350));
             buadive_cursor::clipboard_give_back(kept, Some(lent));
         });
+        *self.giving_back.lock().unwrap_or_else(|e| e.into_inner()) = Some(giving);
         arrived
     }
 
@@ -201,6 +205,15 @@ impl ToolExecutor {
             browser: Default::default(),
             second_color: Default::default(),
             preparer: Default::default(),
+            giving_back: Default::default(),
+        }
+    }
+
+    /// Waits until the clipboard has again what the user or an earlier step put there.
+    async fn own_clipboard(&self) {
+        let giving = self.giving_back.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(giving) = giving {
+            let _ = tokio::task::spawn_blocking(move || giving.join()).await;
         }
     }
 
@@ -351,6 +364,10 @@ impl ToolExecutor {
         // Subscribe BEFORE dispatch so event-driven DOM waits wake immediately on real WinEvents!
         let mut uia_rev_rx = self.uia_signal.as_ref().map(|s| s.subscribe());
 
+        // The next step may want to paste or copy something itself.
+        if !matches!(tool, "type_text" | "click" | "done" | "scroll" | "wait") {
+            self.own_clipboard().await;
+        }
         let window = last_snap.map_or(0, |s| s.window.hwnd);
         // The text on the screen steps aside before the agent works there.
         if let Some(area) = working_area(tool, args, last_snap) {

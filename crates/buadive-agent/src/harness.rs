@@ -2704,7 +2704,7 @@ impl AgentHarness {
             let asked_at = (last_snap.as_ref().map_or_else(front_title, |s| page_title(&s.window.title)), pictures.last().cloned());
             let mut newer = 0u8;
             let mut asks_again = false;
-            let mut looks = tokio::time::interval(Duration::from_millis(120));
+            let mut looks = tokio::time::interval(Duration::from_millis(65));
             looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             look_again &= !ready_made && !drafting && asked_at.1.is_some();
             let turn_res = loop {
