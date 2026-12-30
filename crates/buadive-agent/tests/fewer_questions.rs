@@ -219,6 +219,26 @@ async fn one_plan_does_a_request_across_screens_that_load() {
 }
 
 /// "Click Confirm" while the page is still loading: the program waits some seconds for it.
+/// A choice on a screen that is not there yet costs a small question, not a whole turn.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens a stand-in program"]
+async fn a_pick_is_asked_on_its_own_once_the_list_is_there() {
+    let desk = desk("pick", BUTTONS.len(), |_, prompt| {
+        if prompt.contains("Condition:") {
+            // The number of "Pedidos" in the list, or 0 while it has not arrived.
+            return prompt.split("\\n").find_map(|l| l.strip_suffix(". Pedidos")).unwrap_or("0").to_string();
+        }
+        json!({"steps": [{"tool": "click", "args": {"name": "Entrar"}}, {"tool": "click", "args": {"pick": "o botão que abre os pedidos"}},
+            {"tool": "click", "args": {"name": "Pendentes"}}, {"tool": "click", "args": {"name": "Exportar"}},
+            {"tool": "done", "args": {"summary": "Exportei os pedidos pendentes."}}]}).to_string()
+    }).await;
+    let (out, _) = desk.ask("Entra nos pedidos e exporta os pendentes").await;
+    assert!(out.success);
+    assert_eq!(desk.pressed(), BUTTONS.map(|b| b.0), "each once, in order");
+    let asked = desk.asked.lock().unwrap();
+    assert!((2..=3).contains(&asked.len()), "one plan and one or two small questions, got {}", asked.len());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "Opens a stand-in program"]
 async fn a_button_that_takes_seconds_is_waited_for() {

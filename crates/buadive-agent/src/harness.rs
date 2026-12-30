@@ -342,6 +342,41 @@ impl AgentHarness {
         }
     }
 
+    /// Asks which item on the screen is the wanted one. A list that has not arrived yet gets one
+    /// more question once it changed. Gives the screen it looked at, and the choice if it was sure.
+    async fn pick(&self, providers: &ProviderEngine, cfg: &AppConfig, wanted: &str, request: &str) -> Option<(UiSnapshot, Option<(String, String)>)> {
+        let mut snap = self.executor.read().await?;
+        for last in [false, true] {
+            let list = crate::choose::list(&snap);
+            if let Some(list) = &list {
+                let page = crate::choose::page(&self.executor.uia, &snap).await;
+                let question = crate::choose::question(wanted, request, list, &page);
+                let ask = providers.compact_context(&cfg.provider, cfg.api(), &cfg.model, crate::choose::SYSTEM, &question);
+                let reply = tokio::select! {
+                    reply = tokio::time::timeout(Duration::from_secs(8), ask) => reply.ok().and_then(|r| r.ok()).flatten(),
+                    _ = self.hub.cancelled() => return None,
+                };
+                if let Some(i) = reply.and_then(|r| crate::choose::answer(&r, list.len())) {
+                    let item = list[i].clone();
+                    return Some((snap, Some(item)));
+                }
+            }
+            if last { break; }
+            let names = |l: Option<Vec<(String, String)>>| l.map(|l| l.into_iter().map(|(_, n)| n).collect::<Vec<_>>());
+            let before = names(list);
+            let begun = Instant::now();
+            loop {
+                if begun.elapsed() > Duration::from_secs(3) || self.hub.is_cancelled() { return Some((snap, None)); }
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                if let Some(fresh) = self.executor.read().await {
+                    snap = fresh;
+                    if names(crate::choose::list(&snap)) != before { break; }
+                }
+            }
+        }
+        Some((snap, None))
+    }
+
     /// The first video of YouTube's list for these words, as soon as it is there.
     async fn first_video(&self, what: &str) -> Option<(UiSnapshot, serde_json::Value, String)> {
         const WAITS: Duration = Duration::from_secs(8);
@@ -3882,6 +3917,33 @@ impl AgentHarness {
                                     self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision, format!("\"{names}\" did not come up, not needed"), ""));
                                     batch_reports.push(format!("- {} not needed: \"{names}\" did not come up.", planned.tool));
                                     continue;
+                                }
+                            }
+                        }
+                        // "Click the cheapest": which one is asked on its own, with the list of now.
+                        if let Some(wanted) = planned.args["pick"].as_str().filter(|_| planned.tool == "click" && pinned_hwnd.is_none()).map(str::to_owned) {
+                            let begun = Instant::now();
+                            let mut chosen = None;
+                            if !crate::proof::risky(&input.text) {
+                                if let Some((fresh, found)) = self.pick(&providers, &cfg, &wanted, &input.text).await {
+                                    chosen = found;
+                                    last_snap = Some(fresh);
+                                    exec_gate.note_dom_refreshed();
+                                    unseen = false;
+                                }
+                            }
+                            let took = begun.elapsed().as_millis() as u64;
+                            trail.only_now();
+                            match chosen {
+                                Some((id, name)) => {
+                                    self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision, format!("Picked \"{name}\""), &wanted).with_duration(took));
+                                    planned.args = serde_json::json!({"id": id, "name": name});
+                                }
+                                None => {
+                                    self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision, "Not sure which to pick", &wanted).with_duration(took));
+                                    batch_reports.push(format!("- {} not run: it is not certain which item is \"{wanted}\". Look at the current screen and click it by id.", planned.tool));
+                                    batch_failed = true;
+                                    break;
                                 }
                             }
                         }

@@ -52,7 +52,7 @@ pub(crate) struct Trail {
 /// True for steps that need no look at the screen first and destroy nothing.
 pub(crate) fn blind(tool: &str, args: &Value) -> bool {
     let look = args["look"].is_string();
-    let placed = ["id", "x", "y", "at", "from_x", "from_id", "one_of", "watch_id", "strokes"].iter().any(|k| !args[*k].is_null());
+    let placed = ["id", "x", "y", "at", "from_x", "from_id", "one_of", "pick", "watch_id", "strokes"].iter().any(|k| !args[*k].is_null());
     let named = tool != "click" || look || args["name"].as_str().is_some_and(|n| !n.trim().is_empty());
     ANYWHERE.contains(&tool) && !placed && named && crate::guard::check(tool, args, "", false, None) == crate::guard::Verdict::Go
 }

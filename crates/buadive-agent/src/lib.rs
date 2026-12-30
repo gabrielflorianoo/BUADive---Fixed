@@ -7,6 +7,7 @@ mod agenda;
 mod ahead;
 mod behind;
 mod changes;
+mod choose;
 mod digest;
 mod drawing;
 mod local;
