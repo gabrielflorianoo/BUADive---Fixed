@@ -609,9 +609,21 @@ pub(crate) fn settles_no(asked: &str, answered: &str, reply: &str) -> Option<Str
     let order = if answered.starts_with(ASKS_ABOUT_POWER) && power(asked).is_some() && fresh() { format!("{}{CONFIRMED}", asked.trim_end_matches(['.', '!', '?'])) }
         else if answered.starts_with(ASKS_ABOUT_NO) { match opening_no(asked, None) { No::Unclear(order) => order, _ => return None } }
         else { return None };
-    let said: Vec<String> = words(reply).into_iter().filter(|w| !matches!(w.as_str(), "e" | "isso" | "por" | "favor" | "jarvis" | "que" | "voce" | "ai" | "agora")).collect();
+    let said: Vec<String> = words(reply).into_iter().filter(|w| !matches!(w.as_str(), "e" | "por" | "favor" | "jarvis" | "que" | "voce" | "ai" | "agora")).collect();
     if said.iter().any(|w| matches!(w.as_str(), "nao" | "mas" | "espera" | "depois" | "pera" | "calma")) { return None; }
-    let yes = matches!(said.iter().map(String::as_str).collect::<Vec<_>>()[..], ["sim"] | ["sim", _] | ["pode"] | ["pode", "fazer"] | ["pode", "sim"] | ["faz"] | ["faca"] | ["pra", "fazer"] | ["para", "fazer"] | ["quero"] | ["quero", _] | ["claro"]);
+    // "Pode desligar" says yes to turning off, and not to restarting.
+    let asked_about = |w: &str| match power(asked).map(|p| p.0) {
+        Some("shutdown") => matches!(w, "desligar" | "desliga" | "desligue"),
+        Some("restart") => matches!(w, "reiniciar" | "reinicia" | "reinicie"),
+        _ => false,
+    };
+    let yes = match said.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["sim"] | ["sim", _] | ["pode"] | ["pode", "fazer"] | ["pode", "sim"] | ["pode", "ser"] | ["faz"] | ["faca"] | ["pra", "fazer"] | ["para", "fazer"] | ["quero"] | ["quero", _] | ["claro"]
+        | ["com", "certeza"] | ["isso"] | ["isso", "mesmo" | "faz" | "pode" | "sim"] | ["ok"] | ["confirmo"] | ["sim", "pode", "sim"] => true,
+        ["pode", verb] | ["sim", "pode", verb] | ["sim", _, verb] => asked_about(verb),
+        [verb] => asked_about(verb),
+        _ => false,
+    };
     yes.then_some(order)
 }
 
@@ -634,12 +646,14 @@ pub(crate) fn answer(ask: &str, now: chrono::DateTime<chrono::Local>) -> Option<
     if let Some(sum) = sum(ask) {
         return Some(write(vec![], &sum));
     }
-    if crate::remind::cancels(ask) {
-        return Some(write(vec![step("remind", json!({"clear": true}))], "Tirei os lembretes."));
-    }
     if let Some(one) = crate::remind::wanted(ask, now) {
         let about = if one.text == "O tempo acabou." { String::new() } else { format!(": {}", one.text) };
-        return Some(write(vec![step("remind", json!({"due": one.due.to_rfc3339(), "text": one.text}))], &format!("Certo, te aviso {}{about}.", crate::remind::when(one.due, now)).replace("..", ".")));
+        let again = match one.every { 1 => ", e todo dia", 7 => ", e toda semana", _ => "" };
+        return Some(write(vec![step("remind", json!({"due": one.due.to_rfc3339(), "text": one.text, "every": one.every}))], &format!("Certo, te aviso {}{again}{about}.", crate::remind::when(one.due, now)).replace("..", ".")));
+    }
+    if let Some(about) = crate::remind::cancels(ask) {
+        let say = if about.is_empty() { "Tirei os lembretes.".to_string() } else { format!("Tirei o lembrete sobre {}.", about.join(" ")) };
+        return Some(write(vec![step("remind", json!({"clear": true, "about": about}))], &say));
     }
     if let Some((action, sure)) = power(ask) {
         let yes = action == "sleep" || sure;
@@ -892,7 +906,11 @@ mod tests {
         assert!(!may_turn_off(), "nobody said yes yet");
         assert!(answer(&yes, now).unwrap().contains(r#""action":"shutdown""#));
         assert!(may_turn_off() && !may_turn_off(), "one yes is for one time");
-        for no in ["Não", "Sim, depois", "Quero não"] { assert_eq!(settles_no("Desliga o computador", "Quer mesmo desligar o computador agora?", no), None, "{no}"); }
+        for also in ["Pode desligar.", "Sim, pode desligar", "Com certeza", "Isso mesmo"] {
+            answer("Desliga o computador", now).unwrap();
+            assert!(settles_no("Desliga o computador", "Quer mesmo desligar o computador agora?", also).is_some(), "{also}");
+        }
+        for no in ["Não", "Sim, depois", "Quero não", "Pode deixar", "Pode não", "Pode reiniciar"] { assert_eq!(settles_no("Desliga o computador", "Quer mesmo desligar o computador agora?", no), None, "{no}"); }
         assert_eq!(settles_no("Abre o Discord", "Quer mesmo desligar o computador agora?", "Sim"), None);
         assert!(answer("Reinicia o PC", now).unwrap().contains("reiniciar"));
         assert!(answer("Coloca o notebook para dormir", now).unwrap().contains(r#""action":"sleep""#));

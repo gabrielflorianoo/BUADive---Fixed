@@ -2035,7 +2035,8 @@ impl ToolExecutor {
 
             "remind" => {
                 if args["clear"] == true {
-                    let n = crate::remind::clear();
+                    let about: Vec<String> = args["about"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
+                    let n = crate::remind::clear(&about);
                     summary = "Reminders off".into();
                     output = format!("{n} reminder(s) were taken back.");
                 } else {
@@ -2045,7 +2046,8 @@ impl ToolExecutor {
                         else { args["at"].as_str().and_then(|at| crate::remind::wanted(&format!("me avisa às {at}"), now)).map(|r| r.due) };
                     let due = due.filter(|d| *d > now).ok_or_else(|| anyhow!("remind needs 'in' (seconds) or 'at' (HH:MM)"))?;
                     let text = args["text"].as_str().filter(|t| !t.trim().is_empty()).unwrap_or("O tempo acabou.").to_string();
-                    crate::remind::add(crate::remind::Reminder { due, text });
+                    let every = args["every"].as_u64().unwrap_or(0).min(7) as u32;
+                    crate::remind::add(crate::remind::Reminder { due, text, every });
                     summary = "Reminder set".into();
                     output = format!("The user will be told {}, as long as BUA Dive is running then.", crate::remind::when(due, now));
                 }
