@@ -439,8 +439,10 @@ impl AgentHarness {
         }
         // Let the screen come to rest, and give a program the time to close.
         let mut last: Option<buadive_cursor::ScreenPrint> = None;
+        // It was looked at a moment ago already and is as it was then.
+        let mut calm = self.preparer.calm() >= Duration::from_millis(220);
         let (front, windows, known) = loop {
-            tokio::time::sleep(Duration::from_millis(120)).await;
+            if !calm { tokio::time::sleep(Duration::from_millis(120)).await; }
             if self.hub.is_cancelled() { return Proved::Stopped; }
             let front = buadive_cursor::front_app_window().unwrap_or(0);
             let listed = self.executor.uia.list_windows().await;
@@ -449,7 +451,7 @@ impl AgentHarness {
             let windows = listed.unwrap_or_default();
             let known = proof.before.as_ref().filter(|_| certain).and_then(|b| crate::proof::from_windows(request, &b.windows, &windows));
             let print = buadive_cursor::ScreenPrint::capture(front);
-            let still = print.as_ref().zip(last.as_ref()).is_some_and(|(a, b)| a.hwnd == b.hwnd && a.changed_tiles(b) & !crate::eye::under_bar(a) == 0);
+            let still = std::mem::take(&mut calm) || print.as_ref().zip(last.as_ref()).is_some_and(|(a, b)| a.hwnd == b.hwnd && a.changed_tiles(b) & !crate::eye::under_bar(a) == 0);
             last = print;
             let waited = begun.elapsed();
             if known == Some(Known::Yes) || waited > Duration::from_millis(1400) || still && !matches!(known, Some(Known::No(..))) {

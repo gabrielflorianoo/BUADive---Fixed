@@ -117,6 +117,12 @@ impl SessionPreparer {
         Some(snap)
     }
 
+    /// How long the window in front has not changed, as far as the readings tell.
+    pub(crate) fn calm(&self) -> Duration {
+        let Some(now) = buadive_cursor::foreground_window_rect().and_then(|w| ScreenPrint::capture(w.0)) else { return Duration::ZERO };
+        self.looks.lock().as_ref().filter(|then| then.print.is_same(&now, crate::eye::under_bar(&now), true)).map_or(Duration::ZERO, |then| then.since.elapsed())
+    }
+
     /// Since when the window looks as it does in `now`, and whether the last reading is still about
     /// that: `Some(true)` if it was made when everything had calmed down.
     fn compare(&self, uia: &UiaEngine, now: Option<&ScreenPrint>, caret: bool) -> (Instant, Option<bool>) {
