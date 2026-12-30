@@ -447,7 +447,7 @@ impl AgentHarness {
                 if self.hub.is_cancelled() { return Proved::Stopped; }
                 let Ok(windows) = self.executor.uia.list_windows().await else { break };
                 let closed = proof.before.as_ref().and_then(|b| crate::proof::from_windows(request, &b.windows, &windows));
-                let placed = crate::known::placed(request, &windows, buadive_cursor::work_area_of);
+                let placed = crate::known::placed(request, &windows, buadive_cursor::work_area_of).or_else(|| crate::known::sized_as_asked(request, &windows));
                 if closed == Some(Known::Yes) {
                     log("Checked: the window is closed", claim, begun.elapsed().as_millis() as u64);
                     return Proved::Yes(claim.into());
@@ -459,6 +459,10 @@ impl AgentHarness {
                 // Windows knows nothing about this request.
                 if closed.is_none() && placed.is_none() { break; }
             }
+        }
+        if proof.sure && proof.misses == 0 && drawn.is_none() {
+            log("Nothing to look at: these steps are all that it can mean", claim, begun.elapsed().as_millis() as u64);
+            return Proved::Yes(claim.into());
         }
         // A page that is still white would only be judged "not done", and then the model has to be
         // asked once more. Four of five wrong verdicts in a real session were pages that loaded.
@@ -1698,7 +1702,9 @@ impl AgentHarness {
                         })
                     });
                 let standalone = is_queued
-                    || direct.as_ref().is_some_and(|d| (!has_more || crate::local::is_opening(d) || speaking && buadive_core::portuguese::is_instant(&input.text)) && !needs_model_check(&input, d));
+                    || direct.as_ref().is_some_and(|d| (!has_more || crate::local::is_opening(d) || speaking && buadive_core::portuguese::is_instant(&input.text)) && !needs_model_check(&input, d))
+                    // The video that is played after it needs no model either.
+                    || direct.is_some() && input.is_final && crate::known::video_wanted(&input.text).is_some();
                 if standalone && !model_ready && direct.as_ref().is_some_and(|d| d.has_trailing_clause) {
                     // The model is probably next, so get its session ready meanwhile.
                     let (p, kind, model, effort) = (providers.clone(), cfg.provider.clone(), cfg.model.clone(), cfg.reasoning_effort);
@@ -2219,7 +2225,9 @@ impl AgentHarness {
             }
             let mut prepared: Option<String> = goes_on.take();
             let mut from_memory = false;
-            if prepared.is_some() {
+            // Whether the plan comes from the words alone, without any model.
+            let mut by_words = prepared.is_some();
+            if by_words {
                 trail.only_now();
                 self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision, "Clear enough without the model", &input.text));
             } else if pending_images.is_empty() && pinned_hwnd.is_none() && !continuous_mode {
@@ -2246,7 +2254,8 @@ impl AgentHarness {
                         prepared = title.map(crate::known::what_plays);
                     }
                     known = Some(ask.clone());
-                    if prepared.is_some() {
+                    by_words = prepared.is_some();
+                    if by_words {
                         trail.only_now();
                         self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision, "Clear enough without the model", ask));
                     }
@@ -2267,6 +2276,7 @@ impl AgentHarness {
                 auto_shot_note.push_str(&advice);
             }
             laps.lap("plan");
+            proof.sure = by_words && crate::known::sure(wanted.as_deref().unwrap_or(&input.text));
             let ready_made = prepared.is_some();
             // The watcher supplies the pictures. Canvas apps have their own below.
             let mut watched = ready_made;
@@ -2690,7 +2700,8 @@ impl AgentHarness {
                 proof.before = Some(crate::proof::Before {
                     title: buadive_cursor::window_title(hwnd),
                     print: print.or_else(|| buadive_cursor::ScreenPrint::capture(hwnd)),
-                    shot: shot.or_else(|| cfg.screen_watcher.then(|| buadive_cursor::capture_screenshot(buadive_cursor::ScreenResolution::P480, buadive_cursor::ScreenshotScope::Window, &[]).ok()).flatten()),
+                    // Windows itself tells how these ended.
+                    shot: shot.or_else(|| (cfg.screen_watcher && !by_words).then(|| buadive_cursor::capture_screenshot(buadive_cursor::ScreenResolution::P480, buadive_cursor::ScreenshotScope::Window, &[]).ok()).flatten()),
                     windows,
                 });
             }
