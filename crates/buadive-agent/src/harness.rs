@@ -83,7 +83,7 @@ impl LiveStatus {
     fn begin_tool(&mut self, tool: &str, args: &serde_json::Value) {
         self.activity = match tool {
             "wait" | "watch_dom" => Activity::Watching,
-            "inspect" | "screenshot" | "snippet" => Activity::Reading,
+            "inspect" | "screenshot" | "snippet" | "read_page" | "scroll_to" => Activity::Reading,
             _ => Activity::Acting,
         };
         let label = crate::executor::action_caption(tool, args);
@@ -2845,6 +2845,7 @@ impl AgentHarness {
                 let mut first_out = false;
                 let mut first_cmd = false;
                 let mut words_shown = 0;
+                let mut busy = show_thoughts.then(|| crate::executor::Busy::show("Pensando", Duration::from_millis(1500)));
                 while let Some(d) = delta_rx.recv().await {
                     if let TurnDelta::Read { tokens, known } = d {
                         *read_slot.write() = Some((tokens, known));
@@ -2860,6 +2861,8 @@ impl AgentHarness {
                         status_arc.write().activity = Activity::Thinking;
                     }
                     if let TurnDelta::Text(t) = d {
+                        // The answer has begun: from here on there is something to see.
+                        drop(busy.take());
                         if !first_out && !t.trim().is_empty() {
                             first_out = true;
                             let ms = stream_started.elapsed().as_millis() as u64;

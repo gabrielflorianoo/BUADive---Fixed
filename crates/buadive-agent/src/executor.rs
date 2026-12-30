@@ -129,6 +129,29 @@ pub(crate) fn action_caption(tool: &str, args: &Value) -> String {
     if target.is_empty() { action_label(tool).into() } else { format!("{verb} {}", short_label(target, 30)) }
 }
 
+/// Words with moving dots in the text box, for as long as this is kept. A long page takes a while
+/// to read and to think about, and a box that does not move looks as if the program had frozen.
+pub(crate) struct Busy(tokio::task::JoinHandle<()>);
+
+impl Busy {
+    /// Nothing is shown for what is over within `after`.
+    pub(crate) fn show(words: &'static str, after: Duration) -> Self {
+        Self(tokio::spawn(async move {
+            tokio::time::sleep(after).await;
+            for dots in [".", "..", "..."].iter().cycle().take(150) {
+                buadive_cursor::reply::think(&format!("{words}{dots}"));
+                tokio::time::sleep(Duration::from_millis(450)).await;
+            }
+        }))
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// How long a slow app may take to come to the front after we called it.
 const SWITCH_WINDOW: Duration = Duration::from_secs(15);
 
@@ -873,6 +896,7 @@ impl ToolExecutor {
             }
 
             "read_page" => {
+                let _busy = (cfg.reply_bubble && cfg.reply_thoughts).then(|| Busy::show("Lendo a página", Duration::from_millis(250)));
                 let hwnd = front_app_window().unwrap_or(window);
                 let title = window_title(hwnd);
                 let texts = self.page_text_of(hwnd, &title).await?;
@@ -884,6 +908,7 @@ impl ToolExecutor {
             "scroll_to" => {
                 let what = args["text"].as_str().or_else(|| args["about"].as_str()).unwrap_or("").trim();
                 if what.is_empty() { return Err(anyhow!("scroll_to needs 'text'")); }
+                let _busy = (cfg.reply_bubble && cfg.reply_thoughts).then(|| Busy::show("Procurando na página", Duration::from_millis(250)));
                 let hwnd = front_app_window().unwrap_or(window);
                 let title = window_title(hwnd);
                 let mut texts = self.page_text_of(hwnd, &title).await?;
