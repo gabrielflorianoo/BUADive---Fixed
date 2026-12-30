@@ -265,6 +265,12 @@ fn heard_as(compact: &str, count: usize, before: &str) -> Option<&'static str> {
         (1, "istim" | "stim" | "estim") => "Steam",
         (1, "controux" | "controu") => "Ctrl",
         (2, "wifi" | "uaifai") | (1, "uaifai") => "Wi-Fi",
+        // English names of buttons and tabs, as a Portuguese ear writes them: "clique no leitest".
+        (1, "leitest" | "leiteste" | "leitist" | "leitiste" | "leitisti") if after(&["no", "em", "o"]) => "Latest",
+        (1, "trendim" | "trendin" | "trendi") if after(&["no", "em", "o"]) => "Trending",
+        (1, "setins" | "setings" | "setins") if after(&["no", "em", "o", "nas", "as"]) => "Settings",
+        (1, "sabscraibe" | "sabiscraibe" | "subscraibe" | "sabescraibe") if after(&["no", "em", "o"]) => "Subscribe",
+        (1, "relises" | "rilises" | "ririses") if after(&["no", "em", "o", "nos", "nas", "os", "as"]) => "Releases",
         _ => return None,
     })
 }
@@ -1075,5 +1081,15 @@ mod live_conditions {
         assert_eq!(texts("pesquisa quem pinta paredes").len(), 1);
         assert!(super::parts("me abre o steam por favor").iter().all(|p| p.asks));
         assert_eq!(crate::portuguese::steps("eu quero abrir o chrome e entrar no gmail"), ["abrir o chrome", "entrar no gmail"]);
+    }
+}
+
+#[cfg(test)]
+mod english_names {
+    #[test]
+    fn english_buttons_are_written_as_the_screen_has_them() {
+        for (heard, is) in [("clique no leitest", "clique no Latest"), ("clica no setins.", "clica no Settings."), ("abre as relises", "abre as Releases"), ("tomei leiteste hoje", "tomei leiteste hoje")] {
+            assert_eq!(super::fix_names(heard), is);
+        }
     }
 }

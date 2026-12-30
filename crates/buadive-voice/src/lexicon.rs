@@ -20,7 +20,7 @@ Facebook Telegram Firefox Edge Opera Brave Windows Word Excel PowerPoint Outlook
 Notepad Paint Photoshop Blender Figma Canva Netflix Twitch Steam Minecraft Roblox Studio Visual \
 Code Python ChatGPT Claude Gemini Codex Cursor Notion Obsidian Trello LinkedIn Twitter TikTok \
 Reddit Amazon VLC OBS Zoom Skype CapCut Premiere Excalidraw Bluetooth Wi-Fi ChatWoot Wikipedia \
-Explorer BUA Dive Jarvis OpenAI Anthropic eBay Shopee OLX Mercado Livre AliExpress Webmotors";
+Latest Trending Settings Subscribe Releases Shorts Download Login Explorer BUA Dive Jarvis OpenAI Anthropic eBay Shopee OLX Mercado Livre AliExpress Webmotors";
 
 /// Portuguese and borrowed words common in desktop commands.
 const DESKTOP: &str = "download downloads desktop print link site mouse e-mail email login online \
