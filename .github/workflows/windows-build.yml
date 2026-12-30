@@ -7,6 +7,10 @@ on:
         description: "Number of an older run to compare size, memory and idle cost with (optional)"
         required: false
         default: ""
+      publish:
+        description: "Publish this build as a release, so installed copies update to it"
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -46,6 +50,14 @@ jobs:
             ~/.cargo/git
             target/release
           key: win-msvc-v2-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      # Every build gets its own version, higher than the last one, so the app can tell it is newer.
+      - name: Number this build
+        shell: pwsh
+        run: |
+          $version = "2.1.$env:GITHUB_RUN_NUMBER"
+          (Get-Content Cargo.toml) -replace '^version = "\d+\.\d+\.\d+"$', "version = `"$version`"" | Set-Content Cargo.toml
+          cargo update --workspace
+          if ($LASTEXITCODE -ne 0) { throw 'Could not number the build' }
       - name: Build complete Windows executable
         run: cargo rustc --locked --release -p buadive-app --bin buadive -j 2 -- -C target-feature=+crt-static
       - name: Verify binary
@@ -90,3 +102,23 @@ jobs:
           name: idle-check
           retention-days: 14
           path: idle-check
+
+  # Only when asked for, and only after the build and its tests passed.
+  publish:
+    needs: windows
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: buadive-windows-x64
+      - name: Publish the installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          Copy-Item ./buadive.exe ./BUA-Dive-Setup.exe
+          gh release create "v2.1.$env:GITHUB_RUN_NUMBER" ./BUA-Dive-Setup.exe --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "BUA Dive 2.1.$env:GITHUB_RUN_NUMBER" --notes "Built from $env:GITHUB_SHA"
+          if ($LASTEXITCODE -ne 0) { throw 'Publishing failed' }
