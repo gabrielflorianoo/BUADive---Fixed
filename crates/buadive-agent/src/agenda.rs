@@ -1,5 +1,6 @@
 //! What a new sentence means for the request being worked on. A request that the user left never
 //! comes back by itself: it once reopened Paint and drew again after every other request.
+use buadive_core::speech::{opening_no, No};
 use buadive_core::SteerEvent;
 
 #[derive(Debug)]
@@ -36,6 +37,19 @@ pub(crate) fn route(active: &SteerEvent, ev: &SteerEvent) -> Option<Change> {
     if !ev.is_user_intent() {
         return None;
     }
+    // "Não abre o YouTube" while something is being done: the comma may be missing.
+    let same_sentence = active.session == ev.session && active.utterance == ev.utterance;
+    let mut settled = ev.clone();
+    match opening_no(&ev.text, Some(&active.text)) {
+        No::Order(order) if ev.is_final => {
+            settled.word_count = order.split_whitespace().count();
+            settled.text = order;
+        }
+        // The only thing that is being done is not wanted.
+        No::Forbids if ev.is_final && !same_sentence && buadive_core::speech::parts(&active.text).iter().filter(|p| p.asks).count() <= 1 => return Some(Change::Stop),
+        _ => {}
+    }
+    let ev = &settled;
     let raw = clean(&ev.text);
     let mut text = raw.as_str();
     loop {
@@ -340,6 +354,18 @@ mod tests {
             route(&first, &SteerEvent::text_final("Open Calculator", 2)),
             Some(Change::Replace(_))
         ));
+    }
+
+    #[test]
+    fn an_order_after_a_no_takes_the_place_of_the_task() {
+        let first = voice(1, "abre o Discord");
+        for text in ["Não, abre o YouTube", "Não abre o YouTube", "não não, abre o YouTube"] {
+            assert!(matches!(route(&first, &voice(2, text)), Some(Change::Replace(ev)) if ev.text == "Abre o YouTube" && ev.word_count == 3), "{text}");
+        }
+        // This is what it is doing.
+        assert!(matches!(route(&first, &voice(2, "Não abre o Discord")), Some(Change::Stop)));
+        assert!(route(&voice(1, "abre o Discord e abre o YouTube"), &voice(2, "Não abre o YouTube")).is_none(), "the other one goes on");
+        assert!(route(&first, &voice(2, "Não era esse")).is_none());
     }
 
     #[test]

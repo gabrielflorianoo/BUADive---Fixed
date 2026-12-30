@@ -498,6 +498,8 @@ pub fn is_allowed_tool(tool: &str) -> bool {
             | "move_notch"
             | "set_volume"
             | "media"
+            | "set_brightness"
+            | "lock_screen"
             | "move_reply"
             | "listen"
             | "wait"

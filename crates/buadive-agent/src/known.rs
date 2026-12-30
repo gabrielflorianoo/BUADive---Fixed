@@ -3,7 +3,7 @@
 //! model's, with the same guards and the same proof afterwards. Whatever is not certain is left
 //! to the model.
 use buadive_core::portuguese::fold;
-use buadive_core::speech::{closing, is_program, parts, Closed};
+use buadive_core::speech::{closing, is_program, opening_no, parts, Closed, No};
 use buadive_uia::{is_browser_process, is_self_window, UiNode, UiSnapshot, WindowInfo};
 use serde_json::{json, Value};
 
@@ -277,7 +277,7 @@ pub(crate) fn plan(whole: &str, windows: &[WindowInfo], front: Option<&UiSnapsho
     if let Some(text) = front.filter(|_| asked.len() == 1).and_then(|s| to_write(ask, s)) {
         return Some(write(vec![step("type_text", json!({"text": text}))], "Escrevi."));
     }
-    if let Some(what) = plays_first(ask).filter(|_| asked.len() <= 1) {
+    if let Some(what) = video_wanted(ask).filter(|_| asked.len() <= 1) {
         return Some(play_first(&what, true));
     }
     if let Some((action, name)) = sized(ask).filter(|_| asked.len() == 1) {
@@ -389,15 +389,6 @@ pub(crate) fn video_wanted(ask: &str) -> Option<String> {
     (!words.is_empty() && words.len() <= 10 && !words.iter().any(|w| PICKS.contains(&w.as_str()))).then(|| what.to_string())
 }
 
-/// Whether the first video of the list may be played without the model. Off: on a real page the
-/// first link for "bach" was the "Watch" button of an ad, which [`first_video`] took for a video.
-const FIRST_VIDEO_IS_CERTAIN: bool = false;
-
-/// What to play without asking the model which video is meant.
-pub(crate) fn plays_first(ask: &str) -> Option<String> {
-    video_wanted(ask).filter(|_| FIRST_VIDEO_IS_CERTAIN)
-}
-
 /// The first video in YouTube's list for these words, without the ones that somebody paid for, and
 /// the beginning of its title, which the window shows once the video is open.
 pub(crate) fn first_video(snap: &UiSnapshot, what: &str) -> Option<(String, String)> {
@@ -408,13 +399,26 @@ pub(crate) fn first_video(snap: &UiSnapshot, what: &str) -> Option<(String, Stri
     let is_video = |n: &UiNode| n.role == "link" && n.value.as_deref().is_some_and(|v| v.contains("youtube.com/watch?v=")) && !n.name.trim().is_empty();
     let videos: Vec<usize> = (0..snap.nodes.len()).filter(|i| is_video(&snap.nodes[*i])).collect();
     let paid = |from: usize, to: usize| snap.nodes[from..to].iter().any(|n| matches!(words(&n.name).join(" ").as_str(), "sponsored" | "patrocinado" | "ad" | "anuncio" | "anuncio patrocinado"));
+    // The title of a video stands there as a text too, and its channel follows. The "Watch" button
+    // of an ad leads to a video as well, and has neither.
+    let is_channel = |n: &UiNode| n.role == "link" && n.value.as_deref().is_some_and(|v| v.contains("youtube.com/channel/") || v.contains("youtube.com/@"));
+    let listed = |i: usize, to: usize| {
+        let name = &snap.nodes[i].name;
+        snap.nodes[i.saturating_sub(2)..(i + 3).min(snap.nodes.len())].iter().any(|n| n.role != "link" && n.name == *name) && snap.nodes[i..to].iter().any(is_channel)
+    };
     let at = videos.iter().enumerate().find(|(n, i)| {
         let r = snap.nodes[**i].rect;
+        if !listed(**i, videos.get(n + 1).copied().unwrap_or(snap.nodes.len())) { return false; }
         // Behind the bar at the top or below the edge there is nothing to click.
         !r.is_empty() && r.top > snap.window.rect.top + 100 && r.bottom <= snap.window.rect.bottom && !paid(**i, videos.get(n + 1).copied().unwrap_or(snap.nodes.len()))
     }).map(|(_, i)| *i)?;
     let video = &snap.nodes[at];
     Some((video.id.clone(), title_start(&video.name)))
+}
+
+/// Whether any video is listed yet, also one that is not certain enough to be played.
+pub(crate) fn lists_videos(snap: &UiSnapshot) -> bool {
+    snap.nodes.iter().any(|n| n.role == "link" && n.value.as_deref().is_some_and(|v| v.contains("youtube.com/watch?v=")))
 }
 
 /// "Best of lofi 2021 [beats to relax] 6 hours, 10 minutes": the title without the length behind it.
@@ -450,6 +454,17 @@ pub(crate) fn play_first(what: &str, open: bool) -> String {
     write(steps, &format!("Coloquei {what} no YouTube."))
 }
 
+const ASKS_ABOUT_NO: &str = "Você quer que eu faça isto:";
+
+/// The order that a "sim" stands for, if the last thing said was the question above.
+pub(crate) fn settles_no(asked: &str, answered: &str, reply: &str) -> Option<String> {
+    if !answered.starts_with(ASKS_ABOUT_NO) { return None; }
+    let No::Unclear(order) = opening_no(asked, None) else { return None };
+    let said: Vec<String> = words(reply).into_iter().filter(|w| !matches!(w.as_str(), "e" | "isso" | "por" | "favor" | "jarvis" | "que" | "voce" | "ai" | "agora")).collect();
+    let yes = matches!(said.iter().map(String::as_str).collect::<Vec<_>>()[..], ["sim"] | ["sim", _] | ["pode"] | ["pode", "fazer"] | ["pode", "sim"] | ["faz"] | ["faca"] | ["pra", "fazer"] | ["para", "fazer"] | ["quero"] | ["quero", _] | ["claro"]);
+    yes.then_some(order)
+}
+
 pub(crate) fn asks_what_plays(ask: &str) -> bool {
     buadive_core::portuguese::canonical(ask).as_deref() == Some("what is playing")
 }
@@ -468,6 +483,10 @@ pub(crate) fn answer(ask: &str, now: chrono::DateTime<chrono::Local>) -> Option<
     use chrono::{Datelike, Timelike};
     if let Some(sum) = sum(ask) {
         return Some(write(vec![], &sum));
+    }
+    // Closing or deleting what was not to be closed is worse than a short question.
+    if let No::Unclear(order) = opening_no(ask, None) {
+        return Some(write(vec![], &format!("{ASKS_ABOUT_NO} \"{}\", ou que eu não faça?", order.trim_end_matches(['.', '!']))));
     }
     let say = match buadive_core::portuguese::canonical(ask)?.as_str() {
         "what time is it" => match (now.hour(), now.minute()) {
@@ -671,6 +690,19 @@ mod tests {
     }
 
     #[test]
+    fn a_no_that_could_lose_something_is_asked_about() {
+        let now = chrono::Local::now();
+        let plan = answer("Não fecha o Discord", now).unwrap();
+        let said = serde_json::from_str::<Value>(&plan).unwrap()["steps"][0]["args"]["summary"].as_str().unwrap().to_string();
+        assert_eq!(said, "Você quer que eu faça isto: \"Fecha o Discord\", ou que eu não faça?");
+        for yes in ["Sim", "Sim, fecha", "pode fazer", "é pra fazer", "Isso, faz"] { assert_eq!(settles_no("Não fecha o Discord", &said, yes).as_deref(), Some("Fecha o Discord"), "{yes}"); }
+        for no in ["Não", "não faz", "deixa aberto", "abre o Paint", "sim mas só depois de salvar"] { assert_eq!(settles_no("Não fecha o Discord", &said, no), None, "{no}"); }
+        assert_eq!(settles_no("Fecha o Discord", "Fechei o Discord.", "Sim"), None);
+        assert_eq!(answer("Não, fecha o Discord", now), None);
+        assert_eq!(answer("Não ficou bom", now), None);
+    }
+
+    #[test]
     fn small_sums_need_nobody() {
         for (ask, is) in [
             ("Quanto é 15 vezes 8?", "É 120."), ("Quanto é 20% de 350", "É 70."), ("Quanto é 20 por cento de 350?", "É 70."), ("quanto é 1.500,50 + 2", "É 1.502,5."),
@@ -693,14 +725,25 @@ mod tests {
         };
         add("doc", "lofi hip hop - YouTube", "https://www.youtube.com/results?search_query=lofi+hip%20hop", 40);
         add("link", "YouTube Home", "https://www.youtube.com/", 60);
-        add("link", "Hidden behind the bar", "https://www.youtube.com/watch?v=x", 90);
-        add("link", "Buy headphones 1 minute, 2 seconds", "https://www.youtube.com/watch?v=ad", 150);
-        add("text", "Sponsored", "", 170);
-        add("link", "Go to channel Lofi Girl", "https://www.youtube.com/channel/UC1", 180);
-        add("link", "Best of lofi hip hop 2021 [beats to relax/study to] 6 hours, 10 minutes", "https://www.youtube.com/watch?v=n61&list=RD", 300);
-        add("text", "59M", "", 320);
-        add("link", "Below the edge", "https://www.youtube.com/watch?v=y", 690);
-        assert_eq!(first_video(&page, "lofi hip hop"), Some(("e6".into(), "Best of lofi hip hop 2021 [beats".into())));
+        let mut video = |name: &str, address: &str, top: i32, paid: bool| {
+            add("text", name, "", top);
+            add("link", name, address, top);
+            if paid { add("text", "Sponsored", "", top + 20); }
+            add("link", "Go to channel Lofi Girl", "https://www.youtube.com/channel/UC1", top + 25);
+        };
+        video("Hidden behind the bar", "https://www.youtube.com/watch?v=x", 90, false);
+        video("Buy headphones 1 minute, 2 seconds", "https://www.youtube.com/watch?v=ad", 150, true);
+        // From a real list for "bach": a button of an ad, which leads to a video too.
+        add("link", "Watch", "https://www.youtube.com/watch?v=ad2", 200);
+        add("text", "Bocelli Concert in Italy", "", 205);
+        let mut video = |name: &str, address: &str, top: i32| {
+            add("text", name, "", top);
+            add("link", name, address, top);
+            add("link", "Go to channel Lofi Girl", "https://www.youtube.com/channel/UC1", top + 25);
+        };
+        video("Best of lofi hip hop 2021 [beats to relax/study to] 6 hours, 10 minutes", "https://www.youtube.com/watch?v=n61&list=RD", 300);
+        video("Below the edge", "https://www.youtube.com/watch?v=y", 690);
+        assert_eq!(first_video(&page, "lofi hip hop"), Some(("e12".into(), "Best of lofi hip hop 2021 [beats".into())));
         assert_eq!(first_video(&page, "gatos"), None, "the list of before");
         assert_eq!(title_start("lofi hip hop radio 📚 beats"), "lofi hip hop radio 📚 beats");
         assert_eq!(title_start("Bolo de cenoura 12 minutos e 3 segundos"), "Bolo de cenoura");
@@ -708,8 +751,7 @@ mod tests {
         for (ask, what) in [("Toca lofi hip hop no YouTube", Some("lofi hip hop")), ("Bota Legião Urbana no YouTube", Some("legião urbana")), ("Toca o último vídeo do canal X no YouTube", None), ("Toca uma música no YouTube", None), ("Pesquisa gatos no YouTube", None), ("Toca minha playlist no YouTube", None)] {
             assert_eq!(video_wanted(ask).as_deref(), what, "{ask}");
         }
-        assert_eq!(plan("Toca lofi hip hop no YouTube", &open(), None), None, "the model chooses for now");
-        let p = play_first("lofi hip hop", true);
+        let p = plan("Toca lofi hip hop no YouTube", &open(), None).unwrap();
         assert!(p.contains("results?search_query=lofi+hip+hop") && p.contains(r#""first_video":"lofi hip hop""#), "{p}");
     }
 

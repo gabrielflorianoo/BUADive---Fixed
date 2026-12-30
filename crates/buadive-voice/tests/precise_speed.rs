@@ -116,3 +116,37 @@ fn what_it_makes_of_names() {
     println!("[MEASURED] {wrong} of {all} sentences with a name have a wrong word");
     assert!(wrong * 4 <= all, "names are read worse than before");
 }
+
+/// "Não, abre o YouTube" with pauses of different lengths, and "não abre o YouTube" in one breath.
+#[test]
+#[ignore = "Needs the speech model"]
+fn an_order_after_a_no_is_heard_as_one() {
+    let dir = PathBuf::from(std::env::var("BUA_VOICE").expect("BUA_VOICE is the folder with the model"));
+    let mut engine = PreciseEngine::load(&dir.join("pt-fastconformer.int8.onnx"), precise::threads()).unwrap();
+    let vocab = Vocabulary::new([], []);
+    // Without the silence that the synthetic voice leaves at both ends.
+    let trimmed = |pcm: Vec<f32>| {
+        let loud = |s: &f32| s.abs() > 0.012;
+        let (from, to) = (pcm.iter().position(loud).unwrap_or(0), pcm.iter().rposition(loud).map_or(pcm.len(), |i| i + 1));
+        pcm[from..to].to_vec()
+    };
+    let list = std::fs::read_to_string(dir.join("nos.tsv")).unwrap();
+    let rows: Vec<Vec<&str>> = list.lines().filter(|l| !l.is_empty()).map(|l| l.split('\t').collect()).collect();
+    let orders: Vec<&str> = rows.iter().filter(|r| r[0] == "comma").map(|r| r[1]).collect();
+    let clip = |kind: &str, order: &str| trimmed(wav(&dir.join(rows.iter().find(|r| r[0] == kind && r[1] == order).unwrap()[2])));
+    let quiet = |ms: usize| (0..ms * 16).map(|i| if i % 2 == 0 { 0.0004 } else { -0.0004 }).collect::<Vec<f32>>();
+    let mut found = std::collections::BTreeMap::new();
+    for order in &orders {
+        let paused = |ms: usize| [clip("no", order), quiet(ms), clip("order", order)].concat();
+        for (kind, pcm) in [("comma", clip("comma", order)), ("breath", clip("breath", order)), ("pause 150", paused(150)), ("pause 250", paused(250)), ("pause 400", paused(400)), ("pause 700", paused(700))] {
+            let heard = buadive_core::speech::fix_names(&engine.transcribe(&[quiet(200), pcm, quiet(200)].concat(), &vocab).unwrap());
+            let meant = buadive_core::speech::without_opening_no(&heard);
+            *found.entry(kind).or_insert(0usize) += usize::from(meant != heard);
+            println!("[NO] {kind:9} | {heard} | {meant}");
+        }
+    }
+    println!("[MEASURED] taken as an order after a \"não,\", of {}: {found:?}", orders.len());
+    assert!(found["breath"] * 8 <= orders.len(), "\"não abre\" in one breath is no order");
+    // Whatever was not heard as an order for certain is still asked about or decided by the agent.
+    for kind in ["pause 250", "pause 400", "pause 700"] { assert!(found[kind] * 10 >= orders.len() * 8, "{kind}"); }
+}

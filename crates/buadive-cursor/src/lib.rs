@@ -1,5 +1,6 @@
 pub mod annotate;
 pub mod apps;
+pub mod brightness;
 pub mod clipboard;
 pub mod cv_watch;
 pub mod input;

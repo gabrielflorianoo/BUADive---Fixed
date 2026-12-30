@@ -20,7 +20,7 @@ use buadive_core::{
     SteerEvent, SteerSignal, SteerSource, SteeringHub, TraceEvent, TraceEventKind, TraceStore,
     VerificationState,
 };
-use buadive_core::speech::{closing, Closed, Closing};
+use buadive_core::speech::{closing, opening_no, Closed, Closing, No};
 use buadive_cursor::{emergency_release_all_inputs, DiveLensStore};
 use buadive_providers::{
     extract_decision, AgentDecision, ChatImage, PlannedStep, ProviderEngine, StreamParseEvent,
@@ -341,10 +341,14 @@ impl AgentHarness {
     /// The first video of YouTube's list for these words, as soon as it is there.
     async fn first_video(&self, what: &str) -> Option<(UiSnapshot, String, String)> {
         const WAITS: Duration = Duration::from_secs(8);
+        // The list is there and none of it is certain: the model had better choose.
+        const UNCERTAIN: Duration = Duration::from_millis(1800);
         let begun = Instant::now();
-        while begun.elapsed() < WAITS && !self.hub.is_cancelled() {
+        let mut listed: Option<Instant> = None;
+        while begun.elapsed() < WAITS && !self.hub.is_cancelled() && listed.is_none_or(|at| at.elapsed() < UNCERTAIN) {
             if let Some(snap) = self.executor.read().await {
                 if let Some((id, title)) = crate::known::first_video(&snap, what) { return Some((snap, id, title)); }
+                if listed.is_none() && crate::known::lists_videos(&snap) { listed = Some(Instant::now()); }
             }
             tokio::time::sleep(Duration::from_millis(90)).await;
         }
@@ -755,6 +759,11 @@ impl AgentHarness {
     ) -> Result<AgentRunOutcome> {
         let started = Instant::now();
         input.text = input.text.trim().to_string();
+        // "Sim" to whether "não fecha o Discord" was meant as "não, fecha o Discord".
+        if let Some(order) = resume.and_then(|p| p.history.last()).and_then(|t| crate::known::settles_no(&t.goal, &t.summary, &input.text)) {
+            input.text = order;
+        }
+        settle_no(&mut input);
         let (mut ears, mut live) = (Ears::new(steer_rx, input.utterance), Live::default());
         let steer_rx = &mut ears;
         // The number of the spoken part that the model works on.
@@ -1704,7 +1713,7 @@ impl AgentHarness {
                 let standalone = is_queued
                     || direct.as_ref().is_some_and(|d| (!has_more || crate::local::is_opening(d) || speaking && buadive_core::portuguese::is_instant(&input.text)) && !needs_model_check(&input, d))
                     // The video that is played after it needs no model either.
-                    || direct.is_some() && input.is_final && crate::known::plays_first(&input.text).is_some();
+                    || direct.is_some() && input.is_final && crate::known::video_wanted(&input.text).is_some();
                 if standalone && !model_ready && direct.as_ref().is_some_and(|d| d.has_trailing_clause) {
                     // The model is probably next, so get its session ready meanwhile.
                     let (p, kind, model, effort) = (providers.clone(), cfg.provider.clone(), cfg.model.clone(), cfg.reasoning_effort);
@@ -1943,7 +1952,7 @@ impl AgentHarness {
                     closed += closes;
                     // The list of videos opens now, and the first one is meant.
                     if input.is_final && tool == "open_url" && pinned_hwnd.is_none() {
-                        goes_on = crate::known::plays_first(&input.text).map(|what| crate::known::play_first(&what, false));
+                        goes_on = crate::known::video_wanted(&input.text).map(|what| crate::known::play_first(&what, false));
                     }
                     // While this opens, the second AI plans what comes after it.
                     if input.is_final && has_trailing && goes_on.is_none() {
@@ -2526,6 +2535,7 @@ impl AgentHarness {
                     turn_prompt.push_str(&format!("[GUIDE {}] {}\n", guide.name, guide.text));
                 }
             }
+            if let Some(note) = note_on_no(&input.text) { turn_prompt.push_str(note); }
             if round == 1 {
                 turn_prompt.push_str(&format!("USER GOAL: {}\n", input.text));
                 if let Some((whole, claim)) = with_earlier(&prior_history, &input.text) {
@@ -4978,6 +4988,7 @@ impl AgentHarness {
             | SteerSource::TextPartial
             | SteerSource::TextFinal => {
                 apply_cumulative_voice_update(input, committed_prefix, ev);
+                settle_no(input);
                 self.traces.update_goal(run_id, &input.text);
                 self.live_status.write().goal = input.text.clone();
                 let label = if ev.is_final {
@@ -5294,8 +5305,31 @@ fn only_finished_one_step_commands_skip_the_model_check() {
     assert!(!check(SteerEvent::first_step("abrir bloco de notas")));
 }
 
+/// "Não abre o YouTube", once the sentence is over and nothing of the kind is being done: the comma
+/// is missing, and it is an order.
+fn settle_no(input: &mut SteerEvent) {
+    if !input.is_final { return; }
+    let meant = match opening_no(&input.text, None) {
+        No::Order(order) => Some(order),
+        _ => buadive_core::speech::taken_back_midway(&input.text),
+    };
+    if let Some(meant) = meant {
+        input.word_count = meant.split_whitespace().count();
+        input.text = meant;
+    }
+}
+
+/// For the model, where the program itself can't tell.
+fn note_on_no(request: &str) -> Option<&'static str> {
+    let first = request.split_whitespace().find(|w| !matches!(w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase().as_str(), "jarvis" | "ah" | "mas" | "e" | "então"))?;
+    (first.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase() == "não").then_some(
+        "[ABOUT THE \"NÃO\"]: This user often begins with \"Não, ...\" out of habit or to correct you, and the speech recognizer leaves out the comma. \"Não faz X\" then means \"No. Do X\". Decide by what makes sense now: it forbids X only if X is what you are doing or about to do, or with words like \"mais\", \"ainda\", \"nada\". If both are possible and X can't be undone, ask.\n")
+}
+
 fn is_explicit_correction(text: &str) -> bool {
     let lower = text.trim().to_ascii_lowercase();
+    // "No Discord" is Portuguese for "on Discord".
+    if lower.starts_with("no ") && buadive_core::portuguese::is_fragment(text) { return false; }
     [
         "actually ",
         "instead ",
@@ -6101,6 +6135,11 @@ mod tests {
         assert_eq!(m2, "Niko Omilana. And play his most popular video. And comment Good video.");
         assert!(is_explicit_correction("Actually open Spotify instead"));
         assert!(!is_explicit_correction("And play his most popular video"));
+        assert!(is_explicit_correction("No, open Spotify") && !is_explicit_correction("No Discord"));
+        let mut said = SteerEvent::voice_final("Não abre o YouTube", 4);
+        settle_no(&mut said);
+        assert_eq!((said.text.as_str(), said.word_count), ("Abre o YouTube", 3));
+        assert!(note_on_no("Não era a azul").is_some() && note_on_no("Jarvis, não, a outra").is_some() && note_on_no("Abre o YouTube").is_none());
     }
 
     #[test]
