@@ -434,6 +434,13 @@ impl AgentHarness {
         if !proof.is_needed(request, claim) || !cfg.screen_watcher && !closes {
             return Proved::Yes(claim.into());
         }
+        // "Desenho feito, mas a chaminé ainda está flutuando": it says itself that it is not done.
+        if proof.misses == 0 && !claim.trim_end().ends_with('?') && crate::proof::admits(claim) {
+            proof.misses += 1;
+            *drawn = None;
+            self.traces.push_event(run_id, TraceEvent::new(step, TraceEventKind::LocalDecision, "It says itself that something is wrong", claim));
+            return Proved::No(format!("[NOT ACCEPTED] You wrote \"{claim}\": that is not finished. Fix what is wrong before saying done: remove only the wrong part (ctrl+z undoes the last strokes) and make only it again, in another way. If it really cannot be done, say why."));
+        }
         {
             let mut st = self.live_status.write();
             st.activity = Activity::Verifying;
@@ -633,6 +640,11 @@ impl AgentHarness {
             if same == Some(true) {
                 // The strokes never reached the canvas, so drawing is not a repetition.
                 *drawn = None;
+            } else if proof.misses == 0 && !look.missing.is_empty() {
+                // Something is missing or out of place: one repair, of that part only.
+                proof.misses += 1;
+                *drawn = None;
+                return Proved::No(format!("[YOUR EYES] The drawing is there, but not right: {} Missing or wrong: {}\nRepair only that part (ctrl+z undoes the last strokes, then draw it where it belongs). Never draw the whole picture again. Then say done.", look.now, look.missing));
             } else {
                 return Proved::Yes(format!("{claim} {}", look.missing).trim().to_string());
             }

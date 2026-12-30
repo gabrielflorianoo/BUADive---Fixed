@@ -208,6 +208,17 @@ impl Proof {
     }
 }
 
+/// The answer itself tells that the result is not as asked.
+pub(crate) fn admits(claim: &str) -> bool {
+    const DEFECT: &[&str] = &[
+        "ainda esta", "ainda ficou", "continua flutuando", "esta flutuando", "ficou flutuando", "ficou faltando", "faltou", "ficou incompleto",
+        "esta incompleto", "ficou torto", "ficou errado", "nao ficou como", "nao ficou certo", "parcialmente",
+    ];
+    let words = fold(&claim.to_lowercase()).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    let words = format!(" {words} ");
+    DEFECT.iter().any(|d| words.contains(&format!(" {d} ")))
+}
+
 /// "Fechei o Paint", "já está branco", "Closed it".
 pub(crate) fn claims(text: &str) -> bool {
     const DID: &[&str] = &[
@@ -396,6 +407,18 @@ mod tests {
         for ask in ["Feche o bloco de notas", "Feche o bloco de notas, por favor. Já terminei tudo por aqui.", "Fecha o bloco de notas sem salvar"] {
             assert_eq!(from_windows(ask, &[notepad.clone(), agent.clone()], &[agent.clone()]), Some(Known::Yes), "{ask}");
             assert!(matches!(from_windows(ask, &[notepad.clone(), agent.clone()], &[notepad.clone(), agent.clone()]), Some(Known::No(..))), "{ask}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod admitted {
+    #[test]
+    fn an_answer_that_names_a_defect_is_not_done() {
+        assert!(super::admits("Desenho feito. A chaminé ainda está flutuando, sem contato com o telhado"));
+        assert!(super::admits("Faltou a porta."));
+        for fine in ["Desenho feito.", "O Paint ainda não estava aberto, abri e desenhei.", "A mensagem foi enviada."] {
+            assert!(!super::admits(fine), "{fine}");
         }
     }
 }
