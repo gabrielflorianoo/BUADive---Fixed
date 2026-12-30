@@ -580,7 +580,9 @@ pub fn names_window(text: &str, title: &str, process: &str) -> bool {
     let words = Words::new(text);
     let process = process.to_lowercase();
     let process = process.trim_end_matches(".exe");
-    let aliases = also_called(process);
+    // A folder or an app from the store goes by its title: "Recycle Bin - File Explorer".
+    let shown = title.split(" - ").next().unwrap_or("").trim().to_lowercase();
+    let aliases = [also_called(process), also_called(&shown)].concat();
     let title: Vec<String> = Words::new(title).plain.into_iter().filter(|w| w.chars().count() >= 3).collect();
     words.plain.iter().any(|w| {
         ANY.contains(&w.as_str()) || aliases.contains(&w.as_str())
@@ -825,5 +827,7 @@ mod tests {
         // What happened: "fechar o Boa Dor ve" closed Brave.
         assert!(!names_window("Você pode fechar o Boa Dor ve, por favor?", "Cão – Wikipédia, a enciclopédia livre - Brave", "brave.exe"));
         assert!(names_window("feche essa janela", "Qualquer", "x.exe"));
+        assert!(names_window("Fecha a lixeira", "Recycle Bin - File Explorer", "explorer.exe") && names_window("Fecha as configurações", "Settings", "ApplicationFrameHost.exe"));
+        assert!(!names_window("Fecha a lixeira", "Downloads - File Explorer", "explorer.exe"));
     }
 }

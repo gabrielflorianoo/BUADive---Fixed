@@ -561,6 +561,7 @@ async fn run_cli_task(
     }
 
     providers.shutdown_all().await;
+    buadive_cursor::apps::finish_launches();
     anyhow::ensure!(outcome.success, "{}", outcome.summary);
     Ok(())
 }

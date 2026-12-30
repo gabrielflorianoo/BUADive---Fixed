@@ -277,7 +277,7 @@ pub(crate) fn plan(whole: &str, windows: &[WindowInfo], front: Option<&UiSnapsho
     if let Some(text) = front.filter(|_| asked.len() == 1).and_then(|s| to_write(ask, s)) {
         return Some(write(vec![step("type_text", json!({"text": text}))], "Escrevi."));
     }
-    if let Some(what) = video_wanted(ask).filter(|_| asked.len() <= 1) {
+    if let Some(what) = plays_first(ask).filter(|_| asked.len() <= 1) {
         return Some(play_first(&what, true));
     }
     if let Some((action, name)) = sized(ask).filter(|_| asked.len() == 1) {
@@ -387,6 +387,15 @@ pub(crate) fn video_wanted(ask: &str) -> Option<String> {
     const PICKS: &[&str] = &["primeiro", "segundo", "terceiro", "ultimo", "ultima", "mais", "menos", "recente", "novo", "nova", "canal", "playlist", "inscricoes", "historico", "salvo", "curtido", "meu", "minha", "meus", "minhas", "outro", "outra", "qualquer", "algum", "alguma"];
     let words = words(what);
     (!words.is_empty() && words.len() <= 10 && !words.iter().any(|w| PICKS.contains(&w.as_str()))).then(|| what.to_string())
+}
+
+/// Whether the first video of the list may be played without the model. Off: on a real page the
+/// first link for "bach" was the "Watch" button of an ad, which [`first_video`] took for a video.
+const FIRST_VIDEO_IS_CERTAIN: bool = false;
+
+/// What to play without asking the model which video is meant.
+pub(crate) fn plays_first(ask: &str) -> Option<String> {
+    video_wanted(ask).filter(|_| FIRST_VIDEO_IS_CERTAIN)
 }
 
 /// The first video in YouTube's list for these words, without the ones that somebody paid for, and
@@ -699,7 +708,8 @@ mod tests {
         for (ask, what) in [("Toca lofi hip hop no YouTube", Some("lofi hip hop")), ("Bota Legião Urbana no YouTube", Some("legião urbana")), ("Toca o último vídeo do canal X no YouTube", None), ("Toca uma música no YouTube", None), ("Pesquisa gatos no YouTube", None), ("Toca minha playlist no YouTube", None)] {
             assert_eq!(video_wanted(ask).as_deref(), what, "{ask}");
         }
-        let p = plan("Toca lofi hip hop no YouTube", &open(), None).unwrap();
+        assert_eq!(plan("Toca lofi hip hop no YouTube", &open(), None), None, "the model chooses for now");
+        let p = play_first("lofi hip hop", true);
         assert!(p.contains("results?search_query=lofi+hip+hop") && p.contains(r#""first_video":"lofi hip hop""#), "{p}");
     }
 
