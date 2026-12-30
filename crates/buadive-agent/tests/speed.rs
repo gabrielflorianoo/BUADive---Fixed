@@ -178,6 +178,30 @@ async fn a_film_on_the_page_holds_nothing_up() {
     assert!(first.total_ms < 4_500 && second.total_ms < 4_000, "{} {}", first.total_ms, second.total_ms);
 }
 
+/// "Vai na parte que fala de …": the page scrolls there by itself, without the model, without a key
+/// and without looking for it screen by screen. A summary gets all of the page with one question.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens Edge"]
+async fn a_passage_far_down_is_shown_at_once_and_a_summary_has_it_all() {
+    let desk = desk_on("article", "passage", |_, prompt| {
+        let all = ["Paragraph 0 is", "Paragraph 70 is", "Paragraph 139 is", "42 metres deep"].iter().all(|t| prompt.contains(t));
+        json!({"done": if all { "É tudo sobre jardins e trens." } else { "Falta uma parte da página." }}).to_string()
+    }).await;
+    let shown = || async {
+        let snap = uia().snapshot_window(desk.hwnd, 160).await.unwrap();
+        snap.nodes.iter().find(|n| n.name.contains("harbour of Vila Serena")).map(|n| (n.rect, snap.window.rect))
+    };
+    assert!(shown().await.is_none_or(|(r, w)| r.top > w.bottom), "it is below the edge at first");
+    let out = desk.ask("Vai na parte que fala do harbour de Vila Serena", None).await;
+    let place = shown().await;
+    assert!(out.success && place.is_some_and(|(r, w)| r.top > w.top + 30 && r.bottom < w.bottom), "{} {place:?}", out.summary);
+    assert_eq!(desk.asked.lock().unwrap().len(), 0);
+    let summary = desk.ask("Resume essa página pra mim", Some(&out)).await;
+    assert_eq!((summary.summary.as_str(), desk.asked.lock().unwrap().len()), ("É tudo sobre jardins e trens.", 1));
+    eprintln!("[MEASURED] a passage far down: {} ms, a summary: {} ms", out.total_ms, summary.total_ms);
+    assert!(out.total_ms < 2_500, "{}", out.total_ms);
+}
+
 /// Music in a window that is not in front. Windows knows who plays, so nothing is read or asked, and
 /// "pausa" said twice does not start it again.
 #[tokio::test(flavor = "multi_thread")]

@@ -92,6 +92,34 @@ fn found_on_page(ask: &str) -> Option<String> {
     (from < to && to - from <= 5 && !is(from, &["isso", "isto", "um", "uma", "o", "a", "os", "as"])).then(|| all[from..to].join(" "))
 }
 
+/// "Vai na parte que fala de preço", "desce até onde diz o prazo", "me mostra a seção de garantia":
+/// what the passage of the page is about.
+fn passage(ask: &str) -> Option<String> {
+    let all: Vec<&str> = ask.split_whitespace().map(|w| w.trim_matches([',', '.', '!', '?', '"', '“', '”'])).filter(|w| !w.is_empty()).collect();
+    let plain: Vec<String> = all.iter().map(|w| words(w).concat()).collect();
+    let is = |i: usize, list: &[&str]| plain.get(i).is_some_and(|w| list.contains(&w.as_str()));
+    let skip = |mut i: usize, list: &[&str]| { while is(i, list) { i += 1; } i };
+    let at = skip(0, &["jarvis", "agora", "pode", "e", "por", "favor", "voce", "me", "ai", "quero", "que"]);
+    if !is(at, &["vai", "va", "ir", "desce", "desca", "descer", "rola", "role", "rolar", "sobe", "suba", "mostra", "mostre", "mostrar", "acha", "ache", "achar", "procura", "procure", "procurar", "encontra", "encontre", "localiza", "localize", "leva", "leve", "pula", "pule"]) { return None; }
+    let mut at = skip(at + 1, &["me", "ate", "para", "pra", "pro", "na", "no", "a", "o", "em", "direto", "la"]);
+    let part = is(at, &["parte", "trecho", "secao", "sessao", "paragrafo", "pedaco", "topico", "capitulo"]);
+    if part { at += 1; }
+    let says = is(at, &["que", "onde", "em"]);
+    if says {
+        at = skip(at, &["que", "onde", "em", "ele", "ela", "se"]);
+        if !is(at, &["fala", "falam", "fale", "diz", "dizem", "explica", "explicam", "trata", "conta", "mostra", "tem", "aparece", "menciona", "cita", "descreve", "esta", "ta"]) { return None; }
+        at += 1;
+    }
+    if !part && !says { return None; }
+    at = skip(at, &["de", "do", "da", "dos", "das", "sobre", "o", "a", "os", "as", "escrito", "que"]);
+    let mut to = plain.len();
+    for end in [&["na", "pagina"][..], &["da", "pagina"], &["nessa", "pagina"], &["dessa", "pagina"], &["desse", "site"], &["do", "site"], &["por", "favor"], &["pra", "mim"]] {
+        if to >= at + end.len() + 1 && plain[to - end.len()..to].iter().zip(end).all(|(a, b)| a == b) { to -= end.len(); }
+    }
+    (at < to && to - at <= 8 && !is(at, &["cima", "baixo", "tras", "frente", "isso", "isto", "final", "fim", "inicio", "comeco", "topo"])
+        && !plain[at..to].iter().any(|w| matches!(w.as_str(), "clica" | "clique" | "abre" | "abra" | "copia" | "copie" | "resume" | "explica" | "depois"))).then(|| all[at..to].join(" "))
+}
+
 /// "Quanto é 15 vezes 8": the sum itself. More than two numbers, or words for them, go to the model.
 fn sum(ask: &str) -> Option<String> {
     let text = fold(&ask.to_lowercase());
@@ -292,8 +320,8 @@ pub(crate) fn plan(whole: &str, windows: &[WindowInfo], front: Option<&UiSnapsho
         return free.then(|| write(vec![step("open_url", json!({"url": format!("https://www.google.com/search?q={}", crate::local::encode_query_param(&what))}))], &format!("Pesquisei {what}.")));
     }
     if asked.len() == 1 && browser.is_some() {
-        if let Some(what) = found_on_page(ask) {
-            return Some(write(vec![step("hotkey", json!({"keys": "ctrl+f"})), step("type_text", json!({"text": what, "press_enter": true}))], &format!("Procurei {what} na página.")));
+        if let Some(what) = passage(ask).or_else(|| found_on_page(ask)) {
+            return Some(write(vec![step("scroll_to", json!({"text": what}))], &format!("Aqui está a parte sobre {what}.")));
         }
         let plain = words(ask);
         let plain: Vec<&str> = plain.iter().map(String::as_str).filter(|w| !matches!(*w, "por" | "favor" | "jarvis" | "agora" | "pode" | "pra" | "mim" | "ai" | "a" | "o" | "os" | "do" | "no" | "nos" | "aos" | "essa" | "esta" | "esse" | "navegador")).collect();
@@ -673,7 +701,14 @@ mod tests {
     fn the_browser_has_keys_for_it() {
         let page = browser(&[("Contrato - Google Drive", true)]);
         let p = plan("Procura a palavra multa na página", &open(), Some(&page)).unwrap();
-        assert!(p.contains("ctrl+f") && p.contains(r#""text":"multa""#), "{p}");
+        assert!(p.contains("scroll_to") && p.contains(r#""text":"multa""#), "{p}");
+        for (ask, what) in [
+            ("Vai na parte que fala de preço", "preço"), ("Desce até onde fala do frete.", "frete"), ("Me mostra a seção de garantia da página", "garantia"), ("Jarvis, vai pra parte sobre troca e devolução, por favor", "troca e devolução"),
+            ("Acha onde diz o prazo de entrega", "prazo de entrega"), ("rola até a parte dos comentários", "comentários"),
+        ] {
+            assert!(plan(ask, &open(), Some(&page)).unwrap_or_default().contains(&format!(r#""text":"{what}""#)), "{ask}: {:?}", passage(ask));
+        }
+        for ask in ["Vai na parte de cima", "Desce até o final", "Mostra a pasta", "Vai na parte que fala de preço e clica em comprar", "Vai no YouTube", "Mostra onde está o botão entrar e clica"] { assert_eq!(passage(ask), None, "{ask}"); }
         assert!(plan("Localiza prazo de entrega nessa página.", &open(), Some(&page)).unwrap().contains(r#""text":"prazo de entrega""#));
         assert!(plan("Abre o histórico do navegador", &open(), Some(&page)).unwrap().contains("ctrl+h"));
         assert!(plan("Abre os favoritos", &open(), Some(&page)).unwrap().contains("ctrl+shift+o"));

@@ -141,9 +141,9 @@ fn silence_after_no(scores: &[f32], tokens: &[String], pcm: &[f32]) -> Option<us
     levels.sort_unstable_by(f32::total_cmp);
     let voice = levels[levels.len() * 9 / 10];
     // The model may tell of a letter a little before or after it is heard. So the silence counts
-    // only between two sounds, and not the one before the sentence.
+    // only after a sound, and not the one before the sentence.
     let (mut run, mut longest, mut begun) = (0, 0, false);
-    for part in pcm[sample(words[at].1)..sample(next.1 + 2)].chunks(WINDOW) {
+    for part in pcm[sample(words[at].1)..sample(next.1 + 3)].chunks(WINDOW) {
         let level = loud(part);
         if level > voice * 0.1 {
             if begun { longest = longest.max(run); }
@@ -153,6 +153,8 @@ fn silence_after_no(scores: &[f32], tokens: &[String], pcm: &[f32]) -> Option<us
             run += part.len();
         }
     }
+    // It often knows the next word before the sound of it, and then the silence is the end of this.
+    if begun { longest = longest.max(run); }
     Some(longest / 16)
 }
 

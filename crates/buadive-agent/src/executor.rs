@@ -63,6 +63,7 @@ pub(crate) fn action_label(tool: &str) -> &'static str {
         "list_files" => "Listing files",
         "read_file" => "Reading file",
         "read_page" => "Reading the page",
+        "scroll_to" => "Going to the passage",
         "list_windows" => "Finding windows",
         "window_control" => "Managing window",
         "focus_window" => "Switching windows",
@@ -862,6 +863,28 @@ impl ToolExecutor {
                 let about = args["about"].as_str().unwrap_or("");
                 summary = "Reading the page".into();
                 output = format!("Text of \"{title}\", the parts about \"{}\":\n{}", short_label(about, 80), crate::read::relevant(&texts, about, &title, crate::read::ASKED));
+            }
+
+            "scroll_to" => {
+                let what = args["text"].as_str().or_else(|| args["about"].as_str()).unwrap_or("").trim();
+                if what.is_empty() { return Err(anyhow!("scroll_to needs 'text'")); }
+                let hwnd = front_app_window().unwrap_or(window);
+                let title = window_title(hwnd);
+                let texts = self.uia.page_text(hwnd).await.map_err(|_| anyhow!("the window in front, \"{title}\", has no page that can be read"))?;
+                let at = crate::read::place(&texts, what).ok_or_else(|| anyhow!("the page \"{title}\" has nothing about \"{what}\" in its text. Look at it with read_page, it may use other words"))?;
+                let nth = texts[..at].iter().filter(|t| **t == texts[at]).count();
+                let place = self.uia.page_jump(hwnd, &texts[at], nth).await?;
+                // A thin frame for a moment, as a page full of text looks alike everywhere.
+                if place.width() > 0 && place.height() > 0 {
+                    let _ = show_screen_annotations(vec![AnnotationItem::Box {
+                        x: place.left - 6, y: place.top - 4, width: place.width() + 12, height: place.height() + 8, color: None, label: None, fill_alpha: Some(28),
+                    }], 2500, false);
+                }
+                summary = format!("At \"{}\"", short_label(&texts[at], 26));
+                let after: String = texts[at..].iter().take(12).flat_map(|t| [t.as_str(), " "]).collect::<String>().chars().take(700).collect();
+                output = format!("The page shows this passage now: {after}");
+                need_dom_refresh = true;
+                settle_ms = 40;
             }
 
             "read_file" => {
