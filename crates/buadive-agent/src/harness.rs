@@ -1622,7 +1622,9 @@ impl AgentHarness {
                         // A game or a program without names: the words may be in the picture.
                         if let Some(said) = name_hint.as_deref().filter(|_| roles.iter().any(|r| r == "btn") && input.is_final && last_snap.as_ref().is_some_and(buadive_uia::view::is_mute)) {
                             let begun = Instant::now();
-                            let lines = tokio::time::timeout(PICTURE_TEXT, tokio::task::spawn_blocking(buadive_cursor::ocr::read_window)).await.ok().and_then(Result::ok).unwrap_or_default();
+                            // The model would need twice as long, so it is worth waiting that much. The
+                            // reader goes on meanwhile, and what it finds still goes along.
+                            let lines = tokio::time::timeout(Duration::from_millis(1200), tokio::task::spawn_blocking(buadive_cursor::ocr::read_window)).await.ok().and_then(Result::ok).unwrap_or_default();
                             let hit = crate::reflex::in_picture(&lines, said).filter(|(text, _)| !crate::guard::is_risky(text) && !crate::guard::clicks_close(&serde_json::json!({"name": text})));
                             if let Some((text, (x, y))) = hit {
                                 self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision,
