@@ -463,6 +463,9 @@ impl AgentHarness {
         // can be dropped at any time, and is asked again with the new picture if the screen changes.
         let watches = cfg.provider.is_byok() && drawn.is_none();
         let reacted = |now: Option<&buadive_cursor::ScreenPrint>| proof.before.as_ref().zip(now).and_then(|(b, now)| crate::proof::looks_the_same(b, now)) == Some(false);
+        // What a browser shows around the page says nothing about the request.
+        let page = |print: &buadive_cursor::ScreenPrint| self.preparer.fresh_snapshot(Duration::from_secs(30)).filter(|s| s.window.hwnd == print.hwnd)
+            .and_then(|s| buadive_uia::view::page(&s)).map(|p| print.tiles_under((p.left, p.top, p.right, p.bottom))).filter(|tiles| *tiles != 0).unwrap_or(u64::MAX);
         let mut again = 0u8;
         // The screen was seen to rest while the second AI was still looking.
         let mut rested = false;
@@ -486,7 +489,7 @@ impl AgentHarness {
                 let same_window = print.as_ref().zip(last.as_ref()).is_some_and(|(a, b)| a.hwnd == b.hwnd);
                 let quiet = match (print.clone(), &mut rest) {
                     (Some(now), Some(rest)) if same_window => rest.moved(now) == 0,
-                    (now, rest) => { *rest = now.map(crate::still::Rest::new); false }
+                    (now, rest) => { *rest = now.map(|now| { let tiles = page(&now); crate::still::Rest::new(now).within(tiles) }); false }
                 };
                 let still = std::mem::take(&mut calm) || watches && again == 0 && reacted(print.as_ref()) || quiet;
                 last = print;
@@ -521,8 +524,8 @@ impl AgentHarness {
                         Some((shown, shot)) => {
                             pictures.push(ChatImage { mime_type: shot.mime_type, base64_data: shot.base64_data });
                             let question = crate::proof::question(request, claim, proof, front, &windows, same);
-                            let title = buadive_cursor::window_title(front);
-                            let mut rest = shown.clone().map(crate::still::Rest::new);
+                            let tiles = shown.as_ref().map_or(u64::MAX, page);
+                            let mut rest = shown.clone().map(|print| crate::still::Rest::new(print).within(tiles));
                             // The screen looks different from what the second AI sees.
                             let mut newer = false;
                             let looking = self.eye.check(cfg, &question, pictures);
@@ -548,10 +551,10 @@ impl AgentHarness {
                                     }
                                     _ = ticks.tick(), if watches && again < 2 && shown.is_some() => {
                                         let now = buadive_cursor::front_app_window().unwrap_or(0);
-                                        let elsewhere = now != front || buadive_cursor::window_title(front) != title;
+                                        let elsewhere = now != front;
                                         rested = false;
                                         if let Some(((print, shown), rest)) = buadive_cursor::ScreenPrint::capture(now).zip(shown.as_ref()).zip(rest.as_mut()).filter(|_| !elsewhere) {
-                                            let differs = print.changed_tiles(shown) & !crate::eye::under_bar(&print);
+                                            let differs = print.changed_tiles(shown) & tiles & !crate::eye::under_bar(&print);
                                             // As soon as it rests again, that is what counts. A video never does.
                                             rested = rest.moved(print) == 0;
                                             newer = differs & !rest.restless() != 0;
@@ -2815,6 +2818,9 @@ impl AgentHarness {
             draft_asked = drafting;
             // The title of the page in the list, not the one that is up by now.
             let asked_at = (last_snap.as_ref().map_or_else(front_title, |s| page_title(&s.window.title)), pictures.last().cloned());
+            // The browser gives its window the title of a new page up to a second late. The page in the
+            // list has told it already.
+            let told = last_snap.as_ref().and_then(|s| s.nodes.iter().filter(|n| n.role == "doc").max_by_key(|n| n.rect.area())).map(|n| page_title(&n.name));
             let mut newer = 0u8;
             let mut asks_again = false;
             let mut looks = tokio::time::interval(Duration::from_millis(65));
@@ -2856,9 +2862,10 @@ impl AgentHarness {
                             look_again = false;
                             continue;
                         }
+                        let title = front_title();
                         let moved = match &asked_at.1 {
                             // If it had reacted already, only another page counts. A video never rests.
-                            Some(then) => front_title() != asked_at.0 || quiet && buadive_cursor::ScreenPrint::capture(then.hwnd)
+                            Some(then) => title != asked_at.0 && Some(&title) != told.as_ref() || quiet && buadive_cursor::ScreenPrint::capture(then.hwnd)
                                 .is_some_and(|now| now.changed_tiles(then) & !crate::eye::under_bar(&now) != 0),
                             None => false,
                         };
