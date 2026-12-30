@@ -173,8 +173,9 @@ pub struct UiaEngine {
     tx: mpsc::Sender<UiaCommand>,
     /// How often the numbers "e1", "e2" were given out anew.
     readings: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    /// How long all readings took together, in milliseconds.
-    spent: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Who wanted each reading, and how long it took in milliseconds.
+    #[allow(clippy::type_complexity)]
+    spent: std::sync::Arc<parking_lot::Mutex<Vec<(&'static str, u32, u64)>>>,
     alone: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -532,8 +533,15 @@ impl UiaEngine {
         Self::await_reply(rx, "expand_subtree", Duration::from_millis(2000)).await
     }
 
-    pub async fn snapshot_foreground(&self, max_nodes: usize) -> Result<UiSnapshot> {
-        self.capture_foreground(max_nodes, false).await
+    #[track_caller]
+    pub fn snapshot_foreground(&self, max_nodes: usize) -> impl Future<Output = Result<UiSnapshot>> + Send + '_ {
+        let from = std::panic::Location::caller();
+        async move {
+            let begun = Instant::now();
+            let read = self.capture_foreground(max_nodes, false).await;
+            self.spent.lock().push((from.file().rsplit(['/', '\\']).next().unwrap_or(""), from.line(), begun.elapsed().as_millis() as u64));
+            read
+        }
     }
 
     // Watcher snapshots must never replace the agent's ID -> element bindings.
@@ -547,15 +555,15 @@ impl UiaEngine {
                 reply: tx,
             })
             .map_err(|_| anyhow!("UIA worker disconnected"))?;
-        let begun = Instant::now();
-        let read = Self::await_reply(rx, "snapshot_foreground", Duration::from_millis(4500)).await;
-        if !observe_only { self.spent.fetch_add(begun.elapsed().as_millis() as u64, std::sync::atomic::Ordering::SeqCst); }
-        read
+        Self::await_reply(rx, "snapshot_foreground", Duration::from_millis(4500)).await
     }
 
-    /// Readings so far, and the milliseconds they took with the time spent waiting for others.
-    pub fn effort(&self) -> (u64, u64) {
-        (self.readings(), self.spent.load(std::sync::atomic::Ordering::SeqCst))
+    /// What the readings since the last call of this took, with the place in the code that wanted
+    /// each: "3 readings, 310 ms (harness 740: 110, ...)".
+    pub fn effort(&self) -> String {
+        let all = std::mem::take(&mut *self.spent.lock());
+        let each: Vec<String> = all.iter().map(|(file, line, ms)| format!("{} {line}: {ms}", file.trim_end_matches(".rs"))).collect();
+        format!("{} readings of the screen, {} ms ({})", all.len(), all.iter().map(|a| a.2).sum::<u64>(), each.join(", "))
     }
 
     /// Every program is read through one thread, so a reading by the watcher holds up the agent's
