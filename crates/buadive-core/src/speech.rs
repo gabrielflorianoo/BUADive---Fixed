@@ -591,7 +591,7 @@ fn also_called(process: &str) -> &'static [&'static str] {
         "notepad" => &["bloco", "notas", "notepad"],
         "mspaint" => &["paint", "desenho"],
         "explorer" => &["explorador", "pasta", "pastas", "arquivos"],
-        "calc" | "calculatorapp" | "calculator" => &["calculadora"],
+        "calc" | "win32calc" | "calculatorapp" | "calculator" => &["calculadora"],
         // Apps from the store go by their title.
         "settings" | "systemsettings" => &["configuracoes", "configuracao"],
         "photos" => &["fotos"],
