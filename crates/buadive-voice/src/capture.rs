@@ -660,6 +660,11 @@ fn run_continuous_listening(
                 opening.unchanged += 1;
                 if !trimmed.is_empty() && trimmed != last_partial {
                     opening.unchanged = 0;
+                    if last_partial.is_empty() && matches!(stt, TranscribeEngine::Vosk(_)) {
+                        // The first word: open the connection to the model and wake the browser, which
+                        // takes a second to begin telling about its page.
+                        hub.send(SteerEvent::speech_pause(trimmed));
+                    }
                     last_partial = trimmed.to_string();
                     ui.write().partial_transcript = last_partial.clone();
 

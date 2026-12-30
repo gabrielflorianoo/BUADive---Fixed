@@ -312,9 +312,12 @@ impl AgentHarness {
     /// that would ask. Once that is gone, nothing comes any more.
     async fn comes_up(&self, names: &str, was: isize, program: &str) -> Option<(UiSnapshot, String)> {
         const WAITS: Duration = Duration::from_millis(900);
-        let begun = Instant::now();
+        let (whole, mut begun) = (Instant::now(), Instant::now());
         loop {
-            if let Some(snap) = self.executor.read().await {
+            let read = self.executor.read().await;
+            // A program that is busy with something can't show anything yet either.
+            if read.is_none() && whole.elapsed() < Duration::from_secs(5) { begun = Instant::now(); }
+            if let Some(snap) = read {
                 // The same button of another program is not meant.
                 let asks = program.is_empty() || snap.window.process_name.eq_ignore_ascii_case(program);
                 if let Some(name) = names.split('|').map(str::trim).filter(|n| asks && !n.is_empty()).find(|n| crate::pace::is_there(&snap, n, true)) {
@@ -455,65 +458,98 @@ impl AgentHarness {
             if !plain { break; }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        // Let the screen come to rest, and give a program the time to close.
-        let mut last: Option<buadive_cursor::ScreenPrint> = None;
-        // It was looked at a moment ago already and is as it was then.
-        let mut calm = self.preparer.calm() >= Duration::from_millis(220);
-        let (front, windows, known) = loop {
-            if !calm { tokio::time::sleep(Duration::from_millis(120)).await; }
-            if self.hub.is_cancelled() { return Proved::Stopped; }
-            let front = buadive_cursor::front_app_window().unwrap_or(0);
-            let listed = self.executor.uia.list_windows().await;
-            // An error says nothing about what is open.
-            let certain = listed.is_ok();
-            let windows = listed.unwrap_or_default();
-            let known = proof.before.as_ref().filter(|_| certain).and_then(|b| crate::proof::from_windows(request, &b.windows, &windows));
-            let print = buadive_cursor::ScreenPrint::capture(front);
-            let still = std::mem::take(&mut calm) || print.as_ref().zip(last.as_ref()).is_some_and(|(a, b)| a.hwnd == b.hwnd && a.changed_tiles(b) & !crate::eye::under_bar(a) == 0);
-            last = print;
-            let waited = begun.elapsed();
-            if known == Some(Known::Yes) || waited > Duration::from_millis(1400) || still && !matches!(known, Some(Known::No(..))) {
-                break (front, windows, known);
-            }
-        };
-        let same = proof.before.as_ref().zip(last.as_ref()).and_then(|(b, now)| crate::proof::looks_the_same(b, now));
-        let look = match known {
-            Some(Known::Yes) => {
-                log("Checked: the window is closed", claim, begun.elapsed().as_millis() as u64);
-                return Proved::Yes(claim.into());
-            }
-            Some(Known::No(now, missing)) => {
-                self.eye.remember(&now);
-                Some(Look { now, done: Done::No, missing })
-            }
-            None if !cfg.screen_watcher => return Proved::Yes(claim.into()),
-            None => {
-                let mut pictures: Vec<ChatImage> = Vec::new();
-                if let Some(shot) = proof.before.as_ref().and_then(|b| b.shot.as_ref()) {
-                    pictures.push(ChatImage { mime_type: shot.mime_type.clone(), base64_data: shot.base64_data.clone() });
+        // The second AI may look before everything has come to rest: with an own key its question
+        // can be dropped at any time, and is asked again with the new picture if the screen changes.
+        let watches = cfg.provider.is_byok() && drawn.is_none();
+        let reacted = |now: Option<&buadive_cursor::ScreenPrint>| proof.before.as_ref().zip(now).and_then(|(b, now)| crate::proof::looks_the_same(b, now)) == Some(false);
+        let (mut again, mut restless) = (0u8, 0u64);
+        let (same, look) = 'looks: loop {
+            // Let the screen come to rest, and give a program the time to close.
+            let resting = Instant::now();
+            let mut last: Option<buadive_cursor::ScreenPrint> = None;
+            // It was looked at a moment ago already and is as it was then.
+            let mut calm = again == 0 && self.preparer.calm() >= Duration::from_millis(220);
+            let (front, windows, known) = loop {
+                if !calm { tokio::time::sleep(Duration::from_millis(120)).await; }
+                if self.hub.is_cancelled() { return Proved::Stopped; }
+                let front = buadive_cursor::front_app_window().unwrap_or(0);
+                let listed = self.executor.uia.list_windows().await;
+                // An error says nothing about what is open.
+                let certain = listed.is_ok();
+                let windows = listed.unwrap_or_default();
+                let known = proof.before.as_ref().filter(|_| certain).and_then(|b| crate::proof::from_windows(request, &b.windows, &windows));
+                let print = buadive_cursor::ScreenPrint::capture(front);
+                let still = std::mem::take(&mut calm) || watches && again == 0 && reacted(print.as_ref()) || print.as_ref().zip(last.as_ref()).is_some_and(|(a, b)| a.hwnd == b.hwnd && a.changed_tiles(b) & !crate::eye::under_bar(a) == 0);
+                last = print;
+                let waited = resting.elapsed();
+                if known == Some(Known::Yes) || waited > Duration::from_millis(1400) || still && !matches!(known, Some(Known::No(..))) {
+                    break (front, windows, known);
                 }
-                match buadive_cursor::capture_screenshot(buadive_cursor::ScreenResolution::P480, buadive_cursor::ScreenshotScope::Window, &[]) {
-                    Ok(shot) => {
-                        pictures.push(ChatImage { mime_type: shot.mime_type, base64_data: shot.base64_data });
-                        let question = crate::proof::question(request, claim, proof, front, &windows, same);
-                        let looking = self.eye.check(cfg, &question, pictures);
-                        tokio::pin!(looking);
-                        loop {
-                            tokio::select! {
-                                biased;
-                                _ = self.hub.cancelled() => return Proved::Stopped,
-                                Some(ev) = next_user_intent(ears) => {
-                                    if let Some(change) = agenda::route(active, &ev) { return Proved::Moved(change); }
-                                    // More words of the same request. They are heard after the verdict.
-                                    proof.heard.push(ev);
+            };
+            let same = proof.before.as_ref().zip(last.as_ref()).and_then(|(b, now)| crate::proof::looks_the_same(b, now));
+            let look = match known {
+                Some(Known::Yes) => {
+                    log("Checked: the window is closed", claim, begun.elapsed().as_millis() as u64);
+                    return Proved::Yes(claim.into());
+                }
+                Some(Known::No(now, missing)) => {
+                    self.eye.remember(&now);
+                    Some(Look { now, done: Done::No, missing })
+                }
+                None if !cfg.screen_watcher => return Proved::Yes(claim.into()),
+                None => {
+                    let mut pictures: Vec<ChatImage> = Vec::new();
+                    if let Some(shot) = proof.before.as_ref().and_then(|b| b.shot.as_ref()) {
+                        pictures.push(ChatImage { mime_type: shot.mime_type.clone(), base64_data: shot.base64_data.clone() });
+                    }
+                    let size = buadive_cursor::ScreenResolution::P480;
+                    let taken = match buadive_cursor::ScreenPrint::capture_with(front, size) {
+                        Some((print, shot)) => Some((Some(print), shot)),
+                        // Nothing but the desktop is there.
+                        None => buadive_cursor::capture_screenshot(size, buadive_cursor::ScreenshotScope::Window, &[]).ok().map(|shot| (None, shot)),
+                    };
+                    match taken {
+                        Some((shown, shot)) => {
+                            pictures.push(ChatImage { mime_type: shot.mime_type, base64_data: shot.base64_data });
+                            let question = crate::proof::question(request, claim, proof, front, &windows, same);
+                            let title = buadive_cursor::window_title(front);
+                            let looking = self.eye.check(cfg, &question, pictures);
+                            tokio::pin!(looking);
+                            let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + LOOKS_EVERY, LOOKS_EVERY);
+                            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                            loop {
+                                tokio::select! {
+                                    biased;
+                                    _ = self.hub.cancelled() => return Proved::Stopped,
+                                    Some(ev) = next_user_intent(ears) => {
+                                        if let Some(change) = agenda::route(active, &ev) { return Proved::Moved(change); }
+                                        // More words of the same request. They are heard after the verdict.
+                                        proof.heard.push(ev);
+                                    }
+                                    look = &mut looking => break look,
+                                    _ = ticks.tick(), if watches && again < 2 && shown.is_some() => {
+                                        let now = buadive_cursor::front_app_window().unwrap_or(0);
+                                        let changed = match buadive_cursor::ScreenPrint::capture(now).zip(shown.as_ref()) {
+                                            _ if now != front || buadive_cursor::window_title(front) != title => u64::MAX,
+                                            Some((print, shown)) => print.changed_tiles(shown) & !crate::eye::under_bar(&print) & !restless,
+                                            None => 0,
+                                        };
+                                        if changed != 0 {
+                                            // What goes on moving there is a video or an advertisement.
+                                            if changed != u64::MAX { restless |= changed; }
+                                            again += 1;
+                                            log("The screen changed, looking again", claim, begun.elapsed().as_millis() as u64);
+                                            continue 'looks;
+                                        }
+                                    }
                                 }
-                                look = &mut looking => break look,
                             }
                         }
+                        None => None,
                     }
-                    Err(_) => None,
                 }
-            }
+            };
+            break (same, look);
         };
         let took = begun.elapsed().as_millis() as u64;
         let look = match look {
@@ -2197,12 +2233,19 @@ impl AgentHarness {
                 let soon = if asks_again { crate::eye::REACTS_SOON } else { crate::eye::REACTS };
                 look_again = asks_again;
                 // The last step was watched until it came to rest. What comes later is asked about again.
-                if (waits || row || !std::mem::take(&mut rested)) && crate::eye::settle(hwnd, pictures.last(), if waits { crate::eye::REACTS } else if row { ROW_REACTS } else { soon }).await {
-                    if let Some(fresh) = self.executor.look().await { last_snap = Some(fresh); }
+                let mut moved = false;
+                if waits || row || !std::mem::take(&mut rested) {
+                    moved = crate::eye::settle(hwnd, pictures.last(), if waits { crate::eye::REACTS } else if row { ROW_REACTS } else { soon }).await;
+                    if moved {
+                        if let Some(fresh) = self.executor.look().await { last_snap = Some(fresh); }
+                    }
                 }
                 quiet = pictures.shows_the_same(hwnd);
                 if let Some((row, snap)) = row_clicked.take().zip(last_snap.as_ref()).filter(|(_, s)| buadive_uia::is_browser_process(&s.window.process_name)) {
-                    let title = buadive_uia::aim::same_element(&row, &[], &snap.nodes).filter(|_| quiet)
+                    // The page may have looked different when the question went out, because it was
+                    // still loading then.
+                    let nothing = quiet || !moved && last_action_report.contains("no visual screen change");
+                    let title = buadive_uia::aim::same_element(&row, &[], &snap.nodes).filter(|_| nothing)
                         .and_then(|row| buadive_uia::aim::title_link(row, &snap.nodes)).filter(|n| !crate::guard::is_risky(&n.name));
                     if let Some(title) = title {
                         let args = serde_json::json!({"id": title.id});
@@ -2274,6 +2317,13 @@ impl AgentHarness {
                     }
                     crate::eye::View::Hidden => {}
                 }
+            }
+            // A page that is still white says nothing. As soon as it is there, the question goes
+            // out again with what is on it.
+            if round == 1 && cfg.provider.is_byok() && relooks < RELOOKS && shows.is_some() && !look_again {
+                let white = last_snap.as_ref().filter(|s| buadive_uia::is_browser_process(&s.window.process_name)).and_then(buadive_uia::view::page)
+                    .zip(pictures.last()).is_some_and(|(p, print)| print.is_plain((p.left, p.top, p.right, p.bottom)));
+                if white { (look_again, quiet) = (true, true); }
             }
 
             laps.lap("picture");
@@ -4909,6 +4959,8 @@ fn with_done(note: &str, done: &[String]) -> String {
 
 /// So often a question is asked again for a newer screen, in one request.
 const RELOOKS: usize = 3;
+/// How often the screen is compared while the second AI looks at a picture of it.
+const LOOKS_EVERY: Duration = Duration::from_millis(80);
 /// How long the row of a list gets to react before its title is clicked instead.
 const ROW_REACTS: Duration = Duration::from_millis(450);
 
