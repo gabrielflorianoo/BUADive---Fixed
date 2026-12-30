@@ -244,7 +244,7 @@ impl AgentHarness {
         // A program that tells nothing about itself will not tell more in a moment.
         let patience = if known.is_some_and(buadive_uia::view::is_mute) && !opened { Duration::from_millis(400) } else { crate::pace::patience(opened) };
         let mut fresh: Option<Box<UiSnapshot>> = None;
-        let mut helped = false;
+        let (mut helped, mut reads_picture) = (false, false);
         let mut near: Option<(String, Instant)> = None;
         // What was not there before the step comes with a change of the picture.
         let mut looked = looked_like.filter(|_| unseen && known.is_some_and(|k| aim.is_some_and(|a| !crate::pace::is_there(k, a, false))));
@@ -270,10 +270,17 @@ impl AgentHarness {
                     self.open_another_way(pressed, snap).await;
                 }
             }
-            let alike = kept && !opened && begun.elapsed() >= crate::pace::ALIKE_AFTER && aim.zip(snap).is_some_and(|(a, s)| crate::pace::alike(s, a).is_some());
+            // Something that looks like it and only has to stay a moment is no reason to give up.
+            let alike = kept && !opened && near.is_none() && begun.elapsed() >= crate::pace::ALIKE_AFTER && aim.zip(snap).is_some_and(|(a, s)| crate::pace::alike(s, a).is_some());
             if snap.is_some() && (begun.elapsed() >= patience || alike) {
                 let missing = promise.filter(|_| !kept).or(aim).unwrap_or_default().to_string();
                 return Watched::Missing(missing, fresh);
+            }
+            // If it does not come, its words are looked for in the picture. Reading that takes a
+            // second or two, so it begins before the wait is over.
+            if !reads_picture && aim.is_some() && begun.elapsed() >= if opened { Duration::from_millis(3200) } else { Duration::from_millis(900) } {
+                reads_picture = true;
+                tokio::task::spawn_blocking(buadive_cursor::ocr::read_window);
             }
             tokio::select! {
                 biased;
