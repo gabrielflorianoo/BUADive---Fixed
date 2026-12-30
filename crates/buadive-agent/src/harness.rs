@@ -2101,7 +2101,10 @@ impl AgentHarness {
             {
                 let begun = Instant::now();
                 let lines = tokio::task::spawn_blocking(buadive_cursor::ocr::read_window);
-                if let Ok(Ok(lines)) = tokio::time::timeout(PICTURE_TEXT, lines).await {
+                // Unless the request is about the picture, the model can start without its text. The
+                // reader needs a second the first time and a fraction of that later.
+                let most = if crate::read::about_a_picture(&input.text) { PICTURE_TEXT } else { Duration::from_millis(500) };
+                if let Ok(Ok(lines)) = tokio::time::timeout(most, lines).await {
                     let text = crate::read::only_in_pictures(&lines, snap, 2400);
                     if !text.is_empty() && text != picture_text_last {
                         self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision, "Read the text in the picture", &text).with_duration(begun.elapsed().as_millis() as u64));
