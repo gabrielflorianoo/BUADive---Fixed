@@ -31,7 +31,7 @@ use windows::Win32::UI::Accessibility::{
     UIA_GroupControlTypeId, UIA_HasKeyboardFocusPropertyId, UIA_HyperlinkControlTypeId,
     UIA_ImageControlTypeId, UIA_InvokePatternId, UIA_IsEnabledPropertyId,
     UIA_IsExpandCollapsePatternAvailablePropertyId, UIA_IsInvokePatternAvailablePropertyId,
-    UIA_IsOffscreenPropertyId, UIA_IsScrollPatternAvailablePropertyId,
+    UIA_IsControlElementPropertyId, UIA_IsOffscreenPropertyId, UIA_IsScrollPatternAvailablePropertyId,
     UIA_IsSelectionItemPatternAvailablePropertyId, UIA_IsTogglePatternAvailablePropertyId,
     UIA_IsValuePatternAvailablePropertyId, UIA_LegacyIAccessiblePatternId, UIA_ListControlTypeId,
     UIA_ListItemControlTypeId, UIA_MenuBarControlTypeId, UIA_MenuControlTypeId,
@@ -808,8 +808,8 @@ fn capture_window_snapshot(
     // Web pages are mostly unnamed boxes that `extract_node` drops anyway. Leaving them out here
     // saves copying about twenty properties of each one from the browser.
     let named = unsafe { without_unnamed_boxes(automation, &cond) };
-    let all_elements = named
-        .and_then(|cond| unsafe { read_at_once(automation, hwnd, &cond, cache_req) })
+    let all_elements = unsafe { read_at_once(automation, hwnd, &cond, cache_req) }
+        .or_else(|_| named.and_then(|cond| unsafe { one_by_one(&root, &cond, cache_req) }))
         .or_else(|_| unsafe { one_by_one(&root, &cond, cache_req) });
 
     let mut nodes: Vec<UiNode> = Vec::new();
@@ -1049,7 +1049,7 @@ fn tab_of(elem: &IUIAutomationElement, window: &WindowInfo) -> Option<BrowserTab
 }
 
 /// Every element that fits, as one tree in one answer, and whether it belongs to a page. Asking for the same elements as a list took
-/// 1.6 times as long in Edge, because the tree is then walked from outside of the program.
+/// 1.7 times as long in Edge, because the tree is then walked from outside of the program.
 unsafe fn read_at_once(
     automation: &IUIAutomation,
     hwnd: HWND,
@@ -1059,8 +1059,10 @@ unsafe fn read_at_once(
     unsafe {
         let tree = cache_req.Clone()?;
         tree.SetTreeScope(TreeScope_Subtree)?;
-        // Without this the parts that programs mark as internal come too.
-        tree.SetTreeFilter(&automation.CreateAndCondition(cond, &automation.ControlViewCondition()?)?)?;
+        tree.SetTreeFilter(cond)?;
+        // The parts that programs mark as internal are left out here. Asking the program to do it
+        // took twice as long.
+        tree.AddProperty(UIA_IsControlElementPropertyId)?;
         let root = automation.ElementFromHandleBuildCache(hwnd, &tree)?;
         // From top to bottom, as a list would have them.
         let (mut found, mut open) = (Vec::new(), vec![(root, false)]);
@@ -1071,7 +1073,7 @@ unsafe fn read_at_once(
                 open.extend((0..kids.Length().unwrap_or(0)).filter_map(|i| Some((kids.GetElement(i).ok()?, page))));
                 open[from..].reverse();
             }
-            found.push((elem, Some(in_page)));
+            if get_cached_bool(&elem, UIA_IsControlElementPropertyId) { found.push((elem, Some(in_page))); }
             if found.len() >= SCANNED { break; }
         }
         Ok(found)
