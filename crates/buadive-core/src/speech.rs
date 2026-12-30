@@ -521,7 +521,28 @@ pub fn names_window(text: &str, title: &str, process: &str) -> bool {
     let words = Words::new(text);
     let process = process.to_lowercase();
     let process = process.trim_end_matches(".exe");
-    let aliases: &[&str] = match process {
+    let aliases = also_called(process);
+    let title: Vec<String> = Words::new(title).plain.into_iter().filter(|w| w.chars().count() >= 3).collect();
+    words.plain.iter().any(|w| {
+        ANY.contains(&w.as_str()) || aliases.contains(&w.as_str())
+            || w.chars().count() >= 4 && (process.contains(w.as_str()) || distance(w, process) <= 1 || title.iter().any(|t| t == w || distance(t, w) <= 1 && w.len() > 4))
+            || w.chars().count() == 3 && (process == w || title.contains(w))
+    })
+}
+
+/// Whether every word names this program: "bloco de notas" is Notepad, "bloco de rascunho" is not.
+pub fn is_program(name: &str, process: &str) -> bool {
+    let process = process.to_lowercase();
+    let process = process.trim_end_matches(".exe");
+    let words = Words::new(name).plain;
+    let words: Vec<&str> = words.iter().map(String::as_str).filter(|w| !matches!(*w, "de" | "do" | "da" | "o" | "a" | "microsoft")).collect();
+    let joined = words.concat();
+    !words.is_empty() && (words.iter().all(|w| also_called(process).contains(w)) || joined == process || joined.len() > 5 && distance(&joined, process) <= 1)
+}
+
+/// Other names of a program.
+fn also_called(process: &str) -> &'static [&'static str] {
+    match process {
         "notepad" => &["bloco", "notas", "notepad"],
         "mspaint" => &["paint", "desenho"],
         "explorer" => &["explorador", "pasta", "pastas", "arquivos"],
@@ -531,14 +552,10 @@ pub fn names_window(text: &str, title: &str, process: &str) -> bool {
         "excel" => &["planilha"],
         "powerpnt" => &["powerpoint", "apresentacao"],
         "windowsterminal" | "cmd" | "powershell" => &["terminal", "prompt", "console"],
+        "taskmgr" => &["gerenciador", "tarefas"],
+        "code" => &["vscode", "visual", "studio", "code"],
         _ => &[],
-    };
-    let title: Vec<String> = Words::new(title).plain.into_iter().filter(|w| w.chars().count() >= 3).collect();
-    words.plain.iter().any(|w| {
-        ANY.contains(&w.as_str()) || aliases.contains(&w.as_str())
-            || w.chars().count() >= 4 && (process.contains(w.as_str()) || distance(w, process) <= 1 || title.iter().any(|t| t == w || distance(t, w) <= 1 && w.len() > 4))
-            || w.chars().count() == 3 && (process == w || title.contains(w))
-    })
+    }
 }
 
 /// Edits between two short words.

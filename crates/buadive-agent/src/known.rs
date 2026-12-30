@@ -1,0 +1,220 @@
+//! Requests whose whole plan is known beforehand once it is clear what they name: closing a
+//! program or a tab that is open, a window to one side, the time. The plan runs like one of the
+//! model's, with the same guards and the same proof afterwards. Whatever is not certain is left
+//! to the model.
+use buadive_core::portuguese::fold;
+use buadive_core::speech::{closing, is_program, parts, Closed};
+use buadive_uia::{is_browser_process, is_self_window, UiSnapshot, WindowInfo};
+use serde_json::{json, Value};
+
+fn words(text: &str) -> Vec<String> {
+    fold(&text.to_lowercase()).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect()
+}
+
+fn write(steps: Vec<Value>, summary: &str) -> String {
+    let mut steps = steps;
+    steps.push(json!({"tool": "done", "args": {"summary": summary}}));
+    json!({ "steps": steps }).to_string()
+}
+
+fn step(tool: &str, args: Value) -> Value {
+    json!({"tool": tool, "args": args})
+}
+
+/// Whether it is worth asking Windows what is open.
+pub(crate) fn may_know(ask: &str) -> bool {
+    closing(ask).is_some_and(|c| c.only && c.what == Closed::Named && c.at_most == Some(1)) || side(ask).is_some()
+}
+
+/// "Coloca o Discord na esquerda": the side, and the words that name the window.
+fn side(ask: &str) -> Option<(&'static str, Vec<String>)> {
+    let all = words(ask);
+    let all: Vec<&str> = all.iter().map(String::as_str).filter(|w| !matches!(*w, "por" | "favor" | "agora" | "jarvis")).collect();
+    let [verb, rest @ ..] = all.as_slice() else { return None };
+    if !matches!(*verb, "coloca" | "coloque" | "bota" | "bote" | "poe" | "ponha" | "joga" | "jogue" | "encaixa" | "encaixe" | "deixa" | "deixe" | "move" | "mova") || rest.len() > 8 {
+        return None;
+    }
+    let (way, rest) = match rest {
+        [rest @ .., "na" | "a" | "pra", "esquerda"] => ("win+left", rest),
+        [rest @ .., "na" | "a" | "pra", "direita"] => ("win+right", rest),
+        [rest @ .., "lado", "esquerdo"] => ("win+left", rest),
+        [rest @ .., "lado", "direito"] => ("win+right", rest),
+        _ => return None,
+    };
+    let name: Vec<String> = rest.iter().filter(|w| !matches!(**w, "o" | "a" | "os" | "as" | "janela" | "tela" | "do" | "da" | "para" | "pra" | "pro" | "no" | "na")).map(|w| w.to_string()).collect();
+    // The bar and the text of BUA Dive itself have their own command.
+    (!name.is_empty() && !name.iter().any(|w| w.starts_with("barr") || matches!(w.as_str(), "abinha" | "texto" | "resposta" | "respostas" | "balao" | "caixa" | "caixinha"))).then_some((way, name))
+}
+
+/// What "feche o bloco de notas" names, without the words around it.
+fn closed_name(ask: &str) -> Option<Vec<String>> {
+    const AROUND: &[&str] = &[
+        "feche", "fecha", "fechar", "encerre", "encerra", "encerrar", "close", "o", "a", "os", "as", "the", "aba", "guia", "tab", "do", "da", "de", "dos", "das", "of", "por", "favor", "please", "pra", "mim", "pode", "e", "tambem", "agora",
+        "programa", "aplicativo", "app", "janela", "site", "pagina", "voce", "jarvis", "la", "ai", "jogo", "aberto", "aberta", "esta", "que",
+    ];
+    // "Sem salvar", "mais uma", "a outra" need somebody who looks at what is there.
+    const LOOK: &[&str] = &[
+        "salvar", "salve", "salva", "nao", "sem", "outra", "outro", "mais", "primeira", "segunda", "terceira", "ultima", "primeiro", "segundo", "ultimo", "todas", "todos", "tudo", "menos", "exceto", "e", "ou", "depois", "quando", "se", "cima", "baixo", "lado",
+        "aviso", "anuncio", "popup", "pop", "menu", "caixa", "dialogo", "mensagem", "pasta", "arquivo", "chat", "conversa", "navegador", "browser",
+        // Every tab would go with them, and their names are also in the title of each page.
+        "google", "chrome", "brave", "edge", "firefox", "opera", "vivaldi", "arc", "conta", "x", "botao",
+    ];
+    let all = words(ask);
+    // "E feche também o Notepad": only the "e" at the start joins nothing.
+    let all = if all.first().is_some_and(|w| w == "e") { &all[1..] } else { &all[..] };
+    if all.iter().any(|w| LOOK.contains(&w.as_str())) { return None; }
+    let name: Vec<String> = all.iter().filter(|w| !AROUND.contains(&w.as_str())).cloned().collect();
+    (1..=4).contains(&name.len()).then_some(name)
+}
+
+/// All the words, in a row, as whole words of the title.
+fn titled(title: &str, name: &[String]) -> bool {
+    words(title).windows(name.len()).any(|w| w == name)
+}
+
+pub(crate) fn plan(ask: &str, windows: &[WindowInfo], front: Option<&UiSnapshot>) -> Option<String> {
+    let mine: Vec<&WindowInfo> = windows.iter().filter(|w| !is_self_window(w) && !w.title.trim().is_empty()).collect();
+    let only = |test: &dyn Fn(&WindowInfo) -> bool| {
+        let mut all = mine.iter().filter(|w| test(w));
+        all.next().copied().filter(|_| all.next().is_none())
+    };
+    // The browser by its program is fine for moving it, never for closing it.
+    let program = |name: &[String]| only(&|w| is_program(&name.join(" "), &w.process_name));
+    // The executor looks for this in the titles and program names, in this order of windows.
+    let called = |w: &WindowInfo| {
+        let by = |q: &str| mine.iter().find(|o| o.title.to_ascii_lowercase().contains(q) || o.process_name.to_ascii_lowercase().contains(q)).is_some_and(|o| o.hwnd == w.hwnd);
+        [w.process_name.to_ascii_lowercase(), w.title.to_ascii_lowercase()].into_iter().find(|q| by(q))
+    };
+    if let Some((keys, name)) = side(ask) {
+        let w = program(&name).or_else(|| only(&|w| titled(&w.title, &name)))?;
+        return Some(write(vec![step("window_control", json!({"action": "focus", "title": called(w)?})), step("hotkey", json!({"keys": keys}))], "Pronto."));
+    }
+    if parts(ask).iter().filter(|p| p.asks).count() != 1 || !may_know(ask) {
+        return None;
+    }
+    let name = closed_name(ask)?;
+    let wants_tab = words(ask).iter().any(|w| matches!(w.as_str(), "aba" | "guia" | "tab" | "site" | "pagina"));
+    if !wants_tab {
+        if let Some(w) = program(&name).filter(|w| !is_browser_process(&w.process_name)) {
+            return Some(write(vec![step("window_control", json!({"action": "close", "title": called(w)?}))], &format!("Fechei {}.", said(ask, &name))));
+        }
+    }
+    // A tab of the browser in front. The list has every tab, not only the one that is shown.
+    let snap = front.filter(|s| is_browser_process(&s.window.process_name));
+    let close = step("hotkey", json!({"keys": "ctrl+w"}));
+    let done = format!("Fechei {}.", said(ask, &name));
+    if let Some(s) = snap {
+        let tabs: Vec<&buadive_uia::UiNode> = s.nodes.iter().filter(|n| n.role == "tab" && !n.name.trim().is_empty() && n.rect.top < s.window.rect.top + 60).collect();
+        let hits: Vec<&&buadive_uia::UiNode> = tabs.iter().filter(|n| titled(&n.name, &name)).collect();
+        return match hits[..] {
+            // Shown already.
+            [tab] if tab.state.as_deref().is_some_and(|s| s.split(',').any(|s| s == "selected")) => Some(write(vec![close], &done)),
+            [tab] => Some(write(vec![step("click", json!({"id": tab.id, "name": tab.name})), close], &done)),
+            _ => None,
+        };
+    }
+    let w = only(&|w| is_browser_process(&w.process_name) && titled(&w.title, &name))?;
+    Some(write(vec![step("window_control", json!({"action": "focus", "title": called(w)?})), close], &done))
+}
+
+/// The name as the user said it, with its capitals and accents.
+fn said(ask: &str, name: &[String]) -> String {
+    let all: Vec<&str> = ask.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let folded: Vec<String> = all.iter().map(|w| fold(&w.to_lowercase())).collect();
+    let from = folded.iter().position(|w| *w == name[0]);
+    let to = folded.iter().rposition(|w| w == name.last().unwrap_or(&name[0]));
+    from.zip(to).filter(|(a, b)| a <= b).map_or_else(|| name.join(" "), |(a, b)| all[a..=b].join(" "))
+}
+
+/// Answers that the computer has at hand: the time and the day.
+pub(crate) fn answer(ask: &str, now: chrono::DateTime<chrono::Local>) -> Option<String> {
+    use chrono::{Datelike, Timelike};
+    let say = match buadive_core::portuguese::canonical(ask)?.as_str() {
+        "what time is it" => match (now.hour(), now.minute()) {
+            (h, 0) => format!("{} {h}h em ponto.", if h == 1 { "É" } else { "São" }),
+            (h, m) => format!("{} {h}h{m:02}.", if h <= 1 { "É" } else { "São" }),
+        },
+        "what day is it" => {
+            const DAYS: [&str; 7] = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo"];
+            const MONTHS: [&str; 12] = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+            format!("Hoje é {}, {} de {} de {}.", DAYS[now.weekday().num_days_from_monday() as usize], now.day(), MONTHS[now.month0() as usize], now.year())
+        }
+        _ => return None,
+    };
+    Some(write(vec![], &say))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use buadive_uia::{Rect, UiNode};
+
+    fn window(hwnd: isize, title: &str, process: &str) -> WindowInfo {
+        WindowInfo { hwnd, title: title.into(), process_name: process.into(), rect: Rect { left: 0, top: 0, right: 1000, bottom: 700 }, ..Default::default() }
+    }
+
+    fn open() -> Vec<WindowInfo> {
+        vec![window(1, "Lofi hip hop - YouTube - Brave", "brave.exe"), window(2, "notas.txt - Notepad", "Notepad.exe"), window(3, "Geral | Discord", "Discord.exe")]
+    }
+
+    fn browser(tabs: &[(&str, bool)]) -> UiSnapshot {
+        let mut s = UiSnapshot { window: open()[0].clone(), ..Default::default() };
+        for (i, (name, shown)) in tabs.iter().enumerate() {
+            s.nodes.push(UiNode { id: format!("t{i}"), role: "tab".into(), name: name.to_string(), rect: Rect { left: 10, top: 5, right: 100, bottom: 35 }, is_enabled: true,
+                state: shown.then(|| "selected".into()), ..Default::default() });
+        }
+        s
+    }
+
+    #[test]
+    fn a_named_program_is_closed() {
+        for ask in ["Feche o bloco de notas", "E feche também o Notepad.", "fecha o notepad por favor", "Pode fechar o bloco de notas?"] {
+            let p = plan(ask, &open(), None).unwrap_or_else(|| panic!("{ask}"));
+            assert!(p.contains(r#""action":"close""#) && p.contains("notepad.exe"), "{ask}: {p}");
+        }
+        assert!(plan("Fecha o Discord", &open(), None).unwrap().contains("Fechei Discord."));
+        // Two of them, not open, the browser, or something to look at first.
+        let mut two = open();
+        two.push(window(4, "outro.txt - Notepad", "Notepad.exe"));
+        assert_eq!(plan("Feche o bloco de notas", &two, None), None);
+        for ask in ["Feche o Spotify", "Feche o Google", "Feche o Brave", "Feche o Edge", "Fecha o bloco de notas sem salvar", "Feche o navegador", "Fecha tudo", "Não feche o Notepad", "Fecha o Notepad e abre o Discord",
+            "Fecha o aviso", "Pode fechar de novo", "Feche a outra aba", "Feche a conversa do Discord", "Abre o Notepad"] {
+            assert_eq!(plan(ask, &open(), None), None, "{ask}");
+        }
+    }
+
+    #[test]
+    fn a_named_tab_is_closed() {
+        let s = browser(&[("Lofi hip hop - YouTube", true), ("Caixa de entrada - Gmail", false), ("Runs · BUADive", false), ("Runs · Outro", false)]);
+        let p = plan("Feche a aba do YouTube", &open(), Some(&s)).unwrap();
+        assert!(!p.contains("click") && p.contains("ctrl+w"), "{p}");
+        let p = plan("Fecha o Gmail", &open(), Some(&s)).unwrap();
+        assert!(p.contains(r#""id":"t1""#) && p.contains("ctrl+w"), "{p}");
+        // Two fit, none fits.
+        assert_eq!(plan("Feche a aba do Runs", &open(), Some(&s)), None);
+        assert_eq!(plan("Feche a aba do Twitter", &open(), Some(&s)), None);
+        // From another program: the browser comes forward first.
+        let p = plan("Feche o YouTube", &open(), None).unwrap();
+        assert!(p.contains("focus") && p.contains("brave.exe") && p.contains("ctrl+w"), "{p}");
+    }
+
+    #[test]
+    fn a_window_goes_to_one_side() {
+        let p = plan("Coloca o Discord na esquerda", &open(), None).unwrap();
+        assert!(p.contains("discord.exe") && p.contains("win+left"), "{p}");
+        assert!(plan("Joga o bloco de notas para a direita", &open(), None).unwrap().contains("win+right"));
+        assert!(plan("bota o navegador do lado direito", &open(), None).unwrap().contains("brave.exe"));
+        for ask in ["Coloca o Spotify na esquerda", "Coloca a barra na esquerda", "Coloca o texto na direita", "Coloca na esquerda", "Clica no botão da esquerda"] {
+            assert_eq!(plan(ask, &open(), None), None, "{ask}");
+        }
+    }
+
+    #[test]
+    fn the_clock_answers() {
+        use chrono::TimeZone;
+        let at = chrono::Local.with_ymd_and_hms(2026, 12, 30, 14, 5, 0).unwrap();
+        assert!(answer("Que horas são?", at).unwrap().contains("São 14h05."));
+        assert!(answer("que dia é hoje", at).unwrap().contains("Hoje é quarta-feira, 30 de dezembro de 2026."));
+        assert_eq!(answer("Que horas o jogo começa?", at), None);
+    }
+}

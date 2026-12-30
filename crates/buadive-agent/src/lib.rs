@@ -8,6 +8,7 @@ mod changes;
 mod drawing;
 mod local;
 mod guard;
+mod known;
 mod live;
 mod made;
 mod pace;

@@ -119,7 +119,8 @@ pub(crate) fn check(tool: &str, args: &Value, said: &str, ended: bool, front: Op
     let asked = asks_for(said, risk);
     let named = || {
         let title = args["title"].as_str().unwrap_or("");
-        front.is_some_and(|w| names_window(said, &format!("{} {title}", w.title), &w.process_name)) || front.is_none() && names_window(said, title, title)
+        // The window to close need not be the one in front, and may be given by its program.
+        front.is_some_and(|w| names_window(said, &format!("{} {title}", w.title), &w.process_name)) || (front.is_none() || !title.is_empty()) && names_window(said, title, title)
     };
     if !ended {
         return match risk {

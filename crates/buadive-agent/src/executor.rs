@@ -82,6 +82,7 @@ pub(crate) fn action_label(tool: &str) -> &'static str {
         "annotate_screen" | "highlight" => "Highlighting",
         "clear_annotations" => "Clearing highlights",
         "move_notch" => "Moving my bar",
+        "set_volume" => "Setting the volume",
         "move_reply" => "Moving my text",
         "listen" => "Listening",
         "inspect" => "Reading controls",
@@ -890,11 +891,20 @@ impl ToolExecutor {
                     });
                 summary = format!("Clicking \"{}\"", short_label(&target_label, 20));
 
+                // Chromium/Dia web apps (WhatsApp Web, Slack, Discord, Gmail) expose stub
+                // LegacyIAccessible.DoDefaultAction on `item`/`group`/`text`/`custom` rows
+                // that report S_OK without firing React onClick — use hardware mouse_click!
+                let in_browser = last_snap.is_some_and(|s| is_chromium_or_browser(&s.window.process_name));
+                let is_plain = |node: &UiNode| matches!(node.role.as_str(), "btn" | "link" | "tab" | "menu" | "chk" | "rad");
+                // Menu buttons of pages often open only for a real mouse.
+                let by_mouse = |node: &UiNode| double || right
+                    || in_browser && (!is_plain(node) || node.actions.contains(&UiAction::Expand) && !cfg.pointer_independent_mode);
                 // The list may be a few seconds old: ask where the element is now.
                 let aimed = match matched_node {
                     Some(node) => {
                         let inside = last_snap.map(|s| aim::inside(node, &s.nodes)).unwrap_or_default();
-                        Some(self.uia.aim(node, inside).await.unwrap_or(Aim::Unknown))
+                        let presses_itself = !by_mouse(node) && is_plain(node) && node.actions.contains(&UiAction::Invoke);
+                        Some(self.uia.aim_for(node, inside, !presses_itself).await.unwrap_or(Aim::Unknown))
                     }
                     None => None,
                 };
@@ -925,15 +935,7 @@ impl ToolExecutor {
                 if aborted_by_user {
                     output = "Aborted by user override.".into();
                 } else if let Some(node) = matched_node {
-                    // Chromium/Dia web apps (WhatsApp Web, Slack, Discord, Gmail) expose stub
-                    // LegacyIAccessible.DoDefaultAction on `item`/`group`/`text`/`custom` rows
-                    // that report S_OK without firing React onClick — use hardware mouse_click!
-                    let browser = last_snap.is_some_and(|s| is_chromium_or_browser(&s.window.process_name));
-                    let plain = matches!(node.role.as_str(), "btn" | "link" | "tab" | "menu" | "chk" | "rad");
-                    // Menu buttons of pages often open only for a real mouse.
-                    let prefer_hw_click = double
-                        || right
-                        || browser && (!plain || node.actions.contains(&UiAction::Expand) && !cfg.pointer_independent_mode);
+                    let (plain, prefer_hw_click) = (is_plain(node), by_mouse(node));
                     let (id, over) = match &aimed {
                         Some(Aim::Ready { id, .. }) => (Some(id.as_str()), None),
                         Some(Aim::Covered { id, by }) => (Some(id.as_str()), Some(by.as_str())),
@@ -1195,7 +1197,9 @@ impl ToolExecutor {
                     // Only volume keys and reopening tabs repeat. Repeating Enter or another shortcut could do harm.
                     let times = args.get("times").and_then(|v| v.as_u64()).unwrap_or(1).clamp(1, 10);
                     let reopens = keys.eq_ignore_ascii_case("ctrl+shift+t");
-                    for i in 0..if keys.starts_with("volume_") || reopens { times } else { 1 } {
+                    // "J" and "L" go back and forth ten seconds in a video.
+                    let skips = matches!(keys, "j" | "l");
+                    for i in 0..if keys.starts_with("volume_") || reopens || skips { times } else { 1 } {
                         if i > 0 {
                             tokio::time::sleep(Duration::from_millis(if reopens { 120 } else { 12 })).await;
                         }
@@ -1839,6 +1843,23 @@ impl ToolExecutor {
                 clear_screen_annotations()?;
                 summary = "Cleared screen annotations".into();
                 output = "Cleared all on-screen highlights and drawings.".into();
+            }
+
+            "set_volume" => {
+                let to = args["to"].as_u64().or_else(|| args["to"].as_str()?.trim_end_matches('%').trim().parse().ok());
+                match (args["mute"].as_bool(), to) {
+                    (Some(silent), _) => {
+                        buadive_cursor::volume::mute(silent)?;
+                        summary = if silent { "Sound off".into() } else { "Sound on".into() };
+                        output = summary.clone();
+                    }
+                    (None, Some(to)) => {
+                        let was = buadive_cursor::volume::set(to as u32)?;
+                        summary = format!("Volume {}%", to.min(100));
+                        output = format!("The volume is {}% now. It was {was}%.", to.min(100));
+                    }
+                    _ => return Err(anyhow!("set_volume needs 'to' (0 to 100) or 'mute'")),
+                }
             }
 
             "move_notch" => {

@@ -237,17 +237,21 @@ impl AgentHarness {
     /// Waits until the screen shows what the last step promised and has the element the next one
     /// needs. Costs nothing when both are there already.
     #[allow(clippy::too_many_arguments)]
-    async fn wait_for(&self, ears: &mut Ears<'_>, promise: Option<&str>, aim: Option<&str>, opened: bool, unseen: bool, known: Option<&UiSnapshot>, pressed: Option<&Pressed>) -> Watched {
+    async fn wait_for(&self, ears: &mut Ears<'_>, promise: Option<&str>, aim: Option<&str>, opened: bool, unseen: bool, known: Option<&UiSnapshot>, pressed: Option<&Pressed>, before: Option<&(UiSnapshot, String)>) -> Watched {
+        /// How long a promise that was on the screen all along gets to show something new.
+        const NEWLY: Duration = Duration::from_millis(350);
         let begun = Instant::now();
         // A program that tells nothing about itself will not tell more in a moment.
         let patience = if known.is_some_and(buadive_uia::view::is_mute) && !opened { Duration::from_millis(400) } else { crate::pace::patience(opened) };
         let mut fresh: Option<Box<UiSnapshot>> = None;
         let mut helped = false;
+        let mut looked: Option<buadive_cursor::ScreenPrint> = None;
         loop {
             let snap = fresh.as_deref().or(known.filter(|_| !unseen));
             // A page that is still loading may only have something with a similar name.
             let sure = opened && begun.elapsed() < std::time::Duration::from_millis(1500);
-            let kept = promise.is_none_or(|p| snap.is_some_and(|s| crate::pace::shows(s, p)));
+            let kept = promise.is_none_or(|p| snap.is_some_and(|s| crate::pace::shows(s, p)
+                && before.is_none_or(|(b, typed)| begun.elapsed() >= NEWLY || !crate::pace::shows(b, p) || crate::pace::appeared(b, s, p, typed))));
             let there = aim.is_none_or(|a| snap.is_some_and(|s| crate::pace::is_there(s, a, sure)));
             if kept && there {
                 return Watched::Seen(fresh);
@@ -271,8 +275,17 @@ impl AgentHarness {
                 biased;
                 _ = self.hub.cancelled() => return Watched::Cancelled,
                 Some(ev) = next_user_intent(ears) => return Watched::Spoken(ev),
-                _ = tokio::time::sleep(std::time::Duration::from_millis(if fresh.is_some() { 120 } else { 0 })) => {}
+                _ = async {
+                    // The list is read again as soon as something moves, and else now and then.
+                    let paused = Instant::now();
+                    while fresh.is_some() && paused.elapsed() < Duration::from_millis(360) {
+                        tokio::time::sleep(Duration::from_millis(45)).await;
+                        let front = buadive_cursor::front_app_window().unwrap_or(0);
+                        if looked.as_ref().is_none_or(|then| then.hwnd != front || buadive_cursor::ScreenPrint::capture(front).is_none_or(|now| now.changed_tiles(then) != 0)) { break; }
+                    }
+                } => {}
             }
+            looked = buadive_cursor::front_app_window().and_then(buadive_cursor::ScreenPrint::capture);
             match self.executor.uia.snapshot_foreground(90).await {
                 Ok(now) => fresh = Some(Box::new(now)),
                 Err(_) if begun.elapsed() >= patience => return Watched::Missing(promise.or(aim).unwrap_or_default().to_string(), None),
@@ -600,6 +613,7 @@ impl AgentHarness {
         let mut next_part: Option<String> = None;
         let mut asked_for: Option<String> = None;
         let mut replayed: Option<String> = None;
+        let mut known: Option<String> = None;
         let mut already_said = false;
         // An app or page called during the sentence, with the window before it.
         let mut opening: Option<Opened> = None;
@@ -1077,7 +1091,7 @@ impl AgentHarness {
                     None => tokio::select! {
                         biased;
                         _ = self.hub.cancelled() => None,
-                        snap = self.executor.uia.snapshot_foreground(90) => snap.ok(),
+                        snap = self.preparer.snapshot(&self.executor.uia, Duration::ZERO) => snap,
                     },
                 };
                 if self.hub.is_cancelled() { continue; }
@@ -2057,6 +2071,15 @@ impl AgentHarness {
                         self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision, if adapted { "Done before with something else, the same way without the model" } else { "Done before, repeating it without the model" }, ask));
                     } else if let Some(hint) = self.recipes.hint(ask) {
                         auto_shot_note.push_str(&hint);
+                    }
+                }
+                // The words and what is open already say what to do.
+                if let Some(ask) = wanted.as_ref().filter(|_| prepared.is_none() && known.as_ref() != wanted.as_ref() && !drafting && (thinking.is_some() || input.is_final)) {
+                    let open = if crate::known::may_know(ask) { self.executor.uia.list_windows().await.unwrap_or_default() } else { Vec::new() };
+                    prepared = crate::known::answer(ask, chrono::Local::now()).or_else(|| crate::known::plan(ask, &open, last_snap.as_ref()));
+                    known = Some(ask.clone());
+                    if prepared.is_some() {
+                        self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision, "Clear enough without the model", ask));
                     }
                 }
                 let key = wanted.as_deref().unwrap_or(WHAT_IS_LEFT);
@@ -3525,7 +3548,7 @@ impl AgentHarness {
                             // something on it, look now, and wait for it like for anything new.
                             let node = last_snap.as_ref().and_then(|s| s.find_node(planned.args["id"].as_str(), planned.args["name"].as_str())).cloned();
                             let ready = match &node {
-                                Some(node) => matches!(self.executor.uia.aim(node, Vec::new()).await, Ok(buadive_uia::Aim::Ready { .. })),
+                                Some(node) => matches!(self.executor.uia.aim_for(node, Vec::new(), false).await, Ok(buadive_uia::Aim::Ready { .. })),
                                 None => false,
                             };
                             if !ready {
@@ -3538,7 +3561,8 @@ impl AgentHarness {
                         }
                         let promise = owed.take();
                         while promise.is_some() || aim.is_some() {
-                            let watched = self.wait_for(steer_rx, promise.as_deref(), aim.as_deref(), opened_here, unseen, last_snap.as_ref(), pressed.as_ref()).await;
+                            let watched = self.wait_for(steer_rx, promise.as_deref(), aim.as_deref(), opened_here, unseen, last_snap.as_ref(), pressed.as_ref(),
+                                owed_from.as_ref().filter(|_| planned.tool == "done")).await;
                             // A game or a program without names: the words may be in the picture.
                             let in_picture = match &watched {
                                 Watched::Missing(what, _) if planned.tool == "click" && aim.as_deref() == Some(what.as_str()) && planned.args["of"].is_null() && !crate::guard::is_risky(what) => self.find_words(what).await,
@@ -4291,7 +4315,9 @@ impl AgentHarness {
                                 if !observe_after {
                                     // Brief 30ms inter-step settle so Chromium/Docs processes focus or hotkeys
                                     // without paying 300-450ms for an unused intermediate UIA DOM scan.
-                                    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                                    // A page gets a little longer to take a button away before the next
+                                    // one is pressed without looking.
+                                    tokio::time::sleep(std::time::Duration::from_millis(if runs_on { 55 } else { 30 })).await;
                                 }
                                 {
                                     let mut st = self.live_status.write();

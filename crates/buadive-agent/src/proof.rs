@@ -61,7 +61,7 @@ fn act(tool: &str, args: &Value, last: Option<&Act>) -> Vec<Act> {
             "ctrl+end" | "ctrl+home" | "end" | "home" => Act::Quiet,
             _ => Act::Other,
         }],
-        "open_app" | "switch_tab" | "open_url" | "wait" | "watch_dom" | "inspect" | "screenshot" | "snippet" | "scroll" | "recall" | "read_page" | "listen" | "done" => vec![Act::Quiet],
+        "open_app" | "switch_tab" | "open_url" | "wait" | "watch_dom" | "inspect" | "screenshot" | "snippet" | "scroll" | "recall" | "read_page" | "listen" | "set_volume" | "done" => vec![Act::Quiet],
         _ => vec![Act::Other],
     }
 }
@@ -245,7 +245,9 @@ fn by_name(request: &str, w: &WindowInfo) -> bool {
     let said: Vec<&str> = request.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() >= 4 && !matches!(*w, "feche" | "fecha" | "fechar" | "janela" | "programa" | "favor" | "salvar" | "close" | "window" | "nao" | "esse" | "essa")).collect();
     let title = fold(&w.title.to_lowercase());
     let program = w.process_name.to_ascii_lowercase();
-    said.iter().any(|s| title.split(|c: char| !c.is_alphanumeric()).any(|t| t == *s) || program.trim_end_matches(".exe") == *s)
+    // "Bloco de notas" is Notepad, whatever language Windows is in.
+    let called = speech::closing(&request).is_some_and(|c| c.what == speech::Closed::Named) && speech::names_window(&said.join(" "), "", &w.process_name);
+    called || said.iter().any(|s| title.split(|c: char| !c.is_alphanumeric()).any(|t| t == *s) || program.trim_end_matches(".exe") == *s)
 }
 
 /// Whether both pictures of one window are the same.

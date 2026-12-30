@@ -5,6 +5,7 @@
 //! skipping work that is already fresh and cancelling cleanly on Stop.
 
 use buadive_core::{AppConfig, NetworkSnapshot, SteeringHub};
+use buadive_cursor::ScreenPrint;
 use buadive_providers::ProviderEngine;
 use buadive_uia::{UiSnapshot, UiaEngine};
 use parking_lot::Mutex;
@@ -14,6 +15,9 @@ use std::time::{Duration, Instant};
 pub(crate) const SNAPSHOT_FRESH_MS: u64 = 350;
 /// A screen read started while the user was finishing the phrase.
 pub(crate) const SPEECH_SNAPSHOT_FRESH_MS: u64 = 700;
+/// So long the last reading counts if the window still looks exactly the same. Reading a page
+/// takes 0.2 s on an old computer, and comparing the picture a tenth of that.
+const SAME_LOOKS: Duration = Duration::from_secs(4);
 
 #[derive(Debug, Clone)]
 pub struct PreparedContext {
@@ -27,6 +31,8 @@ pub struct PreparedContext {
 #[derive(Clone, Default)]
 pub struct SessionPreparer {
     cached_snapshot: Arc<Mutex<Option<(Instant, UiSnapshot)>>>,
+    /// How the window looked right before that reading, and which reading it was.
+    looks: Arc<Mutex<Option<(ScreenPrint, u64)>>>,
     /// Held while reading the screen, so a second reader waits for that result
     /// instead of walking the same window again.
     capture: Arc<tokio::sync::Mutex<()>>,
@@ -48,20 +54,33 @@ impl SessionPreparer {
 
     /// Returns a recent snapshot, joins one already in progress, or captures a new one.
     pub async fn snapshot(&self, uia: &UiaEngine, max_age: Duration) -> Option<UiSnapshot> {
-        if let Some(snap) = self.fresh_snapshot(max_age) {
+        if let Some(snap) = self.fresh_snapshot(max_age).or_else(|| self.unchanged_snapshot(uia)) {
             return Some(snap);
         }
         let _reading = self.capture.lock().await;
         if let Some(snap) = self.fresh_snapshot(max_age) {
             return Some(snap);
         }
+        let before = buadive_cursor::foreground_window_rect().and_then(|w| ScreenPrint::capture(w.0));
         let snap = uia.snapshot_foreground(90).await.ok()?;
         self.store_snapshot(snap.clone());
+        *self.looks.lock() = before.filter(|p| p.hwnd == snap.window.hwnd).map(|p| (p, uia.readings()));
         Some(snap)
+    }
+
+    /// The last reading, if the same window is in front and nothing on it changed since.
+    /// Nor was another list read, because its elements have other numbers.
+    fn unchanged_snapshot(&self, uia: &UiaEngine) -> Option<UiSnapshot> {
+        let snap = self.fresh_snapshot(SAME_LOOKS)?;
+        let looks = self.looks.lock();
+        let (then, _) = looks.as_ref().filter(|(p, reading)| *reading == uia.readings() && p.hwnd == snap.window.hwnd && buadive_cursor::window_title(p.hwnd) == snap.window.title)?;
+        let now = ScreenPrint::capture(then.hwnd)?;
+        (now.changed_tiles(then) & !crate::eye::under_bar(&now) == 0).then_some(snap)
     }
 
     pub fn store_snapshot(&self, snap: UiSnapshot) {
         *self.cached_snapshot.lock() = Some((Instant::now(), snap));
+        *self.looks.lock() = None;
     }
 
     pub fn invalidate_snapshot(&self) {

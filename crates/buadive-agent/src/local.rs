@@ -526,6 +526,12 @@ fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
     if let Some(n) = cmd.strip_prefix("reopen ").and_then(|r| r.strip_suffix(" tabs")).and_then(|n| n.parse::<u8>().ok()).filter(|n| (1..=5).contains(n)) {
         return Some(("hotkey", if n == 1 { json!({"keys": "ctrl+shift+t"}) } else { json!({"keys": "ctrl+shift+t", "times": n}) }));
     }
+    if let Some(n) = cmd.strip_prefix("volume to ").and_then(|n| n.parse::<u32>().ok()).filter(|n| *n <= 100) {
+        return Some(("set_volume", json!({"to": n})));
+    }
+    if let Some(key) = cmd.strip_prefix("press ").filter(|k| matches!(*k, "space" | "tab" | "down" | "up" | "left" | "right") || k.strip_prefix('f').is_some_and(|n| n.parse::<u8>().is_ok_and(|n| (1..=12).contains(&n)))) {
+        return Some(("hotkey", json!({"keys": key})));
+    }
     if let Some(n) = cmd.strip_prefix("go to tab ").and_then(|n| n.parse::<u8>().ok()).filter(|n| (1..=8).contains(n)) {
         return Some(("hotkey", json!({"keys": format!("ctrl+{n}")})));
     }
@@ -555,6 +561,15 @@ fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
         "save" | "save this" | "save file" | "save it" => Some(("hotkey", json!({"keys": "ctrl+s"}))),
         "zoom in" | "zoom in a bit" => Some(("hotkey", json!({"keys": "ctrl++"}))),
         "zoom out" | "zoom out a bit" => Some(("hotkey", json!({"keys": "ctrl+-"}))),
+        "restore window" => Some(("window_control", json!({"action": "restore", "title": ""}))),
+        "switch window" => Some(("hotkey", json!({"keys": "alt+tab"}))),
+        "snap window right" => Some(("hotkey", json!({"keys": "win+right"}))),
+        "snap window left" => Some(("hotkey", json!({"keys": "win+left"}))),
+        "print page" => Some(("hotkey", json!({"keys": "ctrl+p"}))),
+        "open task manager" => Some(("hotkey", json!({"keys": "ctrl+shift+escape"}))),
+        "open incognito" => Some(("open_url", json!({"url": "https://www.google.com/", "incognito": true}))),
+        "raise the volume a bit" => Some(("hotkey", json!({"keys": "volume_up", "times": 2}))),
+        "lower the volume a bit" => Some(("hotkey", json!({"keys": "volume_down", "times": 2}))),
         "reset zoom" | "actual size" => Some(("hotkey", json!({"keys": "ctrl+0"}))),
         "find on page" | "open find" => Some(("hotkey", json!({"keys": "ctrl+f"}))),
         "press enter" | "hit enter" => Some(("hotkey", json!({"keys": "enter"}))),
@@ -985,6 +1000,26 @@ pub fn playback(goal: &str, snap: &UiSnapshot) -> Option<(&'static str, Value)> 
             .then(|| ("click", json!({"id": first.id})))
     };
 
+    // YouTube's own keys go ten seconds at a time.
+    let seconds = |way: &str| cmd.strip_prefix(way)?.strip_suffix(" seconds")?.parse::<u32>().ok();
+    if let Some((key, n)) = seconds("forward ").map(|n| ("l", n)).or_else(|| seconds("rewind ").map(|n| ("j", n))).filter(|(_, n)| *n >= 10 && is_youtube_watch) {
+        return Some(("hotkey", json!({"keys": key, "times": (n + 5) / 10})));
+    }
+    // The button tells whether it is on, so that asking twice does not turn it off again.
+    let named = |starts: &[&str]| {
+        let mut hits = snap.nodes.iter().filter(|n| n.is_enabled && n.is_interactive() && { let name = n.name.trim().to_lowercase(); starts.iter().any(|s| name.starts_with(s)) });
+        hits.next().filter(|_| hits.next().is_none())
+    };
+    if let Some(on) = match cmd.as_str() { "subtitles on" => Some(true), "subtitles off" => Some(false), _ => None } {
+        let button = named(&["subtitles/closed captions", "legendas/cc", "legendas (c)", "legendas ocultas"])?;
+        let is_on = button.state.as_deref()?.split(',').any(|s| s == "checked");
+        return Some(if is_on == on { ("wait", json!({"ms": 1})) } else { ("click", json!({"id": button.id, "name": button.name})) });
+    }
+    if cmd == "skip this part" {
+        let button = named(&["skip", "pular"])?;
+        return Some(("click", json!({"id": button.id, "name": button.name})));
+    }
+
     match cmd.as_str() {
         "pause" | "pause it" | "pause video" | "pause the video" | "pause this video"
         | "pause music" | "pause the music" => {
@@ -1013,7 +1048,7 @@ pub fn playback(goal: &str, snap: &UiSnapshot) -> Option<(&'static str, Value)> 
             if is_youtube_watch {
                 return Some(("hotkey", json!({"keys": "m"})));
             }
-            Some(("hotkey", json!({"keys": "volume_mute"})))
+            Some(("set_volume", json!({"mute": true})))
         }
         "unmute" | "unmute it" | "unmute video" | "unmute the video" => {
             if let Some(hit) = find_yt_btn(&["Unmute (m)", "Unmute keyboard shortcut m"]) {
@@ -1022,7 +1057,7 @@ pub fn playback(goal: &str, snap: &UiSnapshot) -> Option<(&'static str, Value)> 
             if is_youtube_watch {
                 return Some(("hotkey", json!({"keys": "m"})));
             }
-            Some(("hotkey", json!({"keys": "volume_mute"})))
+            Some(("set_volume", json!({"mute": false})))
         }
         "fullscreen" | "full screen" | "make it fullscreen" | "make it full screen" => {
             if let Some(hit) = find_yt_btn(&["Full screen (f)", "Full screen keyboard shortcut f"]) {
@@ -1402,7 +1437,7 @@ mod tests {
         yt_snap.window.process_name = "Spotify.exe".into();
         assert_eq!(playback("Pause", &yt_snap).unwrap().1["keys"], "media_play_pause");
         assert_eq!(playback("Play", &yt_snap).unwrap().1["keys"], "media_play_pause");
-        assert_eq!(playback("Mute", &yt_snap).unwrap().1["keys"], "volume_mute");
+        assert_eq!(playback("Mute", &yt_snap).unwrap().1["mute"], true);
         assert_eq!(playback("Skip forward", &yt_snap).unwrap().1["keys"], "right");
     }
 }

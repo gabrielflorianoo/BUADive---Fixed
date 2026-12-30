@@ -40,7 +40,7 @@ const INFINITIVES: &[(&str, &str)] = &[
 const OPEN: &[&str] = &[
     "abra", "abre", "inicie", "inicia", "acesse", "acessa", "entre em", "entra em", "entre no",
     "entra no", "entre na", "entra na", "entre la no", "entra la no", "entre la na", "entra la na", "vai la no", "va la no", "vai la na", "va la na",
-    "vai na", "va na", "vai em", "va em", "vai ate", "va ate", "vai para", "va para", "vai pro", "vai pra", "va pro", "va pra", "vai no", "va no",
+    "vai por o", "vai por a", "vai na", "va na", "vai em", "va em", "vai ate", "va ate", "vai para", "va para", "vai pro", "vai pra", "va pro", "va pra", "vai no", "va no",
 ];
 const SEARCH: &[&str] = &["pesquise", "pesquisa", "procure", "procura", "busque", "busca"];
 const PLAY: &[&str] = &["toque", "toca", "coloque", "coloca", "bote", "bota", "ponha", "poe", "assista", "assiste"];
@@ -69,7 +69,7 @@ const WEB_NAMES: &[&str] = &[
     "linkedin", "notion", "figma", "google drive", "google maps", "google docs", "g1", "uol", "x",
 ];
 /// Programs that people switch to by name.
-const APPS: &[&str] = &["discord", "spotify", "telegram", "steam", "minecraft", "roblox studio", "blender", "paint", "word", "excel", "powerpoint", "obs", "calculadora", "bloco de notas", "vscode", "vs code"];
+const APPS: &[&str] = &["discord", "notepad", "spotify", "telegram", "steam", "minecraft", "roblox studio", "blender", "paint", "word", "excel", "powerpoint", "obs", "calculadora", "bloco de notas", "vscode", "vs code"];
 /// "que já está aberto", also while it is still being said.
 const STATE: &[&str] = &[
     "que", "ja", "esta", "esse", "e", "ta", "estava", "em", "aberto", "aberta", "ai", "aqui", "la", "eu", "deixei", "abri", "tenho", "embaixo", "minimizado",
@@ -335,6 +335,9 @@ pub fn canonical(text: &str) -> Option<String> {
     }
     if crate::speech::closes_this_page(&words) {
         return Some("close tab".into());
+    }
+    if let Some(command) = with_number(&words) {
+        return Some(command);
     }
     if let Some(command) = tabs(&words) {
         return Some(command);
@@ -816,7 +819,26 @@ fn shortcut(plain: &str) -> Option<&'static str> {
         "vai para o final" | "vai pro final" | "vai para o fim" | "vai pro fim" => "scroll to bottom",
         "volta" | "volte" | "volta a pagina" | "volta uma pagina" | "volta para a pagina anterior"
         | "volte para a pagina anterior" | "pagina anterior" => "go back",
-        "avanca a pagina" | "avanca uma pagina" | "proxima pagina" => "go forward",
+        "avanca a pagina" | "avanca uma pagina" | "proxima pagina" | "avanca" | "vai para frente" | "vai pra frente" => "go forward",
+        "restaura a janela" | "restaure a janela" | "restaura essa janela" | "restaura" => "restore window",
+        "troca de janela" | "troque de janela" | "muda de janela" | "mude de janela" | "vai para a outra janela" | "vai pra outra janela" | "volta para a outra janela"
+        | "volta pra outra janela" | "outra janela" => "switch window",
+        "coloca a janela na direita" | "coloca a janela para a direita" | "bota a janela na direita" | "joga a janela para a direita" | "joga a janela pra direita" | "janela na direita"
+        | "encaixa a janela na direita" | "coloca essa janela na direita" => "snap window right",
+        "coloca a janela na esquerda" | "coloca a janela para a esquerda" | "bota a janela na esquerda" | "joga a janela para a esquerda" | "joga a janela pra esquerda" | "janela na esquerda"
+        | "encaixa a janela na esquerda" | "coloca essa janela na esquerda" => "snap window left",
+        "zoom normal" | "zoom padrao" | "volta o zoom" | "volta o zoom ao normal" | "zoom em cem" | "zoom em 100" | "reseta o zoom" | "tamanho normal" => "reset zoom",
+        "imprime" | "imprima" | "imprime a pagina" | "imprime essa pagina" | "imprime isso" => "print page",
+        "abre o gerenciador de tarefas" | "abra o gerenciador de tarefas" | "gerenciador de tarefas" => "open task manager",
+        "abre uma aba anonima" | "abra uma aba anonima" | "nova aba anonima" | "aba anonima" | "abre uma janela anonima" | "abra uma janela anonima" | "nova janela anonima" => "open incognito",
+        "aumenta um pouco o volume" | "aumenta um pouco o som" | "aumenta o volume um pouco" | "aumenta o som um pouco" | "um pouco mais alto" | "aumenta so um pouco" => "raise the volume a bit",
+        "diminui um pouco o volume" | "diminui um pouco o som" | "abaixa um pouco o volume" | "abaixa um pouco o som" | "diminui o volume um pouco" | "abaixa o volume um pouco"
+        | "abaixa o som um pouco" | "um pouco mais baixo" => "lower the volume a bit",
+        "ativa a legenda" | "ative a legenda" | "liga a legenda" | "ligue a legenda" | "coloca legenda" | "coloca a legenda" | "bota legenda" | "bota a legenda" | "ativa as legendas" => "subtitles on",
+        "tira a legenda" | "tire a legenda" | "desliga a legenda" | "desative a legenda" | "desativa a legenda" | "tira as legendas" | "sem legenda" => "subtitles off",
+        "pula o anuncio" | "pule o anuncio" | "pula esse anuncio" | "pula a propaganda" | "pule a propaganda" | "pula a intro" | "pula a introducao" | "pule a introducao" | "pula a abertura" => "skip this part",
+        "que horas sao" | "que horas sao agora" | "me fala as horas" | "me diz as horas" | "qual e a hora" | "qual a hora" => "what time is it",
+        "que dia e hoje" | "qual e a data de hoje" | "qual a data de hoje" | "que data e hoje" | "hoje e que dia" => "what day is it",
         "atualiza a pagina" | "atualize a pagina" | "recarrega a pagina" | "recarregue a pagina"
         | "atualiza essa pagina" | "atualiza" | "recarrega" => "refresh page",
         "fecha a aba" | "feche a aba" | "fecha essa aba" | "feche essa aba" | "fecha esta aba" | "feche esta aba"
@@ -862,6 +884,61 @@ fn shortcut(plain: &str) -> Option<&'static str> {
         "proximo video" | "pula o video" | "pule o video" | "passa o video" => "next video",
         _ => return None,
     })
+}
+
+/// A number up to 100, in digits or in words: "50", "cinquenta e cinco", "50%".
+fn number(words: &[String]) -> Option<u32> {
+    const ONES: &[&str] = &["zero", "um", "dois", "tres", "quatro", "cinco", "seis", "sete", "oito", "nove", "dez", "onze", "doze", "treze", "quatorze", "quinze", "dezesseis", "dezessete", "dezoito", "dezenove"];
+    const TENS: &[&str] = &["vinte", "trinta", "quarenta", "cinquenta", "sessenta", "setenta", "oitenta", "noventa"];
+    let words: Vec<&str> = words.iter().map(|w| w.trim_end_matches('%')).filter(|w| !w.is_empty() && !matches!(*w, "por" | "cento")).collect();
+    let one = |w: &str| ONES.iter().position(|o| *o == w).map(|n| n as u32);
+    let ten = |w: &str| TENS.iter().position(|t| *t == w).map(|n| 20 + 10 * n as u32);
+    let n = match words[..] {
+        [w] => w.parse().ok().or_else(|| one(w)).or_else(|| ten(w)).or_else(|| match w { "cem" | "maximo" | "total" => Some(100), "metade" => Some(50), "minimo" => Some(0), _ => None })?,
+        [t, "e", o] => ten(t)? + one(o).filter(|n| (1..=9).contains(n))?,
+        _ => return None,
+    };
+    (n <= 100).then_some(n)
+}
+
+/// "Volume em 50", "avança 10 segundos", "aperta F5".
+fn with_number(words: &Words) -> Option<String> {
+    let plain = &words.plain;
+    let is = |i: usize, list: &[&str]| plain.get(i).is_some_and(|w| list.contains(&w.as_str()));
+    // [coloca] [o] volume [do computador] em|no|para|na 50 [por cento]
+    let from = usize::from(is(0, &["coloca", "coloque", "bota", "bote", "deixa", "deixe", "poe", "ponha", "aumenta", "aumente", "diminui", "diminua", "abaixa", "abaixe", "sobe", "suba", "muda", "mude"]));
+    let from = from + usize::from(is(from, &["o"]));
+    if is(from, &["volume", "som"]) {
+        let mut at = from + 1;
+        if is(at, &["do"]) && is(at + 1, &["computador", "windows", "pc"]) { at += 2; }
+        // "Aumenta o volume 10" may mean by ten, and "o volume do vídeo" is another one.
+        if is(at, &["em", "no", "na", "para", "pra", "pro", "a", "ate"]) {
+            return number(&plain[at + 1..]).map(|n| format!("volume to {n}"));
+        }
+        return None;
+    }
+    if let (true, Some(last)) = (is(0, &["avanca", "avance", "pula", "pule", "volta", "volte", "retrocede", "adianta"]), plain.last().filter(|w| w.starts_with("segundo"))) {
+        let end = plain.len() - usize::from(!last.is_empty());
+        let n = number(&plain[1..end]).filter(|n| (1..=90).contains(n))?;
+        return Some(format!("{} {n} seconds", if is(0, &["volta", "volte", "retrocede"]) { "rewind" } else { "forward" }));
+    }
+    if is(0, &["aperta", "aperte", "pressiona", "pressione"]) {
+        let from = 1 + usize::from(is(1, &["o", "a", "na", "no"]));
+        let from = from + usize::from(is(from, &["tecla", "botao"]));
+        let key = match plain.get(from..)?.join(" ").as_str() {
+            "espaco" | "barra de espaco" => "space".into(),
+            "tab" => "tab".into(),
+            "seta para baixo" | "seta pra baixo" => "down".into(),
+            "seta para cima" | "seta pra cima" => "up".into(),
+            "seta para a direita" | "seta pra direita" | "seta direita" => "right".into(),
+            "seta para a esquerda" | "seta pra esquerda" | "seta esquerda" => "left".into(),
+            // F4 alone is harmless, Alt+F4 is never made of it.
+            f if f.strip_prefix('f').and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| (1..=12).contains(&n)) => f.to_owned(),
+            _ => return None,
+        };
+        return Some(format!("press {key}"));
+    }
+    None
 }
 
 /// "move a barra para a direita", "tira a barrinha da frente": BUA Dive's own bar.
@@ -916,7 +993,7 @@ mod tests {
             ("Abre o Google Chrome", "open google chrome"),
             ("Entra no GitHub.", "open github"),
             ("Abre a pasta de downloads", "open downloads"),
-            ("Abra o gerenciador de tarefas", "open gerenciador de tarefas"),
+            ("Abra o gerenciador de tarefas", "open task manager"),
             ("Rola a página para baixo.", "scroll down"),
             ("Desce mais um pouco", "scroll down a bit"),
             ("Sobe até o topo", "scroll to top"),

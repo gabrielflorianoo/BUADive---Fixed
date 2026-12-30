@@ -92,9 +92,14 @@ pub async fn desk(name: &str, script: Script) -> Desk {
     desk_on("menus", name, script).await
 }
 
+#[allow(dead_code)]
+pub fn edge() -> &'static str {
+    [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"]
+        .into_iter().find(|p| std::path::Path::new(p).exists()).expect("Edge is not installed")
+}
+
 pub async fn desk_on(page: &str, name: &str, script: Script) -> Desk {
-    let edge = [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"]
-        .into_iter().find(|p| std::path::Path::new(p).exists()).expect("Edge is not installed");
+    let edge = edge();
     let dir = std::env::temp_dir().join(format!("bua-menus-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();

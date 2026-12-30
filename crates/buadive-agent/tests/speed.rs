@@ -28,6 +28,61 @@ async fn a_named_button_needs_no_model() {
     assert!(asked.len() == 1 && (asked[0].contains("did not change at all") || asked[0].contains("Only the button itself")), "{} {}", asked.len(), third.summary);
 }
 
+/// Closing something by its name, a window to one side and the time: the words and what is open
+/// already say what to do, and Windows says whether it was done.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens Edge and Notepad"]
+async fn what_is_clear_needs_no_model() {
+    let desk = desk_on("late", "clear", |_, _| json!({"done": "Não sei fazer isso."}).to_string()).await;
+    let counted = || (desk.asked.lock().unwrap().len(), desk.looks.load(Ordering::SeqCst));
+    let open = |part: &'static str| async move { uia().list_windows().await.unwrap_or_default().into_iter().find(|w| w.title.contains(part)) };
+    async fn within<T>(what: &str, mut test: impl AsyncFnMut() -> Option<T>) -> T {
+        for _ in 0..150 {
+            if let Some(t) = test().await { return t; }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        panic!("{what}");
+    }
+    let time = desk.ask("Que horas são?", None).await;
+    assert!(time.success && time.summary.contains('h') && counted() == (0, 0), "{}", time.summary);
+
+    let mut notepad = std::process::Command::new("notepad").spawn().unwrap();
+    within("Notepad did not open", || open("Notepad")).await;
+    let _ = buadive_cursor::manage_window_hwnd(desk.hwnd, buadive_cursor::WindowAction::Focus);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let closed = desk.ask("Feche o bloco de notas", None).await;
+    let left = open("Notepad").await;
+    let _ = notepad.kill();
+    assert!(closed.success && left.is_none() && counted() == (0, 0), "{} {left:?} {:?}", closed.summary, counted());
+
+    // A browser with two pages, the second one shown.
+    let page = |name: &str| {
+        let file = desk.dir.join(format!("{}.html", name.replace(' ', "-")));
+        std::fs::write(&file, format!("<!doctype html><title>{name}</title><h1>{name}</h1><button>One</button>")).unwrap();
+        format!("file:///{}", file.display().to_string().replace('\\', "/"))
+    };
+    std::process::Command::new(desk::edge()).args([&format!("--user-data-dir={}", desk.dir.join("edge").display()), "--new-window", &page("Cake recipes"), &page("Weather today")]).spawn().unwrap();
+    let browser = within("the two pages did not open", async || open("Cake recipes").await.or(open("Weather today").await)).await;
+    let _ = buadive_cursor::manage_window_hwnd(browser.hwnd, buadive_cursor::WindowAction::Focus);
+    let names = || async { uia().snapshot_window(browser.hwnd, 90).await.map(|s| s.nodes.iter().filter(|n| n.role == "tab").map(|n| n.name.clone()).collect::<Vec<_>>()).unwrap_or_default() };
+    let both = within("the tabs are not in the list", async || Some(names().await).filter(|t| t.len() == 2)).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let hidden = if buadive_cursor::window_title(browser.hwnd).contains("Cake") { ("Feche a aba do Weather today", "Weather", "Cake") } else { ("Feche a aba do Cake recipes", "Cake", "Weather") };
+    let tab = desk.ask(hidden.0, None).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let left = names().await;
+    assert!(tab.success && left.iter().all(|t| !t.contains(hidden.1)) && left.iter().any(|t| t.contains(hidden.2)), "{both:?} -> {left:?}, {}", tab.summary);
+    assert_eq!(counted(), (0, 0));
+
+    let side = desk.ask(if hidden.2 == "Cake" { "Coloca o Cake recipes na esquerda" } else { "Coloca o Weather today na esquerda" }, None).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let now = uia().list_windows().await.unwrap().into_iter().find(|w| w.hwnd == browser.hwnd).unwrap();
+    eprintln!("[MEASURED] on the left: {:?} from {:?}, {}", now.rect, browser.rect, side.summary);
+    let _ = buadive_cursor::manage_window_hwnd(browser.hwnd, buadive_cursor::WindowAction::Close);
+    assert!(counted().0 == 0 && now.rect.left < 30 && now.rect != browser.rect);
+    eprintln!("[MEASURED] volume: {:?}", tokio::task::spawn_blocking(|| buadive_cursor::volume::set(30)).await.unwrap());
+}
+
 /// Twenty buttons all over the page, in one plan, in the right order. OpenAI says that Skydive
 /// clicks 300 times a minute at its fastest.
 #[tokio::test(flavor = "multi_thread")]

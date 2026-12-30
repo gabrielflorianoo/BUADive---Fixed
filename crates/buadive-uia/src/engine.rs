@@ -117,6 +117,7 @@ enum UiaCommand {
     Aim {
         node: Box<UiNode>,
         inside: Vec<Rect>,
+        by_place: bool,
         reply: oneshot::Sender<Result<Aim>>,
     },
     At {
@@ -170,6 +171,8 @@ pub enum Aim {
 #[derive(Clone)]
 pub struct UiaEngine {
     tx: mpsc::Sender<UiaCommand>,
+    /// How often the numbers "e1", "e2" were given out anew.
+    readings: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl UiaEngine {
@@ -376,8 +379,8 @@ impl UiaEngine {
                             let res = exec_set_value(&element_cache, &element_id, &value);
                             let _ = reply.send(res);
                         }
-                        UiaCommand::Aim { node, inside, reply } => {
-                            let _ = reply.send(Ok(exec_aim(&automation, &element_cache, &node, &inside)));
+                        UiaCommand::Aim { node, inside, by_place, reply } => {
+                            let _ = reply.send(Ok(exec_aim(&automation, &element_cache, &node, &inside, by_place)));
                         }
                         UiaCommand::At { x, y, reply } => {
                             let _ = reply.send(Ok(exec_at(&automation, x, y)));
@@ -423,7 +426,7 @@ impl UiaEngine {
             .recv()
             .map_err(|_| anyhow!("UIA worker failed during startup"))??;
 
-        Ok(Self { tx })
+        Ok(Self { tx, readings: Default::default() })
     }
 
     async fn await_reply<T>(
@@ -532,6 +535,7 @@ impl UiaEngine {
 
     // Watcher snapshots must never replace the agent's ID -> element bindings.
     pub(crate) async fn capture_foreground(&self, max_nodes: usize, observe_only: bool) -> Result<UiSnapshot> {
+        if !observe_only { self.readings.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }
         let (tx, rx) = oneshot::channel();
         self.tx
             .send(UiaCommand::SnapshotForeground {
@@ -543,7 +547,13 @@ impl UiaEngine {
         Self::await_reply(rx, "snapshot_foreground", Duration::from_millis(4500)).await
     }
 
+    /// The numbers of the elements in a list are only good until the next one is read.
+    pub fn readings(&self) -> u64 {
+        self.readings.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     pub async fn snapshot_window(&self, hwnd: isize, max_nodes: usize) -> Result<UiSnapshot> {
+        self.readings.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
         self.tx
             .send(UiaCommand::SnapshotWindow {
@@ -601,9 +611,15 @@ impl UiaEngine {
     /// Looks up where `node` is right now, waits until it holds still and picks a place on it that
     /// no other control, listed or not, takes for itself. `inside`: listed controls on top of it.
     pub async fn aim(&self, node: &UiNode, inside: Vec<Rect>) -> Result<Aim> {
+        self.aim_for(node, inside, true).await
+    }
+
+    /// `by_place` is false for a button that its program presses itself. Then a movement that is
+    /// about to start doesn't matter, so one that is where the list has it is not waited for.
+    pub async fn aim_for(&self, node: &UiNode, inside: Vec<Rect>, by_place: bool) -> Result<Aim> {
         let (reply, rx) = oneshot::channel();
         self.tx
-            .send(UiaCommand::Aim { node: Box::new(node.clone()), inside, reply })
+            .send(UiaCommand::Aim { node: Box::new(node.clone()), inside, by_place, reply })
             .map_err(|_| anyhow!("UIA worker disconnected"))?;
         Self::await_reply(rx, "aim", Duration::from_millis(3500)).await
     }
@@ -1397,13 +1413,14 @@ fn exec_aim(
     cache: &HashMap<String, (IUIAutomationElement, Rect)>,
     node: &UiNode,
     inside: &[Rect],
+    by_place: bool,
 ) -> Aim {
     let Some((id, elem)) = cached_as(cache, node) else { return Aim::Unknown };
     let id = id.clone();
     // A button that is still sliding into place is waited for.
     let Some(mut rect) = current_rect(elem) else { return Aim::Gone };
     let started = Instant::now();
-    while started.elapsed() < Duration::from_millis(1500) {
+    while (by_place || rect != node.rect) && started.elapsed() < Duration::from_millis(1500) {
         std::thread::sleep(Duration::from_millis(60));
         let Some(now) = current_rect(elem) else { return Aim::Gone };
         if std::mem::replace(&mut rect, now) == now {
