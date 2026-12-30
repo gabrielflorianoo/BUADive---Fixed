@@ -580,7 +580,7 @@ fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
         }
         "show desktop" => Some(("hotkey", json!({"keys": "win+d"}))),
         "go to last tab" => Some(("hotkey", json!({"keys": "ctrl+9"}))),
-        "undo" | "undo that" | "undo last" | "undo it" => Some(("hotkey", json!({"keys": "ctrl+z"}))),
+        "undo" | "undo that" | "undo last" | "undo it" => Some(("hotkey", json!({"keys": "ctrl+z", "undo": true}))),
         "redo" | "redo that" | "redo it" => Some(("hotkey", json!({"keys": "ctrl+y"}))),
         "copy" | "copy that" | "copy this" | "copy it" => Some(("hotkey", json!({"keys": "ctrl+c"}))),
         "paste" | "paste it" | "paste that" | "paste here" => Some(("hotkey", json!({"keys": "ctrl+v"}))),

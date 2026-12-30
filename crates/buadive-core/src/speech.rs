@@ -705,10 +705,30 @@ pub fn is_quit(text: &str) -> bool {
     let words = request(text);
     let plain = words.plain();
     let rest = plain.trim_start_matches("jarvis ").trim_start_matches("bua dive ").trim_start_matches("pode ");
-    let named = |t: &str| matches!(t.trim(), "bua dive" | "jarvis" | "o bua dive" | "o jarvis" | "do bua dive" | "do jarvis" | "programa bua dive" | "o programa bua dive"
+    let named = |t: &str| matches!(t.trim(), "bua" | "o bua" | "do bua" | "buadive" | "o buadive" | "bua drive" | "o bua drive" | "bua dive" | "jarvis" | "o bua dive" | "o jarvis" | "do bua dive" | "do jarvis" | "programa bua dive" | "o programa bua dive"
         | "o aplicativo bua dive" | "aplicativo bua dive" | "o app bua dive" | "voce mesmo" | "voce" | "a si mesmo" | "a si mesma" | "voce mesma" | "seu proprio programa" | "o seu programa");
     let verb = CLOSE.iter().chain(&["fechar", "encerrar", "quit", "close", "exit"]).find_map(|v| rest.strip_prefix(v)?.strip_prefix(' '));
     verb.is_some_and(named) || ["se feche", "se fecha", "se fechar", "feche se", "feche-se", "se encerre", "se desligue", "se desliga"].contains(&rest)
+}
+
+/// "Para de ouvir", "desativa o modo de voz": the microphone of this program goes off. A plain
+/// "desliga o microfone" may mean the one of a call, so it needs the name or "voz".
+pub fn is_voice_off(text: &str) -> bool {
+    // The words as said: the plain ones turn "para" into something else.
+    let said: Vec<String> = Words::new(&fix_names(text)).spoken.iter().map(|w| fold(w)).collect();
+    let said = said.join(" ");
+    let mut rest = said.as_str();
+    for lead in ["jarvis ", "bua dive ", "bua ", "pode ", "por favor "] {
+        rest = rest.strip_prefix(lead).unwrap_or(rest);
+    }
+    let rest = rest.trim_end_matches(" por favor").trim_end_matches(" agora");
+    if ["para de ouvir", "pare de ouvir", "parar de ouvir", "para de me ouvir", "pare de me ouvir", "para de escutar", "pare de escutar", "para de me escutar", "pare de me escutar", "stop listening"].contains(&rest) {
+        return true;
+    }
+    let Some((verb, what)) = rest.split_once(' ') else { return false };
+    matches!(verb, "desliga" | "desligue" | "desligar" | "desativa" | "desative" | "desativar" | "para" | "pare" | "parar" | "encerra" | "encerre" | "encerrar" | "fecha" | "feche" | "sai" | "saia")
+        && matches!(what.strip_prefix("o ").or_else(|| what.strip_prefix("do ")).unwrap_or(what),
+            "modo de voz" | "modo voz" | "voz" | "microfone do bua" | "microfone do bua dive" | "microfone do jarvis" | "seu microfone")
 }
 
 /// What a request clearly asks to destroy or give away.
@@ -1140,5 +1160,18 @@ mod ai_heard {
             assert_eq!(super::fix_names(heard), is);
         }
         assert!(!crate::portuguese::is_unfinished(&super::fix_names("eu conversando com a A.")));
+    }
+
+    #[test]
+    fn closing_and_going_deaf_are_understood() {
+        for text in ["Fecha o BUA", "Jarvis, desliga o BUA Dive", "Fecha o programa BUA Dive."] {
+            assert!(super::is_quit(text), "{text}");
+        }
+        for text in ["Para de ouvir", "BUA, pare de me escutar, por favor.", "Desativa o modo de voz", "Sai do modo voz"] {
+            assert!(super::is_voice_off(text), "{text}");
+        }
+        for text in ["Desliga o microfone", "Fecha o bloco de notas", "Para de desenhar", "Para tudo"] {
+            assert!(!super::is_voice_off(text) && !super::is_quit(text), "{text}");
+        }
     }
 }

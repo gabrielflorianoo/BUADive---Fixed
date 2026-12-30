@@ -946,7 +946,7 @@ fn shortcut(plain: &str) -> Option<&'static str> {
         | "volta pra aba anterior" => "previous tab",
         "reabre a aba" | "reabra a aba" | "reabre a ultima aba" | "abre a aba que eu fechei"
         | "abre a ultima aba fechada" => "reopen tab",
-        "desfaz" | "desfaca" | "desfaz isso" => "undo",
+        "desfaz" | "desfaca" | "desfaz isso" | "desfazer" | "desfaz ai" | "volta atras" | "desfaz o que voce fez" | "desfaz o que fez" => "undo",
         "refaz" | "refaca" | "refaz isso" => "redo",
         "copia" | "copie" | "copia isso" | "copie isso" | "copia esse texto" | "copie esse texto" => "copy",
         "cola" | "cole" | "cola isso" | "cole isso" | "cola la" | "cole la" | "cola nele" | "cole nele"

@@ -377,13 +377,14 @@ fn run_gui(rt: tokio::runtime::Runtime) -> Result<()> {
                 }
                 Ok(ev) if ev.is_user_intent() => {
                     // Both are carried out by `obey_stop_and_quit`.
-                    if ev.is_final && (buadive_core::speech::is_quit(&ev.text) || buadive_core::speech::is_stop_all(&ev.text)) { continue; }
+                    if ev.is_final && (buadive_core::speech::is_quit(&ev.text) || buadive_core::speech::is_voice_off(&ev.text) || buadive_core::speech::is_stop_all(&ev.text)) { continue; }
                     ev
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 _ => continue,
             };
-            if runner.status().running { continue; }
+            // The first words of "para de ouvir" are no task either.
+            if runner.status().running || buadive_core::speech::is_voice_off(&ev.text) { continue; }
             if new_session_bg.swap(false, std::sync::atomic::Ordering::SeqCst) {
                 active_session = None;
             }
@@ -403,7 +404,7 @@ fn run_gui(rt: tokio::runtime::Runtime) -> Result<()> {
     });
 
     let quit = Arc::new(tokio::sync::Notify::new());
-    rt.spawn(obey_stop_and_quit(hub.clone(), harness.clone(), Arc::clone(&quit)));
+    rt.spawn(obey_stop_and_quit(hub.clone(), harness.clone(), voice.clone(), Arc::clone(&quit)));
     let mic = voice.clone();
     rt.spawn(harness.eye.clone().watch(harness.clone(), Arc::clone(&cfg), move || mic.is_listening()));
 
@@ -441,8 +442,8 @@ fn run_gui(rt: tokio::runtime::Runtime) -> Result<()> {
 
 /// "Para tudo" drops the task and everything waiting. "Feche o BUA Dive" ends the program, after
 /// the rest of the sentence is done if it asked for more.
-async fn obey_stop_and_quit(hub: SteeringHub, harness: AgentHarness, quit: Arc<tokio::sync::Notify>) {
-    use buadive_core::speech::{is_quit, is_stop_all, parts};
+async fn obey_stop_and_quit(hub: SteeringHub, harness: AgentHarness, mic: VoiceEngine, quit: Arc<tokio::sync::Notify>) {
+    use buadive_core::speech::{is_quit, is_stop_all, is_voice_off, parts};
     let mut events = hub.subscribe();
     loop {
         let ev = match events.recv().await {
@@ -455,6 +456,12 @@ async fn obey_stop_and_quit(hub: SteeringHub, harness: AgentHarness, quit: Arc<t
             Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
             _ => continue,
         };
+        // Before "para": "para de ouvir" means the microphone and not the task.
+        if is_voice_off(&ev.text) {
+            mic.stop_listening();
+            buadive_cursor::reply::say("Parei de ouvir. Para voltar, clique no microfone.");
+            continue;
+        }
         if is_stop_all(&ev.text) {
             hub.request_cancel();
             harness.set_status_text("Stopped everything");

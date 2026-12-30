@@ -1344,7 +1344,14 @@ impl ToolExecutor {
             }
 
             "hotkey" | "escape" | "press" | "press_key" | "keypress" | "key" => {
-                let keys_owned = if tool == "escape" {
+                // "Desfaz", said by the user: what undoes the last thing that was done here.
+                let undoes = (args["undo"] == true).then(|| {
+                    let browser = last_snap.is_some_and(|s| buadive_uia::is_browser_process(&s.window.process_name));
+                    self.made().undo_keys(browser, Instant::now())
+                }).flatten();
+                let keys_owned = if let Some(keys) = undoes {
+                    keys.to_string()
+                } else if tool == "escape" {
                     "escape".to_string()
                 } else {
                     extract_hotkey_string(args)

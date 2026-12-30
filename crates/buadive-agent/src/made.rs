@@ -33,6 +33,8 @@ pub(crate) struct Ledger {
     entries: VecDeque<Entry>,
     request: String,
     clipboard: Option<String>,
+    /// Keys that take back the newest step, and when it was done.
+    undo: Option<(Instant, &'static str)>,
     last_id: u64,
     /// The window as it was before the newest entry, until its effect has shown.
     unplaced: Option<(u64, ScreenPrint)>,
@@ -76,6 +78,13 @@ impl Ledger {
         ["espera", "espere", "aguarda", "aguarde", "wait"].iter().any(|w| request.contains(w))
     }
 
+    /// The keys that take back the newest step, if ctrl+z would not. A tab that was just opened
+    /// is closed again, and one that was closed comes back. Only once, and only for a while.
+    pub(crate) fn undo_keys(&mut self, browser: bool, now: Instant) -> Option<&'static str> {
+        let (at, keys) = self.undo.take()?;
+        (browser && now.duration_since(at) < Duration::from_secs(600)).then_some(keys)
+    }
+
     /// Returns the number of the new entry, if the action was worth one.
     pub(crate) fn add(&mut self, done: Done, window: isize, title: &str, area: Option<Area>, now: Instant) -> Option<u64> {
         let keys = keys(done.args);
@@ -87,6 +96,17 @@ impl Ledger {
             }
             return None;
         }
+        // What would take this step back. Only for steps that are sure to be undone that way.
+        let back = match (is_key, keys.as_str()) {
+            (true, "ctrl+t") => Some("ctrl+w"),
+            (true, "ctrl+w") => Some("ctrl+shift+t"),
+            (true, "alt+left") => Some("alt+right"),
+            // "Opened URL" is a tab of its own; "Loaded" went into the tab that was there.
+            _ if done.tool == "open_url" && done.output.starts_with("Opened URL") => Some("ctrl+w"),
+            _ if done.tool == "open_url" && done.output.starts_with("Loaded ") => Some("alt+left"),
+            _ => None,
+        };
+        self.undo = back.map(|keys| (now, keys));
         let (made, what) = self.describe(&done, is_key.then_some(keys.as_str()))?;
         // Scrolling five times in a row is one thing to remember, not five.
         if let Some(last) = self.entries.back_mut().filter(|e| done.tool == "scroll" && !e.made && e.window == window && e.what == what) {
@@ -277,5 +297,20 @@ mod tests {
             act(&mut l, now, 1, &page, "type_text", json!({"text": format!("linha {i}")}), "", "", None);
         }
         assert_eq!(l.entries.len(), MAX_ENTRIES);
+    }
+
+    #[test]
+    fn undo_takes_back_the_newest_step_once() {
+        let mut ledger = Ledger::default();
+        let now = Instant::now();
+        let args = serde_json::json!({});
+        let done = |output| Done { tool: "open_url", args: &args, snap: None, summary: "", output };
+        ledger.add(done("Opened URL https://a.com"), 1, "a", None, now);
+        assert_eq!(ledger.undo_keys(true, now), Some("ctrl+w"));
+        assert_eq!(ledger.undo_keys(true, now), None);
+        ledger.add(done("Loaded https://a.com in the tab that was already open."), 1, "a", None, now);
+        assert_eq!(ledger.undo_keys(true, now), Some("alt+left"));
+        ledger.add(done("Opened URL https://a.com"), 1, "a", None, now);
+        assert_eq!(ledger.undo_keys(false, now), None);
     }
 }
