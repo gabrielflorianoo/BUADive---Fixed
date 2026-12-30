@@ -505,7 +505,47 @@ fn collect_files(
     }
 }
 
+/// Apps and pages that Windows is still starting, see [`finish_launches`].
+static LAUNCHING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// "ms-settings:" or "https://…", but not a path with the letter of a drive.
+fn is_address(target: &str) -> bool {
+    target.split_once(':').is_some_and(|(scheme, _)| scheme.len() >= 3 && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '+')))
+}
+
+/// Windows needs one and a half seconds to start its settings, and gives control back only then.
+/// Meanwhile nothing else could be done or stopped. Whatever is wrong with an address shows within
+/// the first moment.
 fn shell_execute(target: &str, args: Option<&str>) -> Result<()> {
+    use std::sync::atomic::Ordering;
+    if !is_address(target) { return shell_execute_now(target, args); }
+    let (tell, told) = std::sync::mpsc::channel();
+    let (address, extra) = (target.to_owned(), args.map(str::to_owned));
+    LAUNCHING.fetch_add(1, Ordering::SeqCst);
+    let started = std::thread::Builder::new().name("buadive-launch".into()).spawn(move || {
+        use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+        let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+        let done = shell_execute_now(&address, extra.as_deref());
+        if com { unsafe { CoUninitialize() }; }
+        LAUNCHING.fetch_sub(1, Ordering::SeqCst);
+        let _ = tell.send(done);
+    });
+    if started.is_err() {
+        LAUNCHING.fetch_sub(1, Ordering::SeqCst);
+        return shell_execute_now(target, args);
+    }
+    told.recv_timeout(std::time::Duration::from_millis(300)).unwrap_or(Ok(()))
+}
+
+/// Before the program ends: what it was asked to open must not end with it.
+pub fn finish_launches() {
+    let begun = std::time::Instant::now();
+    while LAUNCHING.load(std::sync::atomic::Ordering::SeqCst) > 0 && begun.elapsed() < std::time::Duration::from_secs(6) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+fn shell_execute_now(target: &str, args: Option<&str>) -> Result<()> {
     let op: Vec<u16> = "open\0".encode_utf16().collect();
     let file: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
     let params_vec: Option<Vec<u16>> = args
@@ -539,6 +579,12 @@ fn shell_execute(target: &str, args: Option<&str>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_is_no_path() {
+        for a in ["ms-settings:", "https://example.com", "microsoft.windows.camera:", "shell:RecycleBinFolder", "mailto:a@b.c"] { assert!(is_address(a), "{a}"); }
+        for p in ["calc.exe", r"C:\Users\a.txt", "notepad", r"\\server\share", ""] { assert!(!is_address(p), "{p}"); }
+    }
 
     #[test]
     fn fast_catalog_indexes_builtins_and_resolves_known_folders() {
