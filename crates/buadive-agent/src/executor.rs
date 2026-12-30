@@ -2541,8 +2541,18 @@ impl ToolExecutor {
                 _ => 0,
             };
             let mut tried_restore_existing = false;
-            while started.elapsed() < Duration::from_millis(budget) {
+            // Going somewhere in a browser: a page that has nothing to show yet is waited for here,
+            // and the model is not asked about it only to say "wait".
+            let goes = matches!(tool, "open_url" | "open_path" | "click" | "select")
+                || tool == "type_text" && args["press_enter"].as_bool() == Some(true);
+            loop {
                 let Some(now) = fresh.as_ref() else { break; };
+                let loading = goes && still_loading(now) && started.elapsed() < PAGE_LOAD;
+                if !loading && started.elapsed() >= Duration::from_millis(budget) { break; }
+                if cancel_hub.as_ref().is_some_and(|h| h.is_cancelled()) {
+                    aborted_by_user = true;
+                    break;
+                }
                 let still_self = matches!(tool, "open_url" | "open_app" | "open_path")
                     && now.window.process_name.eq_ignore_ascii_case("buadive.exe");
                 let app_ready = if let Some(ref q) = launched_app_q {
@@ -2611,8 +2621,8 @@ impl ToolExecutor {
                 } else {
                     false
                 };
-                if !pending { break; }
-                tokio::time::sleep(Duration::from_millis(65)).await;
+                if !pending && !loading { break; }
+                tokio::time::sleep(Duration::from_millis(if loading { 200 } else { 65 })).await;
                 fresh = self.read().await;
             }
             fresh
@@ -4223,6 +4233,18 @@ pub(crate) fn enabled_button<'a>(snap: &'a UiSnapshot, alternatives: &str) -> Op
 
 /// Evaluates a semantic parsed-DOM watch condition against a live `UiSnapshot`.
 /// Returns `Some(reason)` the exact instant the condition triggers, or `None` to keep polling.
+/// The longest that a page is waited for before the model sees it as it is.
+const PAGE_LOAD: Duration = Duration::from_secs(12);
+
+/// A browser that has only the address to show, or a page that is still one plain color.
+fn still_loading(snap: &UiSnapshot) -> bool {
+    buadive_uia::is_browser_process(&snap.window.process_name)
+        && (title_is_address(&snap.window.title)
+            || buadive_uia::view::is_blank(snap) && buadive_uia::view::page(snap)
+                .zip(buadive_cursor::ScreenPrint::capture(snap.window.hwnd))
+                .is_some_and(|(p, print)| print.is_plain((p.left, p.top, p.right, p.bottom))))
+}
+
 /// "br.example.org/jobs/driver - Brave": a browser that has only the address to show so far.
 fn title_is_address(title: &str) -> bool {
     let page = title.split(" - ").next().unwrap_or(title).trim();
