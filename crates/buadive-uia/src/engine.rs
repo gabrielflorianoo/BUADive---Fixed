@@ -187,6 +187,7 @@ impl UiaEngine {
         std::thread::Builder::new()
             .name("buadive-uia-worker".into())
             .spawn(move || {
+                before_others();
                 unsafe {
                     let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
                     if hr.is_err() {
@@ -777,6 +778,13 @@ fn build_cache_request(automation: &IUIAutomation) -> Result<IUIAutomationCacheR
         }
         Ok(req)
     }
+}
+
+/// This thread does little work and mostly waits for another program. When its answer is there on a
+/// busy computer, it should not wait in line behind whatever keeps the computer busy.
+fn before_others() {
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
 }
 
 /// The few facts that a click and a look at a field need, each set read in one answer. Every
@@ -1633,6 +1641,7 @@ fn exec_invoke(
                 let _ = std::thread::Builder::new()
                     .name("buadive-uia-invoke".into())
                     .spawn(move || {
+                        before_others();
                         let w = wrapped;
                         let _ = tx.send(w.0.Invoke());
                     });

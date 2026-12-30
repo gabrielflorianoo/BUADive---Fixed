@@ -253,13 +253,14 @@ pub(crate) async fn reacts(before: &ScreenPrint, title: &str, ignore: &[(i32, i3
 /// picture of the page before, and the agent then thinks that its click failed. True if it moved.
 /// `before` is what the agent saw last, to tell whether anything happened yet.
 pub(crate) async fn settle(hwnd: isize, before: Option<&ScreenPrint>, reacts: Duration) -> bool {
-    let Some(mut last) = ScreenPrint::capture(hwnd) else { return false };
+    let Some(first) = ScreenPrint::capture(hwnd) else { return false };
     let (started, mut still, mut moved) = (Instant::now(), 0, false);
-    let mut reacted = before.is_none_or(|b| b.hwnd != hwnd || b.changed_tiles(&last) & !under_bar(&last) != 0);
+    let mut reacted = before.is_none_or(|b| b.hwnd != hwnd || b.changed_tiles(&first) & !(under_bar(&first) | crate::still::restless(hwnd)) != 0);
+    let mut rest = crate::still::Rest::new(first);
     while (still < STILL_TIMES || !reacted && started.elapsed() < reacts) && started.elapsed() < STILL_LIMIT.max(reacts) {
         tokio::time::sleep(STILL_EVERY).await;
         let Some(now) = ScreenPrint::capture(hwnd) else { break };
-        let changed = now.changed_tiles(&last) & !under_bar(&now);
+        let changed = rest.moved(now);
         // A small menu counts too, as long as nothing else has happened.
         moved |= changed != 0 && !reacted;
         if changed.count_ones() <= 2 && (reacted || changed == 0) {
@@ -268,7 +269,6 @@ pub(crate) async fn settle(hwnd: isize, before: Option<&ScreenPrint>, reacts: Du
             (still, moved) = (0, true);
         }
         reacted |= changed != 0;
-        last = now;
     }
     moved
 }
@@ -626,6 +626,8 @@ impl ScreenEye {
             let Ok(Some(frame)) = tokio::task::spawn_blocking(move || ScreenPrint::capture(front)).await else { continue };
             let covered = under_bar(&frame);
             let sight = watch.feed(frame, covered, Instant::now());
+            // What moves while nobody asks for anything will go on moving during a request.
+            if watch.moves.len() >= 4 { crate::still::remember(front, watch.restless()); }
             let config = cfg.read().clone();
             let main = harness.providers.for_account(config.account_id(&config.provider));
             if !main.is_cli_warm(&config.provider).await {

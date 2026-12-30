@@ -261,7 +261,7 @@ fn create_cursor_window() -> Result<HWND> {
         );
         // It moves for a second after every click, right where the page reacts. In the pictures of
         // the screen that looked like a reaction, and the wait for the screen to rest took as long.
-        if std::env::var_os("BUA_OLD_CURSOR").is_none() { crate::own::asked(SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok()); }
+        crate::own::asked(SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok());
         Ok(hwnd)
     }
 }

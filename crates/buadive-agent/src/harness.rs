@@ -463,13 +463,16 @@ impl AgentHarness {
         // can be dropped at any time, and is asked again with the new picture if the screen changes.
         let watches = cfg.provider.is_byok() && drawn.is_none();
         let reacted = |now: Option<&buadive_cursor::ScreenPrint>| proof.before.as_ref().zip(now).and_then(|(b, now)| crate::proof::looks_the_same(b, now)) == Some(false);
-        let (mut again, mut restless) = (0u8, 0u64);
+        let mut again = 0u8;
+        // The screen was seen to rest while the second AI was still looking.
+        let mut rested = false;
         let (same, look) = 'looks: loop {
             // Let the screen come to rest, and give a program the time to close.
             let resting = Instant::now();
             let mut last: Option<buadive_cursor::ScreenPrint> = None;
+            let mut rest: Option<crate::still::Rest> = None;
             // It was looked at a moment ago already and is as it was then.
-            let mut calm = again == 0 && self.preparer.calm() >= Duration::from_millis(220);
+            let mut calm = std::mem::take(&mut rested) || again == 0 && self.preparer.calm() >= Duration::from_millis(220);
             let (front, windows, known) = loop {
                 if !calm { tokio::time::sleep(Duration::from_millis(120)).await; }
                 if self.hub.is_cancelled() { return Proved::Stopped; }
@@ -480,7 +483,12 @@ impl AgentHarness {
                 let windows = listed.unwrap_or_default();
                 let known = proof.before.as_ref().filter(|_| certain).and_then(|b| crate::proof::from_windows(request, &b.windows, &windows));
                 let print = buadive_cursor::ScreenPrint::capture(front);
-                let still = std::mem::take(&mut calm) || watches && again == 0 && reacted(print.as_ref()) || print.as_ref().zip(last.as_ref()).is_some_and(|(a, b)| a.hwnd == b.hwnd && a.changed_tiles(b) & !crate::eye::under_bar(a) == 0);
+                let same_window = print.as_ref().zip(last.as_ref()).is_some_and(|(a, b)| a.hwnd == b.hwnd);
+                let quiet = match (print.clone(), &mut rest) {
+                    (Some(now), Some(rest)) if same_window => rest.moved(now) == 0,
+                    (now, rest) => { *rest = now.map(crate::still::Rest::new); false }
+                };
+                let still = std::mem::take(&mut calm) || watches && again == 0 && reacted(print.as_ref()) || quiet;
                 last = print;
                 let waited = resting.elapsed();
                 if known == Some(Known::Yes) || waited > Duration::from_millis(1400) || still && !matches!(known, Some(Known::No(..))) {
@@ -514,6 +522,9 @@ impl AgentHarness {
                             pictures.push(ChatImage { mime_type: shot.mime_type, base64_data: shot.base64_data });
                             let question = crate::proof::question(request, claim, proof, front, &windows, same);
                             let title = buadive_cursor::window_title(front);
+                            let mut rest = shown.clone().map(crate::still::Rest::new);
+                            // The screen looks different from what the second AI sees.
+                            let mut newer = false;
                             let looking = self.eye.check(cfg, &question, pictures);
                             tokio::pin!(looking);
                             let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + LOOKS_EVERY, LOOKS_EVERY);
@@ -527,17 +538,25 @@ impl AgentHarness {
                                         // More words of the same request. They are heard after the verdict.
                                         proof.heard.push(ev);
                                     }
-                                    look = &mut looking => break look,
+                                    look = &mut looking => {
+                                        // It judged a picture that was out of date by then.
+                                        if newer && again < 2 && look.as_ref().is_some_and(|l| l.done == Done::No) {
+                                            again += 1;
+                                            continue 'looks;
+                                        }
+                                        break look;
+                                    }
                                     _ = ticks.tick(), if watches && again < 2 && shown.is_some() => {
                                         let now = buadive_cursor::front_app_window().unwrap_or(0);
-                                        let changed = match buadive_cursor::ScreenPrint::capture(now).zip(shown.as_ref()) {
-                                            _ if now != front || buadive_cursor::window_title(front) != title => u64::MAX,
-                                            Some((print, shown)) => print.changed_tiles(shown) & !crate::eye::under_bar(&print) & !restless,
-                                            None => 0,
-                                        };
-                                        if changed != 0 {
-                                            // What goes on moving there is a video or an advertisement.
-                                            if changed != u64::MAX { restless |= changed; }
+                                        let elsewhere = now != front || buadive_cursor::window_title(front) != title;
+                                        rested = false;
+                                        if let Some(((print, shown), rest)) = buadive_cursor::ScreenPrint::capture(now).zip(shown.as_ref()).zip(rest.as_mut()).filter(|_| !elsewhere) {
+                                            let differs = print.changed_tiles(shown) & !crate::eye::under_bar(&print);
+                                            // As soon as it rests again, that is what counts. A video never does.
+                                            rested = rest.moved(print) == 0;
+                                            newer = differs & !rest.restless() != 0;
+                                        }
+                                        if elsewhere || newer && rested {
                                             again += 1;
                                             log("The screen changed, looking again", claim, begun.elapsed().as_millis() as u64);
                                             continue 'looks;

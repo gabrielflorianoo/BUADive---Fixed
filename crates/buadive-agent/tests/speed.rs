@@ -162,6 +162,21 @@ async fn a_long_text_is_written_at_once() {
     assert!(buadive_cursor::clipboard_holds_text("copied before"));
 }
 
+/// A film plays on the page, so the screen never comes to rest. What moves all the time is known
+/// soon, and nothing waits for it. The second AI is asked once and not again for every new picture.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens Edge"]
+async fn a_film_on_the_page_holds_nothing_up() {
+    let desk = desk_on("video", "film", |n, _| if n % 2 == 0 { plan(&[step("click", json!({"name": if n == 0 { "Save" } else { "Share" }}))]) } else { json!({"done": "Fiz isso."}).to_string() }).await;
+    let first = desk.ask("Quero guardar isto para depois", None).await;
+    assert!(first.success, "{}", first.summary);
+    assert_eq!((desk.hit().as_str(), desk.asked.lock().unwrap().len(), desk.looks.load(Ordering::SeqCst)), ("save", 2, 1));
+    let second = desk.ask("Quero mandar isto para um amigo", Some(&first)).await;
+    assert_eq!((desk.hit().as_str(), desk.asked.lock().unwrap().len(), desk.looks.load(Ordering::SeqCst)), ("share", 4, 2));
+    eprintln!("[MEASURED] beside a film: {} ms, then {} ms", first.total_ms, second.total_ms);
+    assert!(first.total_ms < 4_500 && second.total_ms < 4_000, "{} {}", first.total_ms, second.total_ms);
+}
+
 /// Twenty buttons all over the page, in one plan, in the right order. OpenAI says that Skydive
 /// clicks 300 times a minute at its fastest.
 #[tokio::test(flavor = "multi_thread")]
