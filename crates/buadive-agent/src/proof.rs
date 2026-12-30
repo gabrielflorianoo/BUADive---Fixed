@@ -66,6 +66,13 @@ fn act(tool: &str, args: &Value, last: Option<&Act>) -> Vec<Act> {
     }
 }
 
+/// Whether the request names this page: "feche a aba do Gmail" and "Caixa de entrada - Gmail".
+fn names(request: &str, page: &str) -> bool {
+    let words = |text: &str| -> Vec<String> { fold(&text.to_lowercase()).split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() >= 4).map(str::to_owned).collect() };
+    let page = words(page);
+    words(request).iter().any(|w| !matches!(w.as_str(), "feche" | "fecha" | "fechar" | "site" | "pagina" | "guia" | "favor" | "close" | "page" | "essa" | "esse") && page.contains(w))
+}
+
 /// Words only, so that line ends and spaces written another way by the program don't matter.
 fn squeezed(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -167,8 +174,10 @@ impl Proof {
         let typed = self.acts.iter().rposition(|a| matches!(a, Act::Typed(_)));
         let emptied = self.acts.iter().rposition(|a| *a == Act::Emptied);
         let closed: Vec<&str> = self.acts.iter().filter_map(|a| match a { Act::Closed(t) => Some(t.as_str()), _ => None }).collect();
-        // A click only counts as the way into the field that was written in.
-        if begins(request, MORE) || self.acts.iter().rposition(|a| *a == Act::Click).is_some_and(|c| typed.max(emptied).is_none_or(|t| t < c)) || closed.contains(&"") {
+        // A click only counts as the way into the field that was written in, or to the tab that the
+        // request names and that was closed next.
+        let to_the_tab = |c: usize| matches!(self.acts.get(c + 1), Some(Act::Closed(page)) if names(request, page));
+        if begins(request, MORE) || self.acts.iter().rposition(|a| *a == Act::Click).is_some_and(|c| typed.max(emptied).is_none_or(|t| t < c) && !to_the_tab(c)) || closed.contains(&"") {
             return None;
         }
         let asked: Vec<speech::Part> = speech::parts(request).into_iter().filter(|p| p.asks).collect();
@@ -303,6 +312,11 @@ mod tests {
             ("clipboard_write", json!({"text": "COMPARAÇÃO", "paste": true}))]);
         let ask = "Coloca no Notepad, apague o que tá no Notepad agora e coloque por cima a comparação entre os dois.";
         assert!(pasted.has_facts(ask) && !pasted.confirmed(ask, Some(""), "x") && pasted.confirmed(ask, Some("COMPARAÇÃO"), "x"));
+        let mut named = done(&[("click", json!({"id": "e22", "name": "Weather today"})), keys("ctrl+w")]);
+        named.closed("Weather today and 1 more page");
+        assert!(named.confirmed("Feche a aba do Weather today", None, "Cake recipes"));
+        assert!(!named.confirmed("Feche a aba do Weather today", None, "Weather today and 1 more page"), "still there");
+        assert!(!named.confirmed("Feche a aba do Cake recipes", None, "Cake recipes"), "another one was closed");
         let mut tab = done(&[("switch_tab", json!({"target": "BenchLeader"})), keys("ctrl+w")]);
         let ask = "Perfeito, então feche a aba que você acabou de abrir.";
         assert!(!tab.has_facts(ask), "nobody said which page that was");
