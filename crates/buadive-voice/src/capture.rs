@@ -597,6 +597,10 @@ fn run_continuous_listening(
             } else {
                 quiet_frames += 1;
             }
+            // 192 ms of quiet after it.
+            if quiet_frames == 6 && lone_stop_word(&last_partial) {
+                hub.request_cancel();
+            }
             ring.mark_consumed(frame_seq);
             phrase.extend_from_slice(&frame);
             voiced_frames += usize::from(voiced);
@@ -671,7 +675,7 @@ fn run_continuous_listening(
                     ui.write().partial_transcript = last_partial.clone();
 
                     // Instant voice abort command while an agent task is running (bypasses speaker & echo filters)
-                    if is_cancel_command(&last_partial) || stops_already(&last_partial) {
+                    if is_cancel_command(&last_partial) && !lone_stop_word(&last_partial) || stops_already(&last_partial) {
                         tracing::info!("Voice cancel keyword detected: {:?}", last_partial);
                         hub.request_cancel();
                     } else if !matches!(stt, TranscribeEngine::Vosk(_))
@@ -1242,13 +1246,18 @@ fn names_run_as_soon_as_the_precise_model_hears_them() {
     assert_eq!(checks, 3);
 }
 
+fn bare_words(text: &str) -> String {
+    text.chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect::<String>().trim().to_ascii_lowercase()
+}
+
+/// A word that stops everything alone, and begins "pare a música" or "cancela o timer" just as
+/// well. It counts once nothing follows it.
+fn lone_stop_word(text: &str) -> bool {
+    matches!(bare_words(text).as_str(), "stop" | "cancel" | "abort" | "pare" | "cancele" | "cancela" | "cancelar")
+}
+
 fn is_cancel_command(text: &str) -> bool {
-    let clean: String = text
-        .chars()
-        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
-        .collect::<String>()
-        .trim()
-        .to_ascii_lowercase();
+    let clean = bare_words(text);
     matches!(clean.as_str(), "stop" | "cancel" | "abort" | "stop now" | "cancel that"
         | "pare" | "pare agora" | "para tudo" | "pare tudo" | "parar tudo" | "cancela tudo" | "cancele tudo" | "cancele" | "cancela" | "cancelar" | "abortar")
 }

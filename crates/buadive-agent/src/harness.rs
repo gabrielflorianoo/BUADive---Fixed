@@ -788,6 +788,8 @@ impl AgentHarness {
         let mut replayed: Option<String> = None;
         let mut known: Option<String> = None;
         let mut already_said = false;
+        // Answered without the model. "Que horas são?" has to show up all the same.
+        let mut answered_here = false;
         // An app or page called during the sentence, with the window before it.
         let mut opening: Option<Opened> = None;
         // What comes after a local action, if that is known too.
@@ -1003,7 +1005,8 @@ impl AgentHarness {
         // Something did not go as planned, so the next question deserves more thought.
         let mut trouble = crate::recipes::is_complaint(&input.text) || buadive_core::speech::denies(&input.text);
         if trouble {
-            self.recipes.forget(None);
+            // Only what was done for the request just before. "Desfaz" is Ctrl+Z, too.
+            if let Some(asked) = self.before.read().as_ref().map(|b| b.0.clone()) { self.recipes.forget(Some(&asked)); }
         }
         // It did not work after several tries, and the user is told so.
         let mut gave_up = false;
@@ -2299,6 +2302,7 @@ impl AgentHarness {
             laps.lap("plan");
             proof.sure = by_words && crate::known::sure(wanted.as_deref().unwrap_or(&input.text));
             let ready_made = prepared.is_some();
+            answered_here |= ready_made && (by_words || from_memory);
             // The watcher supplies the pictures. Canvas apps have their own below.
             let mut watched = ready_made;
             if needs_session || cfg.provider.is_byok() || !ProviderEngine::capabilities(&cfg.provider).supports_persistent_session {
@@ -4872,7 +4876,7 @@ impl AgentHarness {
             if !final_success { st.action_flash = None; }
             st.publish_reply(&final_summary);
             // "Opened URL …" from a local command is a log line, not something the agent says.
-            if pinned_hwnd.is_none() && !already_said && !self.hub.is_cancelled() && (model_calls_count > 0 || !final_success) {
+            if pinned_hwnd.is_none() && !already_said && !self.hub.is_cancelled() && (model_calls_count > 0 || answered_here || !final_success) {
                 speak(&cfg, &final_summary, last_snap.as_ref());
             }
             st.status_text = if final_success {

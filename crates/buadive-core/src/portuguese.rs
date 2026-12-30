@@ -334,6 +334,10 @@ pub fn fold(word: &str) -> String {
 }
 
 /// The English form of one complete Portuguese command.
+fn raises(verb: &str) -> bool { matches!(verb, "aumenta" | "aumente" | "sobe" | "suba") }
+
+fn lowers(verb: &str) -> bool { matches!(verb, "diminui" | "diminua" | "abaixa" | "abaixe" | "reduz" | "reduza" | "baixa") }
+
 pub fn canonical(text: &str) -> Option<String> {
     let words = Words::new(text).trimmed();
     if words.plain.is_empty() || words.plain.len() > 24 {
@@ -461,14 +465,14 @@ pub fn paused_steps(text: &str, started: bool) -> Vec<String> {
 /// lost, so they run while the sentence goes on, without the model.
 pub fn is_instant(text: &str) -> bool {
     canonical(text).is_some_and(|c| {
-        c.starts_with("scroll ") || c.starts_with("go to tab ") || c.starts_with("volume to ") || matches!(c.as_str(),
+        c.starts_with("scroll ") || c.starts_with("go to tab ") || c.starts_with("volume to ") || c.starts_with("volume by ") || matches!(c.as_str(),
             "raise the volume a bit" | "lower the volume a bit" | "reset zoom" | "go back" | "go forward" | "refresh page" | "new tab" | "next tab" | "previous tab" | "reopen tab" | "zoom in" | "zoom out"
                 | "raise the volume" | "lower the volume" | "next song" | "previous song" | "minimize window" | "maximize window" | "show desktop")
     })
 }
 
 fn is_volume(text: &str) -> bool {
-    canonical(text).is_some_and(|c| c.contains("brightness") || c.starts_with("raise the volume") || c.starts_with("lower the volume") || c.starts_with("volume to "))
+    canonical(text).is_some_and(|c| c.contains("brightness") || c.starts_with("raise the volume") || c.starts_with("lower the volume") || c.starts_with("volume to ") || c.starts_with("volume by "))
 }
 
 /// Like [`is_instant`], for the words being said right now. "Desce" may become "desce o
@@ -988,7 +992,12 @@ fn with_number(words: &Words) -> Option<String> {
             if let Some(n) = number(&plain[1..]) { return Some(format!("volume to {n}")); }
         }
         if is(at, &["em", "no", "na", "para", "pra", "pro", "a", "ate"]) {
-            return number(&plain[at + 1..]).map(|n| format!("volume to {n}"));
+            // "Aumenta o volume em 10" is by ten. "Em 40" is more likely where it should be.
+            let step = is(at, &["em"]) && from > 0 && plain.first().is_some_and(|v| raises(v) || lowers(v));
+            return number(&plain[at + 1..]).map(|n| match n.to_string().parse::<u32>() {
+                Ok(small) if step && small <= 30 => format!("volume by {}{small}", if raises(&plain[0]) { "" } else { "-" }),
+                _ => format!("volume to {n}"),
+            });
         }
         return None;
     }
@@ -1003,7 +1012,12 @@ fn with_number(words: &Words) -> Option<String> {
         let tail: Vec<&str> = after.iter().map(String::as_str).collect();
         let sets = before.is_empty() || matches!(before[..], ["coloca" | "coloque" | "bota" | "bote" | "deixa" | "deixe" | "poe" | "ponha" | "muda" | "mude" | "aumenta" | "aumente" | "diminui" | "diminua" | "abaixa" | "abaixe" | "sobe" | "reduz" | "reduza"]);
         if sets && matches!(tail.first(), Some(&("em" | "no" | "na" | "para" | "pra" | "pro" | "a" | "ate"))) {
-            return number(&after[1..]).map(|n| format!("brightness to {n}"));
+            let verb = before.first().copied().unwrap_or_default();
+            let step = tail.first() == Some(&"em") && (raises(verb) || lowers(verb));
+            return number(&after[1..]).map(|n| match n.to_string().parse::<u32>() {
+                Ok(small) if step && small <= 30 => format!("brightness by {}{small}", if raises(verb) { "" } else { "-" }),
+                _ => format!("brightness to {n}"),
+            });
         }
         if before.is_empty() && !tail.is_empty() { return number(after).map(|n| format!("brightness to {n}")); }
         let (verb, rest) = before.split_first()?;

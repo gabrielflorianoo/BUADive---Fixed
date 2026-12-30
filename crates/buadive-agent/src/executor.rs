@@ -2020,7 +2020,14 @@ impl ToolExecutor {
                         summary = format!("Volume {}%", to.min(100));
                         output = format!("The volume is {}% now. It was {was}%.", to.min(100));
                     }
-                    _ => return Err(anyhow!("set_volume needs 'to' (0 to 100) or 'mute'")),
+                    _ => match args["by"].as_i64() {
+                        Some(by) => {
+                            let now = buadive_cursor::volume::change(by.clamp(-100, 100) as i32)?;
+                            summary = format!("Volume {now}%");
+                            output = format!("The volume is {now}% now.");
+                        }
+                        None => return Err(anyhow!("set_volume needs 'to' (0 to 100), 'by' or 'mute'")),
+                    },
                 }
             }
 

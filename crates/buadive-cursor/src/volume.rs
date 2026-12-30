@@ -34,6 +34,17 @@ pub fn set(percent: u32) -> Result<u32> {
     })
 }
 
+/// Moves the volume by `percent` points. Returns where it is now.
+pub fn change(percent: i32) -> Result<u32> {
+    speakers(|v| unsafe {
+        let was = (v.GetMasterVolumeLevelScalar()? * 100.0).round() as i32;
+        let to = (was + percent).clamp(0, 100);
+        v.SetMasterVolumeLevelScalar(to as f32 / 100.0, std::ptr::null())?;
+        if to > 0 { v.SetMute(false, std::ptr::null())?; }
+        Ok(to as u32)
+    })
+}
+
 pub fn mute(silent: bool) -> Result<()> {
     speakers(|v| unsafe { v.SetMute(silent, std::ptr::null()) })
 }

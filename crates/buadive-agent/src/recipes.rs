@@ -62,7 +62,7 @@ fn points(words: &[String]) -> bool {
     words.iter().any(|w| {
         matches!(w.as_str(), "isso" | "isto" | "esse" | "essa" | "este" | "esta" | "aquele" | "aquela" | "ele" | "ela" | "eles" | "elas" | "ali" | "aqui" | "la"
             | "dele" | "dela" | "nele" | "nela" | "desse" | "dessa" | "nesse" | "nessa" | "outro" | "outra" | "novo" | "mais" | "ultimo" | "ultima" | "anterior"
-            | "primeiro" | "primeira" | "segundo" | "segunda" | "this" | "that" | "it" | "hoje" | "agora" | "ontem" | "amanha" | "sim" | "nao")
+            | "primeiro" | "primeira" | "segundo" | "segunda" | "proximo" | "proxima" | "seguinte" | "nova" | "novas" | "novos" | "ultimos" | "ultimas" | "outros" | "outras" | "terceiro" | "terceira" | "quarto" | "quarta" | "quinto" | "quinta" | "recente" | "algum" | "alguma" | "qualquer" | "this" | "that" | "it" | "hoje" | "agora" | "ontem" | "amanha" | "sim" | "nao")
     })
 }
 
@@ -302,6 +302,8 @@ impl Recipes {
             json!({"steps": steps}).to_string()
         };
         self.with(|list| {
+            // Also for what was kept before these words counted.
+            if points(&words) { return None; }
             if let Some(r) = list.iter().rev().find(|r| r.exact && plain(&r.request) == words) {
                 return fits(&r.app, &r.steps[0]).then(|| Again { plan: write(&r.steps, &r.summary), adapted: false });
             }

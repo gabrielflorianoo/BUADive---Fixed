@@ -548,6 +548,12 @@ fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
     if let Some(n) = cmd.strip_prefix("volume to ").and_then(|n| n.parse::<u32>().ok()).filter(|n| *n <= 100) {
         return Some(("set_volume", json!({"to": n})));
     }
+    if let Some(n) = cmd.strip_prefix("volume by ").and_then(|n| n.parse::<i32>().ok()) {
+        return Some(("set_volume", json!({"by": n})));
+    }
+    if let Some(n) = cmd.strip_prefix("brightness by ").and_then(|n| n.parse::<i32>().ok()) {
+        return Some(("set_brightness", json!({"by": n})));
+    }
     if let Some(n) = cmd.strip_prefix("brightness to ").and_then(|n| n.parse::<u32>().ok()).filter(|n| *n <= 100) {
         return Some(("set_brightness", json!({"to": n})));
     }
@@ -1526,7 +1532,8 @@ mod tests {
     fn the_brightness_and_the_lock_need_no_model() {
         for (say, tool, args) in [
             ("Aumenta o brilho", "set_brightness", json!({"by": 20})), ("Abaixa um pouco o brilho da tela", "set_brightness", json!({"by": -10})), ("Coloca o brilho em 40%", "set_brightness", json!({"to": 40})),
-            ("Brilho no máximo", "set_brightness", json!({"to": 100})), ("Bloqueia a tela", "lock_screen", json!({})),
+            ("Brilho no máximo", "set_brightness", json!({"to": 100})), ("Aumenta o volume em 10", "set_volume", json!({"by": 10})), ("Diminui o volume em 20", "set_volume", json!({"by": -20})),
+            ("Diminui o brilho em 10", "set_brightness", json!({"by": -10})), ("Coloca o volume em 10", "set_volume", json!({"to": 10})), ("Bloqueia a tela", "lock_screen", json!({})),
         ] {
             let l = early_launch(&buadive_core::SteerEvent::voice_final(say, 4), None).unwrap();
             assert_eq!((l.tool, &l.args), (tool, &args), "{say}");
