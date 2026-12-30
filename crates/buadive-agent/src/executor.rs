@@ -156,7 +156,14 @@ impl ToolExecutor {
     async fn type_at_once(&self, window: isize, text: &str) -> bool {
         // Of a very long text only the beginning is read, and where the same words are there already
         // nothing would seem to change.
-        let Some(before) = self.uia.focused_text().await.filter(|b| b.len() < 50_000 && !crate::proof::holds(b, text)) else { return false };
+        // A field in a page that was only just clicked needs a moment to be the one with the focus.
+        let mut before = None;
+        for wait in [0, 30, 60, 90] {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            before = self.uia.focused_text().await;
+            if before.is_some() { break; }
+        }
+        let Some(before) = before.filter(|b| b.len() < 50_000 && !crate::proof::holds(b, text)) else { return false };
         let Some(kept) = buadive_cursor::clipboard_keep() else { return false };
         let Ok(lent) = buadive_cursor::clipboard_lend_text(text) else {
             buadive_cursor::clipboard_give_back(kept, None);
