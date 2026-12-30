@@ -256,7 +256,7 @@ pub(crate) async fn settle(hwnd: isize, before: Option<&ScreenPrint>, reacts: Du
     let Some(mut last) = ScreenPrint::capture(hwnd) else { return false };
     let (started, mut still, mut moved) = (Instant::now(), 0, false);
     let mut reacted = before.is_none_or(|b| b.hwnd != hwnd || b.changed_tiles(&last) & !under_bar(&last) != 0);
-    while (still < STILL_TIMES || !reacted && started.elapsed() < reacts) && started.elapsed() < STILL_LIMIT {
+    while (still < STILL_TIMES || !reacted && started.elapsed() < reacts) && started.elapsed() < STILL_LIMIT.max(reacts) {
         tokio::time::sleep(STILL_EVERY).await;
         let Some(now) = ScreenPrint::capture(hwnd) else { break };
         let changed = now.changed_tiles(&last) & !under_bar(&now);

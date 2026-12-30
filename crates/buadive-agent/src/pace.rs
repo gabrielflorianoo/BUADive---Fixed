@@ -164,6 +164,15 @@ pub(crate) fn runs_on(snap: &UiSnapshot, now: &PlannedStep, next: &PlannedStep) 
     stays && a.id != b.id && plain(&a.name) != plain(&b.name) && b.is_enabled && harmless(a) && harmless(b)
 }
 
+/// How long to wait on this computer for what takes `usual` on a quick one. An old one needs three
+/// times as long to read a window, and just as long to open a menu. Pressing the button again
+/// because nothing seemed to happen would close the menu that was about to open.
+pub(crate) fn unhurried(usual: Duration, read: Option<&UiSnapshot>) -> Duration {
+    /// Reading a full page takes this long on the computers that the times were measured on.
+    const QUICK: f64 = 110.0;
+    usual.mul_f64((read.map_or(0, |s| s.captured_ms) as f64 / QUICK).clamp(1.0, 3.0))
+}
+
 /// Whether the next step is for something that this one still has to bring up, like the entry of a
 /// menu. Then there is nothing to look at before that is there, and it is waited for in any case.
 pub(crate) fn brings_up(snap: &UiSnapshot, now: &PlannedStep, next: &PlannedStep) -> bool {
@@ -331,6 +340,15 @@ mod tests {
         assert!(!brings_up(&snap, &click("More actions"), &step("click", json!({"id": "e2"}))));
         assert!(!brings_up(&snap, &click("More actions"), &step("click", json!({"name": "Rename", "if_there": true}))));
         assert!(!brings_up(&snap, &step("open_url", json!({"url": "x"})), &click("Rename")), "opening has its own wait");
+    }
+
+    #[test]
+    fn a_slow_computer_gets_more_time() {
+        let read = |ms| UiSnapshot { captured_ms: ms, ..Default::default() };
+        let half = Duration::from_millis(500);
+        assert_eq!((unhurried(half, None), unhurried(half, Some(&read(60)))), (half, half));
+        assert_eq!(unhurried(half, Some(&read(220))), half * 2);
+        assert_eq!(unhurried(half, Some(&read(4_000))), half * 3, "one long reading says little");
     }
 
     #[test]

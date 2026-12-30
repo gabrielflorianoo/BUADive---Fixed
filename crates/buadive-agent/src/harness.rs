@@ -245,6 +245,7 @@ impl AgentHarness {
         let patience = if known.is_some_and(buadive_uia::view::is_mute) && !opened { Duration::from_millis(if unseen { 700 } else { 400 }) } else { crate::pace::patience(opened) };
         let mut fresh: Option<Box<UiSnapshot>> = None;
         let (mut helped, mut reads_picture) = (false, false);
+        let opens_within = crate::pace::unhurried(crate::pace::OPENS_WITHIN, known);
         let mut near: Option<(String, Instant)> = None;
         // What was not there before the step comes with a change of the picture.
         let mut looked = looked_like.filter(|_| unseen && known.is_some_and(|k| aim.is_some_and(|a| !crate::pace::is_there(k, a, false))));
@@ -265,7 +266,7 @@ impl AgentHarness {
                 if let Some((name, _)) = near.take_if(|(_, since)| since.elapsed() >= crate::pace::MEANT_HOLDS) {
                     return Watched::Meant(name, fresh);
                 }
-                if !helped && begun.elapsed() >= crate::pace::OPENS_WITHIN {
+                if !helped && begun.elapsed() >= opens_within {
                     helped = true;
                     self.open_another_way(pressed, snap).await;
                 }
@@ -290,7 +291,7 @@ impl AgentHarness {
                     // The list is read again as soon as something moves, and else now and then.
                     let paused = Instant::now();
                     let most = if near.is_some() { crate::pace::MEANT_HOLDS }
-                        else if !helped && pressed.is_some() { crate::pace::OPENS_WITHIN.saturating_sub(begun.elapsed()).clamp(Duration::from_millis(90), Duration::from_millis(360)) }
+                        else if !helped && pressed.is_some() { opens_within.saturating_sub(begun.elapsed()).clamp(Duration::from_millis(90), Duration::from_millis(360)) }
                         else { Duration::from_millis(360) };
                     while (fresh.is_some() || looked.is_some()) && paused.elapsed() < most {
                         tokio::time::sleep(Duration::from_millis(if fresh.is_some() { 45 } else { 25 })).await;
@@ -1887,7 +1888,7 @@ impl AgentHarness {
                             (r.left, r.bottom - 40, r.left + r.width() / 2, r.bottom)
                         });
                         let ignore: Vec<_> = button.into_iter().chain(corner).collect();
-                        (buadive_cursor::window_title(print.hwnd), print, ignore, switches)
+                        (buadive_cursor::window_title(print.hwnd), print, ignore, switches, crate::pace::unhurried(crate::eye::REACTS, last_snap.as_ref()))
                     });
                     closed += closes;
                     // While this opens, the second AI plans what comes after it.
@@ -1998,8 +1999,8 @@ impl AgentHarness {
                                 final_summary = "Cancelled by user.".into();
                                 break;
                             }
-                            if let Some((title, before, ignore, switches)) = &before_click {
-                                let reaction = crate::eye::reacts(before, title, ignore, crate::eye::REACTS).await;
+                            if let Some((title, before, ignore, switches, patience)) = &before_click {
+                                let reaction = crate::eye::reacts(before, title, ignore, *patience).await;
                                 if reaction == crate::eye::Reaction::No || reaction == crate::eye::Reaction::Itself && !switches {
                                     self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision, "The click changed nothing else, asking the model", &last_action_report));
                                     last_action_report.push_str(if reaction == crate::eye::Reaction::No {
@@ -2235,7 +2236,9 @@ impl AgentHarness {
                 // The last step was watched until it came to rest. What comes later is asked about again.
                 let mut moved = false;
                 if waits || row || !std::mem::take(&mut rested) {
-                    moved = crate::eye::settle(hwnd, pictures.last(), if waits { crate::eye::REACTS } else if row { ROW_REACTS } else { soon }).await;
+                    // Clicking the title of a row that was only slow does no harm. A menu would close.
+                    let patience = if waits { crate::pace::unhurried(crate::eye::REACTS, last_snap.as_ref()) } else if row { ROW_REACTS } else { soon };
+                    moved = crate::eye::settle(hwnd, pictures.last(), patience).await;
                     if moved {
                         if let Some(fresh) = self.executor.look().await { last_snap = Some(fresh); }
                     }
