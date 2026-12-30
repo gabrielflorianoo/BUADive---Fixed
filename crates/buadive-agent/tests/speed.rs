@@ -114,11 +114,12 @@ async fn a_long_text_is_written_at_once() {
     buadive_cursor::clipboard_write_text("copied before").unwrap();
     let out = desk.ask("Escreva o texto combinado na nota", None).await;
     let sum = long().encode_utf16().fold(0u32, |s, c| (s * 31 + u32::from(c)) % 99_991);
+    // The browser changes the title of its window a moment later.
+    tokio::time::sleep(Duration::from_millis(900)).await;
     let title = desk.hit();
     eprintln!("[MEASURED] {} letters into a page in {} ms, {title}", long().encode_utf16().count(), took(&out));
     assert_eq!(title, format!("{}-{sum}", long().encode_utf16().count()));
     assert!(took(&out) < 900, "letter by letter");
-    tokio::time::sleep(Duration::from_millis(900)).await;
     assert!(buadive_cursor::clipboard_holds_text("copied before"), "the clipboard is as it was");
 
     let mut notepad = std::process::Command::new("notepad").spawn().unwrap();

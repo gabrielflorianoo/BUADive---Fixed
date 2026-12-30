@@ -147,7 +147,7 @@ fn switch_wait(tool: &str, args: &Value, on_shell: bool, from_start: bool, in_br
 }
 
 /// Texts from this length on are put in as a whole. Letter by letter took up to 2.8 seconds in a
-/// real session, and in a page that was busy up to 21 letters of 877 got lost.
+/// real session.
 const AT_ONCE: usize = 40;
 
 impl ToolExecutor {
