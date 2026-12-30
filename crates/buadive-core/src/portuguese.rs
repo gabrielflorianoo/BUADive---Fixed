@@ -543,7 +543,39 @@ pub fn may_act_early(partial: &str) -> bool {
     })
 }
 
+/// Where a condition begins: "quando o download terminar, abre a pasta". What follows waits for it,
+/// so none of it may run by itself.
+pub fn condition_at(text: &str) -> Option<usize> {
+    const BEFORE: &[&str] = &["jarvis", "bua", "dive", "ai", "ei", "entao", "mas", "por", "favor", "ah", "olha"];
+    // "Se inscreve no canal" asks for something right away.
+    const REFLEXIVE: &[&str] = &["inscreve", "inscreva", "cadastra", "cadastre", "loga", "logue", "registra", "registre", "conecta", "conecte", "junta", "junte"];
+    let all: Vec<(usize, String, bool)> = text.split_whitespace()
+        .map(|w| (w.as_ptr() as usize - text.as_ptr() as usize, fold(&w.to_lowercase()).chars().filter(|c| c.is_alphanumeric()).collect(), w.ends_with([',', ';', '.', '!', '?'])))
+        .collect();
+    let word = |i: usize| all.get(i).map_or("", |w| w.1.as_str());
+    (0..all.len()).find(|&i| {
+        let starts = i == 0 || all[i - 1].2 || JOINERS.contains(&word(i - 1)) || all[..i].iter().all(|w| BEFORE.contains(&w.1.as_str()));
+        let condition = match word(i) {
+            "quando" | "caso" => true,
+            "se" => !REFLEXIVE.contains(&word(i + 1)),
+            "assim" | "logo" => word(i + 1) == "que",
+            "depois" => word(i + 1) == "que",
+            _ => false,
+        };
+        starts && condition
+    }).map(|i| all[i].0)
+}
+
 fn split(text: &str) -> Vec<String> {
+    if let Some(at) = condition_at(text) {
+        let mut head: Vec<&str> = text[..at].split_whitespace().collect();
+        while head.last().is_some_and(|w| JOINERS.contains(&fold(&w.to_lowercase()).trim_end_matches([',', ';', '.']))) {
+            head.pop();
+        }
+        let mut out = split(&head.join(" "));
+        out.push(text[at..].trim().to_string());
+        return out;
+    }
     // Commas from the final transcript separate instructions too. Live text has none.
     let mut out: Vec<String> = Vec::new();
     let mut site = None;
@@ -558,7 +590,8 @@ fn split(text: &str) -> Vec<String> {
             let step = rest.slice(0, end);
             rest = rest.slice(next, rest.plain.len());
             // "Jarvis," and "por favor" are no steps.
-            if step.is_filler() {
+            // "Eu quero", before "abrir o Chrome".
+            if step.is_filler() || step.plain.iter().all(|w| matches!(w.as_str(), "eu" | "quero" | "queria" | "preciso" | "voce" | "pode" | "que" | "gostaria" | "de")) {
                 continue;
             }
             // "Abre o WhatsApp e o Twitter": one verb for both.

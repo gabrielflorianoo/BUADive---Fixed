@@ -6,6 +6,8 @@
 
 **A Ultra Fast Computer Use Agent For Windows, built in RUST.**
 
+Original project by [Ali Sharjeel](https://github.com/AliSharjeell/BUADive) ([MIT License](LICENSE)). This is a modified version.
+
 **Completely free to use with your existing subscriptions.** BUA Dive adds no subscription fee or per-task charge.
 
 Speak while it works. Change your mind mid-task. See every move.

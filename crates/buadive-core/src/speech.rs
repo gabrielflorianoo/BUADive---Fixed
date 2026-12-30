@@ -101,11 +101,14 @@ pub fn parts(text: &str) -> Vec<Part> {
             // Live speech has no commas: "abre o Discord entra no servidor". Only verbs that hardly
             // follow a name, and never after a word that ties them to what came before.
             let so_far = slice(starts[starts.len() - 1], i);
-            let bare = matches!(word(i), "entra" | "procura" | "pesquisa" | "clica") && i >= 3 && order(&so_far)
-                && !matches!(word(i - 1), "o" | "a" | "os" | "as" | "um" | "uma" | "de" | "do" | "da" | "no" | "na" | "em" | "que" | "para" | "pra" | "nao" | "se" | "quando" | "me" | "eu" | "voce" | "ele" | "ela" | "onde" | "como" | "de" | "minha" | "meu" | "essa" | "esse" | "nova" | "uma")
-                && !(starts[starts.len() - 1]..i).any(|k| matches!(word(k), "dizendo" | "falando" | "escreve" | "escreva" | "digita" | "digite" | "manda" | "mande" | "que" | "quando" | "se"));
+            let bare = matches!(word(i), "entra" | "procura" | "pesquisa" | "clica" | "escreve" | "digita" | "desenha" | "abre" | "fecha" | "pinta") && i >= 3 && order(&so_far)
+                && !matches!(word(i - 1), "o" | "a" | "os" | "as" | "um" | "uma" | "de" | "do" | "da" | "no" | "na" | "em" | "que" | "para" | "pra" | "nao" | "se" | "quando" | "me" | "eu" | "voce" | "ele" | "ela" | "onde" | "como" | "quem" | "minha" | "meu" | "essa" | "esse" | "nova")
+                && !(starts[starts.len() - 1]..i).any(|k| matches!(word(k), "dizendo" | "falando" | "escreve" | "escreva" | "digita" | "digite" | "manda" | "mande" | "que" | "quando" | "se" | "como" | "onde" | "quem"));
             (sentence && !is_fragment(&rest.spoken()) || before.ends_with(',') && (order(&rest) || question(&rest)) || bare).then_some(i)
         };
+        // "Quando terminar, abre a pasta" is one part: the order waits for the condition.
+        let current = slice(starts[starts.len() - 1], i).spoken();
+        let start = start.filter(|_| before.ends_with(['.', '?', '!', '…']) || crate::portuguese::condition_at(&current).is_none());
         // What came before must say something: "Jarvis, abra" is one part.
         if let Some(start) = start.filter(|_| !slice(starts[starts.len() - 1], i).is_filler()) {
             starts.push(start);
@@ -147,6 +150,10 @@ fn order(words: &Words) -> bool {
     let skip = usize::from(words.plain.first().is_some_and(|w| w == "primeiro") && words.plain.len() > 1);
     let word = |i: usize| words.plain.get(i + skip).map(String::as_str).unwrap_or_default();
     let first = word(0);
+    // "Me abre o Steam", "me manda": the "me" comes first.
+    if first == "me" && (NEXT_STEP.contains(&word(1)) && !matches!(word(1), "me" | "depois" | "ve" | "entre") || ORDERS.contains(&word(1))) {
+        return true;
+    }
     // "Me" before a verb: "me mostra".
     (NEXT_STEP.contains(&first) && !matches!(first, "me" | "depois" | "ve" | "entre")) || ORDERS.contains(&first)
         || first == "entre" && matches!(word(1), "no" | "na" | "em")
@@ -1039,5 +1046,34 @@ mod live_splitting {
         for one in ["abre a minha pesquisa", "escreve o João entra hoje", "abre o site onde se procura emprego", "me avisa quando o João entra no servidor", "abre o campo de pesquisa"] {
             assert_eq!(split(one).len(), 1, "{one}");
         }
+    }
+}
+
+#[cfg(test)]
+mod live_conditions {
+    fn texts(t: &str) -> Vec<String> {
+        super::parts(t).into_iter().map(|p| p.text).collect()
+    }
+
+    #[test]
+    fn nothing_after_a_condition_runs_by_itself() {
+        use crate::portuguese::{settled_steps, steps};
+        for t in ["quando o download terminar abre a pasta", "quando o download terminar, abre a pasta", "se o discord estiver aberto, fecha o discord"] {
+            assert_eq!(texts(t).len(), 1, "{t}: {:?}", texts(t));
+            assert_eq!(steps(t).len(), 1, "{t}: {:?}", steps(t));
+        }
+        assert_eq!(steps("abre o youtube e quando o vídeo acabar fecha a aba"), ["abre o youtube", "quando o vídeo acabar fecha a aba"]);
+        assert_eq!(settled_steps("quando o download terminar abre a pasta e"), Vec::<String>::new());
+        assert_eq!(crate::portuguese::condition_at("entra no canal e se inscreve"), None);
+    }
+
+    #[test]
+    fn orders_said_in_one_breath_are_apart() {
+        assert_eq!(texts("abre o bloco de notas escreve bom dia"), ["abre o bloco de notas", "escreve bom dia"]);
+        assert_eq!(texts("abre o paint desenha uma casa pinta de vermelho"), ["abre o paint", "desenha uma casa", "pinta de vermelho"]);
+        assert_eq!(texts("pesquisa como desenha um gato").len(), 1);
+        assert_eq!(texts("pesquisa quem pinta paredes").len(), 1);
+        assert!(super::parts("me abre o steam por favor").iter().all(|p| p.asks));
+        assert_eq!(crate::portuguese::steps("eu quero abrir o chrome e entrar no gmail"), ["abrir o chrome", "entrar no gmail"]);
     }
 }
