@@ -17,21 +17,24 @@ const NO_PATTERNS: &[UIA_PROPERTY_ID] = &[
     UIA_NamePropertyId, UIA_ControlTypePropertyId, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_HasKeyboardFocusPropertyId,
 ];
 
+fn small() -> bool { std::env::var("SMALL").is_ok() }
+
 #[test]
 #[ignore = "Opens Edge"]
 fn ways_to_read_a_page() {
     let mut html = String::from("<!doctype html><meta charset=utf-8><title>Reading test</title><style>body{margin:0;font:13px sans-serif}nav{position:fixed;left:0;top:0;width:220px}main{margin-left:230px}.r{display:flex;gap:12px;padding:3px}</style><nav>");
-    for i in 0..40 { html += &format!("<div><div><span><a href='#{i}'>Menu entry {i}</a></span></div></div>"); }
-    html += "</nav><main>";
-    for i in 0..300 { html += &format!("<div class=r><div><div><a href='#r{i}'>Run {i}: fix the build</a></div></div><div><span>main</span><span> · {i} minutes ago</span></div><div><button>Cancel run {i}</button><button aria-label='More for {i}'>…</button><input type=checkbox aria-label='Pick {i}'></div></div>"); }
-    html += "</main>";
+    if small() { html = "<!doctype html><title>Reading test</title><button>Settings</button><button>Open report</button><a href='#'>Your profile</a><p>Nothing here yet.</p>".into(); }
+    for i in 0..if small() { 0 } else { 40 } { html += &format!("<div><div><span><a href='#{i}'>Menu entry {i}</a></span></div></div>"); }
+    if !small() { html += "</nav><main>"; }
+    for i in 0..if small() { 0 } else { 300 } { html += &format!("<div class=r><div><div><a href='#r{i}'>Run {i}: fix the build</a></div></div><div><span>main</span><span> · {i} minutes ago</span></div><div><button>Cancel run {i}</button><button aria-label='More for {i}'>…</button><input type=checkbox aria-label='Pick {i}'></div></div>"); }
+    if !small() { html += "</main>"; }
     let dir = std::env::temp_dir().join("bua-reading");
     let _ = std::fs::create_dir_all(&dir);
     let file = dir.join("page.html");
     std::fs::write(&file, html).unwrap();
     let edge = [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"].into_iter().find(|p| std::path::Path::new(p).exists()).unwrap();
     let mut child = std::process::Command::new(edge).args([&format!("--user-data-dir={}", dir.join("edge").display()), "--no-first-run", "--no-default-browser-check", "--disable-sync", "--force-renderer-accessibility",
-        "--window-position=0,0", "--window-size=1366,728", "--new-window", &format!("file:///{}", file.display().to_string().replace('\\', "/"))]).spawn().unwrap();
+        "--window-position=0,0", "--window-size=1366,728", &if small() { format!("--app=file:///{}", file.display().to_string().replace('\\', "/")) } else { format!("file:///{}", file.display().to_string().replace('\\', "/")) }]).spawn().unwrap();
     let engine = buadive_uia::UiaEngine::start().unwrap();
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let mut hwnd = 0isize;
