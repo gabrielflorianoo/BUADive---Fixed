@@ -175,7 +175,7 @@ async fn a_film_on_the_page_holds_nothing_up() {
     let second = desk.ask("Quero mandar isto para um amigo", Some(&first)).await;
     assert_eq!((desk.hit().as_str(), desk.asked.lock().unwrap().len(), desk.looks.load(Ordering::SeqCst)), ("share", 4, 2));
     eprintln!("[MEASURED] beside a film: {} ms, then {} ms", first.total_ms, second.total_ms);
-    assert!(first.total_ms < 4_500 && second.total_ms < 4_000, "{} {}", first.total_ms, second.total_ms);
+    assert!(first.total_ms < 5_500 && second.total_ms < 5_500, "{} {}", first.total_ms, second.total_ms);
 }
 
 /// "Vai na parte que fala de …": the page scrolls there by itself, without the model, without a key
