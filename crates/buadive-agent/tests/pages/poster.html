@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><title>HIT 0 ready</title>
+<style>body{margin:0;background:#202225;overflow:hidden}</style><canvas id="c" width="960" height="640"></canvas>
+<script>
+// A picture with text in it, as a game draws its menu. No element has a name.
+const g=c.getContext('2d');let hits=0;g.fillStyle='#202225';g.fillRect(0,0,960,640);
+const b=(t,x,y)=>{g.fillStyle='#3a6ea5';g.fillRect(x,y,220,52);g.fillStyle='#fff';g.font='20px Segoe UI';g.fillText(t,x+24,y+33)};
+b('Start Game',120,120);b('Load Game',120,200);b('Settings',120,280);
+g.fillStyle='#ddd';g.font='15px Segoe UI';g.fillText('Preview at paineis-solares-7d07c8d1.example.app',420,420);
+c.onclick=e=>{const x=e.offsetX,y=e.offsetY;document.title='HIT '+(++hits)+' '+(x>120&&x<340&&y>120&&y<172?'start':x>120&&x<340&&y>200&&y<252?'load':'nothing')};
+</script>

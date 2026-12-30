@@ -387,6 +387,13 @@ pub(crate) fn window_pixels(left: i32, top: i32, width: i32, height: i32) -> Opt
     Some(bgra)
 }
 
+/// Part of the screen in `out_w` x `out_h` pixels, without BUA Dive's own bar and texts.
+pub(crate) fn area_pixels(left: i32, top: i32, width: i32, height: i32, out_w: i32, out_h: i32) -> Option<Vec<u8>> {
+    let mut bgra = capture_scaled_bgra(None, left, top, width, height, out_w, out_h).ok()?;
+    clear_own(&mut bgra, None, (left, top, width, height), (out_w, out_h));
+    Some(bgra)
+}
+
 /// Puts the window's own content where BUA Dive's bar or text covers it.
 fn clear_own(bgra: &mut [u8], window: Option<HWND>, (left, top, width, height): (i32, i32, i32, i32), out: (i32, i32)) {
     let covers: Vec<_> = crate::own::now().into_iter().filter(|(l, t, r, b)| *l < left + width && *r > left && *t < top + height && *b > top).collect();

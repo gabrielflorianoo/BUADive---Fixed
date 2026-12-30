@@ -213,6 +213,27 @@ async fn a_long_page_is_read_without_scrolling() {
     assert_eq!(desk.asked.lock().unwrap().len(), 1);
 }
 
+/// Text that is only in a picture: it can be clicked by name, and small print is read exactly.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens Edge"]
+async fn words_in_a_picture_can_be_read_and_clicked() {
+    if !buadive_cursor::ocr::available() {
+        eprintln!("[SKIPPED] this Windows has no text reader");
+        return;
+    }
+    let desk = desk_on("poster", "poster", |n, prompt| match n {
+        0 => plan(&[step("click", json!({"name": "Load Game"})), step("done", json!({"summary": "Carreguei."}))]),
+        _ => json!({"done": if prompt.contains("7d07c8d1") { "paineis-solares-7d07c8d1.example.app" } else { "Não consigo ler." }}).to_string(),
+    }).await;
+    let begun = std::time::Instant::now();
+    let lines = buadive_cursor::ocr::read_window();
+    eprintln!("[MEASURED] read {} lines in the picture in {:?}: {:?}", lines.len(), begun.elapsed(), lines.iter().map(|l| l.text()).collect::<Vec<_>>());
+    let first = desk.ask("clique em carregar jogo", None).await;
+    assert_eq!((desk.hit().as_str(), desk.asked.lock().unwrap().len()), ("load", 1));
+    let out = desk.ask("Nessa imagem, qual é o endereço?", Some(&first)).await;
+    assert!(out.summary.contains("7d07c8d1"), "{}", out.summary);
+}
+
 /// A row that does nothing: its title is clicked, and the model is only asked to look.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "Opens Edge"]

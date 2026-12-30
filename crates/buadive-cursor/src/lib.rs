@@ -5,6 +5,7 @@ pub mod cv_watch;
 pub mod input;
 pub mod lens;
 pub mod notch;
+pub mod ocr;
 pub mod overlay;
 pub mod own;
 pub mod reply;

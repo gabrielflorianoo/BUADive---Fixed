@@ -21,6 +21,30 @@ pub(crate) fn wants_reading(request: &str) -> bool {
         || speech::parts(request).iter().any(|p| p.asks && fold(&p.text.to_lowercase()).starts_with("o que"))
 }
 
+/// The request is about something that is only in a picture, as far as its words tell.
+pub(crate) fn about_a_picture(request: &str) -> bool {
+    words(request).iter().any(|w| ["imagem", "imagen", "foto", "print", "screenshot", "captura", "figura", "desenho", "image", "picture", "photo", "meme", "qr", "legenda"].iter().any(|p| w.starts_with(p)))
+}
+
+/// What Windows read in the picture of the screen and nothing else on the list says, with places.
+pub(crate) fn only_in_pictures(lines: &[buadive_cursor::ocr::Line], snap: &buadive_uia::UiSnapshot, most: usize) -> String {
+    let known: Vec<String> = snap.nodes.iter().flat_map(|n| [Some(n.name.as_str()), n.value.as_deref()]).flatten()
+        .map(|t| words(t).concat()).filter(|t| !t.is_empty()).collect();
+    let mut out = String::new();
+    for line in lines {
+        let text = line.text();
+        let bare = words(&text).concat();
+        if bare.chars().count() < 2 || known.iter().any(|k| k.contains(&bare) || bare.chars().count() > 8 && k.chars().count() > 5 && bare.contains(k.as_str()) && k.len() * 10 >= bare.len() * 7) {
+            continue;
+        }
+        let (x, y) = line.center();
+        let row = format!("\"{}\" @({x},{y})\n", text.replace('"', "'"));
+        if out.len() + row.len() > most { break; }
+        out += &row;
+    }
+    out
+}
+
 fn words(text: &str) -> Vec<String> {
     fold(&text.to_lowercase()).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect()
 }
@@ -154,6 +178,17 @@ mod tests {
         assert_eq!(relevant(&short, "o que diz aqui?", "", 500), "Título | Só isto.");
         let said = relevant(&page(), "xadrez medieval", "", 400);
         assert!(said.starts_with("Skip to main content | Sign in") || said.starts_with("Result number"), "{said}");
+    }
+
+    #[test]
+    fn only_what_the_list_does_not_say_comes_from_the_picture() {
+        use buadive_cursor::ocr::Line;
+        let line = |t: &str, y: i32| Line { words: t.split(' ').enumerate().map(|(i, w)| (w.to_string(), (i as i32 * 60, y, i as i32 * 60 + 50, y + 20))).collect() };
+        let node = |n: &str| buadive_uia::UiNode { role: "btn".into(), name: n.into(), ..Default::default() };
+        let snap = buadive_uia::UiSnapshot { nodes: vec![node("Direct Messages"), node("Start Voice Call")], ..Default::default() };
+        let said = only_in_pictures(&[line("Direct Messages", 0), line("my-site-7d07c8d1c.vercel.app", 50), line("Start Voice Cal", 90), line("|", 95), line("Reverb 40%", 120)], &snap, 500);
+        assert_eq!(said, "\"my-site-7d07c8d1c.vercel.app\" @(25,60)\n\"Reverb 40%\" @(55,130)\n");
+        assert!(about_a_picture("Nessa imagem tem o endereço do site") && !about_a_picture("Abra o Discord"));
     }
 
     #[test]
