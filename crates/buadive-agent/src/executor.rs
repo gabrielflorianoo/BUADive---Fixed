@@ -147,8 +147,8 @@ fn switch_wait(tool: &str, args: &Value, on_shell: bool, from_start: bool, in_br
 }
 
 /// Texts from this length on are put in as a whole. Letter by letter took up to 2.8 seconds in a
-/// real session, and in a page that was busy three letters of 877 got lost.
-const AT_ONCE: usize = 80;
+/// real session, and in a page that was busy up to 21 letters of 877 got lost.
+const AT_ONCE: usize = 40;
 
 impl ToolExecutor {
     /// Writes a long text with one paste and gives the clipboard back. False if nothing arrived,
@@ -1050,7 +1050,10 @@ impl ToolExecutor {
                 let press_enter = args.get("press_enter").and_then(|v| v.as_bool()).unwrap_or(false);
 
                 summary = format!("Typing \"{}\"", short_label(text, 18));
-                let matched_node = last_snap.and_then(|s| s.find_node(id, name));
+                // The label beside a field has the same name, and it comes first.
+                let is_field = |n: &&UiNode| matches!(n.role.as_str(), "edit" | "combo" | "doc");
+                let called = |n: &&UiNode| name.is_some_and(|name| n.name.trim().eq_ignore_ascii_case(name.trim()));
+                let matched_node = last_snap.and_then(|s| s.nodes.iter().find(|n| id.is_none() && is_field(n) && called(n)).or_else(|| s.find_node(id, name)));
 
                 let mut value_set = false;
                 if let Some(node) = matched_node {
@@ -1095,10 +1098,11 @@ impl ToolExecutor {
                         if text.is_empty() { send_hotkey("backspace")?; }
                     }
                     if !value_set && !text.is_empty() {
-                        let into = matched_node.or_else(|| last_snap?.nodes.iter().find(|n| n.has_focus));
+                        // A cell takes a text of several lines apart.
+                        let in_cell = matched_node.or_else(|| last_snap?.nodes.iter().find(|n| n.has_focus)).is_some_and(|n| matches!(n.role.as_str(), "item" | "cell"));
                         // A console asks before it takes several lines, and runs them one by one.
                         let console = last_snap.is_some_and(|s| ["windowsterminal", "cmd", "powershell", "pwsh", "conhost", "mintty"].iter().any(|p| s.window.process_name.to_ascii_lowercase().starts_with(p)));
-                        let at_once = text.chars().count() >= AT_ONCE && !console && into.is_some_and(|n| matches!(n.role.as_str(), "edit" | "doc" | "combo"));
+                        let at_once = text.chars().count() >= AT_ONCE && !console && !in_cell;
                         if !at_once || !self.type_at_once(window, text).await {
                             type_unicode_text(text)?;
                         }
