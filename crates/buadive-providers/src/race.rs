@@ -64,7 +64,8 @@ pub fn candidates(kind: &ProviderKind, all: &[String], in_use: &[&str]) -> Vec<S
 /// Asks each model the same question once, one after the other so that they don't slow each other
 /// down. `each` gets every result as soon as it is there.
 pub async fn compare(kind: &ProviderKind, byok: &ByokConfig, models: &[String], effort: ReasoningEffort, system: &str, each: impl Fn(Speed)) {
-    let client = WarmByokClient::new();
+    let mut client = WarmByokClient::new();
+    client.asks_twice = false;
     client.open_connection(kind, byok).await;
     for model in models {
         let req = TurnRequest { system_prompt: system.to_string(), prompt: QUESTION.to_string(), images: Vec::new(), model: model.clone(), effort, new_session: true };

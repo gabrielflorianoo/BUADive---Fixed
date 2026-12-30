@@ -1,3 +1,4 @@
+use crate::twice::{first_of_two, Waits};
 use crate::types::{TurnDelta, TurnRequest, TurnResponse};
 use anyhow::{anyhow, Result};
 use buadive_core::{ByokConfig, ProviderKind, ReasoningEffort};
@@ -30,6 +31,9 @@ pub struct WarmByokClient {
     used: std::sync::Mutex<Option<Instant>>,
     sessions: Arc<Mutex<HashMap<ProviderKind, ByokSession>>>,
     cancel_notify: Arc<Notify>,
+    waits: Waits,
+    /// Whether a question goes out again if its answer is late. Not when models are compared.
+    pub(crate) asks_twice: bool,
 }
 
 impl Default for WarmByokClient {
@@ -58,6 +62,8 @@ impl WarmByokClient {
             used: std::sync::Mutex::new(None),
             sessions: Arc::new(Mutex::new(HashMap::new())),
             cancel_notify: Arc::new(Notify::new()),
+            waits: Waits::default(),
+            asks_twice: true,
         }
     }
 
@@ -145,30 +151,32 @@ impl WarmByokClient {
             (entry.turns.clone(), entry.id.clone())
         };
 
-        let fut = async {
+        let (session, history) = (&session, &history);
+        let ask = |tx: mpsc::UnboundedSender<TurnDelta>, again: bool| async move {
+            // Under another name it may be answered by another server than the one that is stuck.
+            let session = if again { &new_id() } else { session };
+            let tx = Some(&tx);
             match kind {
-                ProviderKind::OpenAiByok => {
-                    self.send_openai(byok, &session, req, &history, delta_tx.as_ref()).await
-                }
+                ProviderKind::OpenAiByok => self.send_openai(byok, session, req, history, tx).await,
                 ProviderKind::OpenCodeGo => {
-                    self.send_openai_to(crate::opencode_go::BASE, crate::opencode_go::key(byok)?, &session, req, &history, delta_tx.as_ref()).await
+                    self.send_openai_to(crate::opencode_go::BASE, crate::opencode_go::key(byok)?, session, req, history, tx).await
                 }
-                ProviderKind::AnthropicByok => {
-                    self.send_anthropic(byok, req, &history, delta_tx.as_ref()).await
-                }
-                ProviderKind::GeminiByok => {
-                    self.send_gemini(byok, req, &history, delta_tx.as_ref()).await
-                }
+                ProviderKind::AnthropicByok => self.send_anthropic(byok, req, history, tx).await,
+                ProviderKind::GeminiByok => self.send_gemini(byok, req, history, tx).await,
                 _ => Err(anyhow!("not a BYOK provider")),
             }
         };
+        let quick = matches!(req.effort, ReasoningEffort::Off | ReasoningEffort::Low);
+        let late = if self.asks_twice { self.waits.late(&req.model, quick) } else { Duration::from_secs(600) };
 
         let cancel = self.cancel_notify.notified();
-        let (raw_text, thoughts) = tokio::select! {
+        let (answer, wait) = tokio::select! {
             biased;
             _ = cancel => return Err(anyhow!("BYOK request cancelled")),
-            res = fut => res?,
+            res = first_of_two(ask, delta_tx.as_ref(), late) => res,
         };
+        let (raw_text, thoughts) = answer?;
+        self.waits.add(&req.model, wait);
 
         // Persist compact multi-turn record for KV-cache & action memory on subsequent steps
         if !raw_text.trim().is_empty() {
@@ -759,6 +767,47 @@ mod tests {
         assert!(reqs[1].contains("First turn"));
         assert!(reqs[1].contains("step1"));
         assert!(reqs[1].contains("Second turn"));
+    }
+
+    /// The first question hangs. The second one is answered, and only that stays in the conversation.
+    #[tokio::test]
+    async fn a_question_that_hangs_is_asked_again() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log = Arc::clone(&seen);
+        tokio::spawn(async move {
+            for n in 0.. {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let log = Arc::clone(&log);
+                tokio::spawn(async move {
+                    let (mut asked, mut part) = (Vec::new(), [0u8; 4096]);
+                    // The body ends the request.
+                    while !asked.ends_with(b"}") {
+                        let read = sock.read(&mut part).await.unwrap_or(0);
+                        if read == 0 { break; }
+                        asked.extend_from_slice(&part[..read]);
+                    }
+                    log.lock().unwrap().push(String::from_utf8_lossy(&asked).into_owned());
+                    if n == 0 { tokio::time::sleep(Duration::from_secs(30)).await; }
+                    let body = format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"answer {n}\"}}}}]}}\n\ndata: [DONE]\n\n");
+                    let _ = sock.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+                });
+            }
+        });
+        let client = WarmByokClient::new();
+        for _ in 0..5 { client.waits.add("gpt-5.4-mini", Duration::from_millis(100)); }
+        let cfg = ByokConfig { openai_api_key: "sk-test".into(), openai_base_url: base, ..Default::default() };
+        let ask = |prompt: &str| TurnRequest { system_prompt: "SYS".into(), prompt: prompt.into(), images: vec![], model: "gpt-5.4-mini".into(), effort: ReasoningEffort::Low, new_session: false };
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let begun = Instant::now();
+        let first = client.send_turn(&ProviderKind::OpenAiByok, &cfg, &ask("Question A"), Some(tx)).await.unwrap();
+        assert_eq!(first.raw_text, "answer 1");
+        assert!(begun.elapsed() < Duration::from_secs(4), "{:?}", begun.elapsed());
+        assert!(matches!(rx.recv().await, Some(TurnDelta::Twice { second: true })));
+        assert_eq!(client.send_turn(&ProviderKind::OpenAiByok, &cfg, &ask("Question B"), None).await.unwrap().raw_text, "answer 2");
+        let seen = seen.lock().unwrap();
+        assert_eq!((seen.len(), seen[2].matches("Question A").count(), seen[2].matches("answer 1").count()), (3, 1, 1));
     }
 
     /// What the server has read already must come again letter for letter, or it reads it again.

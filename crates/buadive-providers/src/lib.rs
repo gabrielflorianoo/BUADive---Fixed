@@ -10,6 +10,7 @@ pub mod opencode_go;
 pub mod race;
 pub mod readiness;
 pub mod stream_parser;
+mod twice;
 pub mod types;
 
 pub use cli_runners::test_byok_connection;

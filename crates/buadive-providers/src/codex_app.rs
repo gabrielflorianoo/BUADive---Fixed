@@ -573,7 +573,7 @@ impl WarmCodexClient {
                     match &d {
                         TurnDelta::Thought(t) => thoughts.push_str(t),
                         TurnDelta::Text(t) => text.push_str(t),
-                        TurnDelta::Read { .. } => {}
+                        TurnDelta::Read { .. } | TurnDelta::Twice { .. } => {}
                     }
                     if let Some(ref ext) = delta_fwd {
                         let _ = ext.send(d);

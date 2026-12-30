@@ -74,6 +74,8 @@ pub enum TurnDelta {
     Text(String),
     /// Tokens of the question, and how many of them the server still had from the last one.
     Read { tokens: u64, known: u64 },
+    /// The answer was late, so the question went out twice. `second`: that one is heard now.
+    Twice { second: bool },
 }
 
 #[derive(Debug, Clone)]

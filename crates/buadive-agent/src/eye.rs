@@ -177,6 +177,12 @@ impl Pictures {
         self.seen.as_ref()
     }
 
+    /// Whether this window still looks like that.
+    pub(crate) fn shows_the_same(&self, hwnd: isize) -> bool {
+        self.seen.as_ref().zip(ScreenPrint::capture(hwnd).as_ref())
+            .is_some_and(|(a, b)| a.hwnd == b.hwnd && a.changed_tiles(b) & !under_bar(b) == 0)
+    }
+
     /// Next time, send one with small text readable even if nothing changed.
     pub(crate) fn ask_larger(&mut self) {
         self.sent = None;
