@@ -303,11 +303,23 @@ pub(crate) fn route(active: &SteerEvent, ev: &SteerEvent) -> Option<Change> {
     {
         return None;
     }
+    // "Procura um notebook" … "vê qual tem a melhor avaliação" is one request with a pause in it.
+    if builds_on(&text) {
+        return None;
+    }
     // Talk beside the work. It is heard, but the work goes on.
     if buadive_core::speech::is_remark(&ev.text) {
         return None;
     }
     Some(Change::Replace(ev.clone()))
+}
+
+/// Only makes sense after what was asked before: it picks from it or points back to it.
+fn builds_on(text: &str) -> bool {
+    const PICKS: &[&str] = &["vê qual", "veja qual", "ve qual", "me diz qual", "me fala qual", "escolhe ", "escolha ", "compara ", "compare ", "ordena ", "ordene ", "filtra ", "filtre ",
+        "pega o primeiro", "pega a primeira", "clica no primeiro", "clica na primeira", "clica no segundo", "clica na segunda", "abre o primeiro", "abre a primeira"];
+    PICKS.iter().any(|p| text.starts_with(p))
+        || text.split(|c: char| !c.is_alphanumeric()).any(|w| matches!(w, "dele" | "dela" | "deles" | "delas" | "disso" | "nele" | "nela" | "neles" | "nelas"))
 }
 
 /// "Também abre o Discord": one more thing, for after the request being worked on.
@@ -366,6 +378,17 @@ mod tests {
         assert!(matches!(route(&first, &voice(2, "Não abre o Discord")), Some(Change::Stop)));
         assert!(route(&voice(1, "abre o Discord e abre o YouTube"), &voice(2, "Não abre o YouTube")).is_none(), "the other one goes on");
         assert!(route(&first, &voice(2, "Não era esse")).is_none());
+    }
+
+    #[test]
+    fn what_builds_on_the_request_does_not_replace_it() {
+        let first = voice(1, "procura um notebook na Amazon");
+        for next in ["Vê qual tem a melhor avaliação", "Escolhe o mais barato", "Clica no primeiro", "Me diz qual o preço dele", "Compara os três"] {
+            assert!(route(&first, &voice(2, next)).is_none(), "{next}");
+        }
+        for new in ["Abre o Discord", "Fecha essa aba", "Pesquisa receitas de bolo"] {
+            assert!(matches!(route(&first, &voice(2, new)), Some(Change::Replace(_))), "{new}");
+        }
     }
 
     #[test]
