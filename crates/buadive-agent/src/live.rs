@@ -189,7 +189,7 @@ impl Live {
 
     /// What was understood so far and how far each part is, for the user to read while talking.
     pub(crate) fn checklist(&self) -> String {
-        self.parts.iter().filter(|p| p.asks && !p.draft).map(|p| {
+        let lines: Vec<String> = self.parts.iter().filter(|p| p.asks && !p.draft).map(|p| {
             let mut text: String = p.text.trim_end_matches(['.', ',']).chars().take(48).collect();
             if p.text.chars().count() > 48 { text.push('…'); }
             match p.state {
@@ -197,7 +197,15 @@ impl Live {
                 State::Held => format!("⏸ {text} (quando você terminar)"),
                 _ => format!("… {text}"),
             }
-        }).collect::<Vec<_>>().join("\n")
+        }).collect();
+        // The box shows one page: of a long list the newest steps count.
+        let mut from = lines.len();
+        let mut room = 220;
+        while from > 0 && lines[from - 1].chars().count() < room {
+            from -= 1;
+            room -= lines[from].chars().count() + 1;
+        }
+        lines[from..].join("\n")
     }
 
     /// For the model: what is already done.
@@ -291,6 +299,17 @@ mod tests {
             live.hear(&SteerEvent::part(p.text, so_far.clone(), i));
         }
         live
+    }
+
+    #[test]
+    fn of_a_long_list_the_newest_steps_are_shown() {
+        let mut live = Live::default();
+        for i in 0..12 {
+            let text = format!("abre a pasta de número {i} do projeto");
+            live.hear(&SteerEvent::part(text.clone(), text, i));
+        }
+        let list = live.checklist();
+        assert!(list.chars().count() <= 220 && list.ends_with("número 11 do projeto") && !list.contains("número 0 "), "{list}");
     }
 
     #[test]
