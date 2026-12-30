@@ -95,12 +95,21 @@ pub(crate) async fn first_of_two<F: Future<Output = Answer>>(
                 // The first problem is the one to tell about.
                 Err(e) if lost_too => return (Err(e), begun.elapsed()),
                 Err(e) => lost = Some(e),
-                answer => return (answer, begun.elapsed()),
+                // All of it came at once.
+                answer => {
+                    pass(TurnDelta::Twice { second: false });
+                    while let Ok(delta) = words.try_recv() { pass(delta); }
+                    return (answer, begun.elapsed());
+                }
             },
             answer = &mut two, if !lost_too => match (answer, lost.take()) {
                 (Err(_), Some(e)) => return (Err(e), begun.elapsed()),
                 (Err(_), None) => lost_too = true,
-                (answer, _) => return (answer, begun.elapsed()),
+                (answer, _) => {
+                    pass(TurnDelta::Twice { second: true });
+                    while let Ok(delta) = others.try_recv() { pass(delta); }
+                    return (answer, begun.elapsed());
+                }
             },
         }
     }

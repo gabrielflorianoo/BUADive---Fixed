@@ -807,7 +807,7 @@ mod tests {
         assert!(matches!(rx.recv().await, Some(TurnDelta::Twice { second: true })));
         assert_eq!(client.send_turn(&ProviderKind::OpenAiByok, &cfg, &ask("Question B"), None).await.unwrap().raw_text, "answer 2");
         let seen = seen.lock().unwrap();
-        assert_eq!((seen.len(), seen[2].matches("Question A").count(), seen[2].matches("answer 1").count()), (3, 1, 1));
+        assert_eq!((seen.len(), seen[2].matches("Question A").count(), seen[2].matches("answer 1").count()), (3, 1, 1), "{seen:#?}");
     }
 
     /// What the server has read already must come again letter for letter, or it reads it again.
