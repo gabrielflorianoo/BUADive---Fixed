@@ -17,7 +17,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3, VK_NUMPAD4, VK_NUMPAD5, VK_NUMPAD6,
     VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9, VK_OEM_1, VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5,
     VK_OEM_6, VK_OEM_7, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_PRIOR,
-    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_SUBTRACT, VK_TAB, VK_UP, VK_VOLUME_DOWN,
+    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SNAPSHOT, VK_SPACE, VK_SUBTRACT, VK_TAB, VK_UP, VK_VOLUME_DOWN,
     VK_VOLUME_MUTE, VK_VOLUME_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -1548,6 +1548,7 @@ fn parse_vk(key: &str) -> Option<VIRTUAL_KEY> {
         "tab" => Some(VK_TAB),
         "esc" | "escape" => Some(VK_ESCAPE),
         "space" => Some(VK_SPACE),
+        "printscreen" | "prtsc" | "prtscn" | "print" => Some(VK_SNAPSHOT),
         "backspace" | "bksp" => Some(VK_BACK),
         "ins" | "insert" => Some(VK_INSERT),
         "del" | "delete" => Some(VK_DELETE),

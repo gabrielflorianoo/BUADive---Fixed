@@ -396,7 +396,8 @@ pub fn canonical(text: &str) -> Option<String> {
             return Some(format!("{english}{name}"));
         }
     }
-    let rest = words.after(OPEN)?.without_again().without_state();
+    // "Vai pro Discord" is often written "vai por Discord". "Vai por ali" is not a program.
+    let rest = words.after(OPEN).or_else(|| words.after(&["vai por", "va por"]).filter(|r| is_known(&r.plain())))?.without_again().without_state();
     if rest.has_next_step() || rest.plain.iter().any(|w| w == "e") {
         return None;
     }
@@ -812,6 +813,9 @@ fn shortcut(plain: &str) -> Option<&'static str> {
         return Some(if way.ends_with("baixo") || way == "descendo" { "scroll down" } else { "scroll up" });
     }
     let plain = plain.strip_suffix(" da pagina").unwrap_or(plain);
+    // "Pausa o vídeo do YouTube". The recognizer also leaves out articles: "pause vídeo YouTube".
+    let plain = [" do youtube", " no youtube", " youtube", " do spotify", " no spotify"].iter().find_map(|s| plain.strip_suffix(s))
+        .filter(|p| ["pausa", "pause", "continua", "despausa", "da play", "de play", "pula", "pule", "proxim", "muta", "desmuta"].iter().any(|v| p.starts_with(v))).unwrap_or(plain);
     Some(match plain {
         "minimiza tudo" | "minimize tudo" | "minimiza todas as janelas" | "minimize todas as janelas" | "mostra a area de trabalho"
         | "mostre a area de trabalho" | "vai para a area de trabalho" => "show desktop",
@@ -874,6 +878,9 @@ fn shortcut(plain: &str) -> Option<&'static str> {
         | "minimize essa janela" => "minimize window",
         "maximiza" | "maximize" | "maximiza a janela" | "maximize a janela" | "maximiza essa janela"
         | "maximize essa janela" => "maximize window",
+        "tira um print" | "tire um print" | "tira print" | "tira um print da tela" | "tire um print da tela" | "tira print da tela" | "tira um print disso" | "tira um print dessa tela"
+        | "tira uma captura de tela" | "tire uma captura de tela" | "tira uma foto da tela" | "tire uma foto da tela" | "da um print" | "da um print na tela" | "print da tela" => "take a screenshot",
+        "pausa video" | "pause video" | "pausa musica" | "pause musica" => "pause video",
         "pausa" | "pause" | "pausa o video" | "pause o video" | "pausa a musica" | "pause a musica" => "pause video",
         "da play" | "de play" | "continua o video" | "continue o video" | "despausa" | "continua a musica"
         | "continue a musica" | "volta o video" => "play video",
@@ -912,6 +919,10 @@ fn with_number(words: &Words) -> Option<String> {
         let mut at = from + 1;
         if is(at, &["do"]) && is(at + 1, &["computador", "windows", "pc"]) { at += 2; }
         // "Aumenta o volume 10" may mean by ten, and "o volume do vídeo" is another one.
+        // "Volume 50" can't mean anything else.
+        if from == 0 && at == 1 && plain.len() > 1 && plain.len() < 5 {
+            if let Some(n) = number(&plain[1..]) { return Some(format!("volume to {n}")); }
+        }
         if is(at, &["em", "no", "na", "para", "pra", "pro", "a", "ate"]) {
             return number(&plain[at + 1..]).map(|n| format!("volume to {n}"));
         }
@@ -919,13 +930,26 @@ fn with_number(words: &Words) -> Option<String> {
     }
     if let (true, Some(last)) = (is(0, &["avanca", "avance", "pula", "pule", "volta", "volte", "retrocede", "adianta"]), plain.last().filter(|w| w.starts_with("segundo"))) {
         let end = plain.len() - usize::from(!last.is_empty());
-        let n = number(&plain[1..end]).filter(|n| (1..=90).contains(n))?;
+        let from = 1 + 2 * usize::from(is(1, &["o"]) && is(2, &["video"]));
+        let n = number(plain.get(from..end)?).filter(|n| (1..=90).contains(n))?;
         return Some(format!("{} {n} seconds", if is(0, &["volta", "volte", "retrocede"]) { "rewind" } else { "forward" }));
     }
     if is(0, &["aperta", "aperte", "pressiona", "pressione"]) {
         let from = 1 + usize::from(is(1, &["o", "a", "na", "no"]));
         let from = from + usize::from(is(from, &["tecla", "botao"]));
         let key = match plain.get(from..)?.join(" ").as_str() {
+            // "Aperta Ctrl C", as it is heard: "controu c", "control C".
+            c if c.strip_prefix("ctrl ").or_else(|| c.strip_prefix("cont").and_then(|r| r.split_once(' ')).map(|(_, k)| k)).is_some_and(|k| k.len() == 1) => match c.chars().last()? {
+                'c' => return Some("copy".into()),
+                'v' => return Some("paste".into()),
+                'x' => return Some("cut".into()),
+                'z' => return Some("undo".into()),
+                'y' => return Some("redo".into()),
+                'a' => return Some("select all".into()),
+                's' => return Some("save".into()),
+                't' => return Some("new tab".into()),
+                _ => return None,
+            },
             "espaco" | "barra de espaco" => "space".into(),
             "tab" => "tab".into(),
             "seta para baixo" | "seta pra baixo" => "down".into(),

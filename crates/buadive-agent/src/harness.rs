@@ -294,6 +294,27 @@ impl AgentHarness {
         }
     }
 
+    /// Something that may never come: a notice, or the question about saving. `was` is the window
+    /// that would ask. Once that is gone, nothing comes any more.
+    async fn comes_up(&self, names: &str, was: isize, program: &str) -> Option<(UiSnapshot, String)> {
+        const WAITS: Duration = Duration::from_millis(900);
+        let begun = Instant::now();
+        loop {
+            if let Ok(snap) = self.executor.uia.snapshot_foreground(90).await {
+                // The same button of another program is not meant.
+                let asks = program.is_empty() || snap.window.process_name.eq_ignore_ascii_case(program);
+                if let Some(name) = names.split('|').map(str::trim).filter(|n| asks && !n.is_empty()).find(|n| crate::pace::is_there(&snap, n, true)) {
+                    let name = name.to_string();
+                    return Some((snap, name));
+                }
+            }
+            if begun.elapsed() >= WAITS || self.hub.is_cancelled() || was != 0 && buadive_cursor::window_origin(was).is_none() {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(70)).await;
+        }
+    }
+
     /// Where these words stand in the picture of the window in front.
     async fn find_words(&self, words: &str) -> Option<(i32, i32)> {
         let lines = tokio::time::timeout(PICTURE_TEXT, tokio::task::spawn_blocking(buadive_cursor::ocr::read_window)).await.ok()?.ok()?;
@@ -3531,6 +3552,26 @@ impl AgentHarness {
                                 }
                             }
                         }
+                        // "If it comes up": with this the plan need not end where a question may appear.
+                        if planned.args["if_there"] == true && pinned_hwnd.is_none() {
+                            let names = planned.args["name"].as_str().map(str::to_owned)
+                                .or_else(|| pre_batch_snap.as_ref()?.find_node(planned.args["id"].as_str(), None).map(|n| n.name.clone())).unwrap_or_default();
+                            let was = last_snap.as_ref().map_or(0, |s| s.window.hwnd);
+                            match self.comes_up(&names, was, planned.args["in"].as_str().unwrap_or("")).await {
+                                Some((fresh, name)) => {
+                                    last_snap = Some(fresh);
+                                    exec_gate.note_dom_refreshed();
+                                    unseen = false;
+                                    if let Some(args) = planned.args.as_object_mut() { args.remove("id"); }
+                                    planned.args["name"] = serde_json::json!(name);
+                                }
+                                None => {
+                                    self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision, format!("\"{names}\" did not come up, not needed"), ""));
+                                    batch_reports.push(format!("- {} not needed: \"{names}\" did not come up.", planned.tool));
+                                    continue;
+                                }
+                            }
+                        }
                         // What the step before promised, or a target that has to show up first. The
                         // program waits for it, so the model is asked only if it never comes.
                         // Paint's colors have no name on the screen. The executor knows their places.
@@ -3713,6 +3754,7 @@ impl AgentHarness {
                         }
                         if planned.tool == "listen" {
                             part_held = thinking.is_some();
+                            known = None;
                             if !part_held {
                                 recovery_note = "The sentence is complete. Do it now with what you have.".into();
                             }
@@ -3753,6 +3795,8 @@ impl AgentHarness {
                                 self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision,
                                     format!("Waiting for the end of the sentence: {}", planned.tool), "").with_tool(&planned.tool, planned.args.clone()));
                                 part_held = true;
+                                // A plan that was known is known again once the sentence is over.
+                                known = None;
                                 break;
                             }
                             Verdict::Ask(reason) => {

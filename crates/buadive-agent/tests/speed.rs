@@ -55,6 +55,18 @@ async fn what_is_clear_needs_no_model() {
     let _ = notepad.kill();
     assert!(closed.success && left.is_none() && counted() == (0, 0), "{} {left:?} {:?}", closed.summary, counted());
 
+    // With something written in it, Notepad asks about saving. That question is answered as asked.
+    let mut notepad = std::process::Command::new("notepad").spawn().unwrap();
+    let w = within("Notepad did not open again", || open("Notepad")).await;
+    let _ = buadive_cursor::manage_window_hwnd(w.hwnd, buadive_cursor::WindowAction::Focus);
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    buadive_cursor::type_unicode_text("nothing to keep").unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let closed = desk.ask("Feche o bloco de notas sem salvar", None).await;
+    let left = open("Notepad").await;
+    let _ = notepad.kill();
+    assert!(closed.success && left.is_none() && counted() == (0, 0), "{} {left:?} {:?}", closed.summary, counted());
+
     // A browser with two pages, the second one shown.
     let page = |name: &str| {
         let file = desk.dir.join(format!("{}.html", name.replace(' ', "-")));

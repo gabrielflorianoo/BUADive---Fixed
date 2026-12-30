@@ -565,6 +565,8 @@ fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
         "switch window" => Some(("hotkey", json!({"keys": "alt+tab"}))),
         "snap window right" => Some(("hotkey", json!({"keys": "win+right"}))),
         "snap window left" => Some(("hotkey", json!({"keys": "win+left"}))),
+        // Windows keeps it in Pictures\Screenshots, and it can be pasted.
+        "take a screenshot" => Some(("hotkey", json!({"keys": "win+printscreen"}))),
         "print page" => Some(("hotkey", json!({"keys": "ctrl+p"}))),
         "open task manager" => Some(("hotkey", json!({"keys": "ctrl+shift+escape"}))),
         "open incognito" => Some(("open_url", json!({"url": "https://www.google.com/", "incognito": true}))),

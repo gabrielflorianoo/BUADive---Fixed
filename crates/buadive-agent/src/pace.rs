@@ -145,7 +145,7 @@ fn exact<'a>(snap: &'a UiSnapshot, name: &str) -> Option<&'a UiNode> {
 /// there already. Where it is by then is asked before it is clicked in any case.
 pub(crate) fn runs_on(snap: &UiSnapshot, now: &PlannedStep, next: &PlannedStep) -> bool {
     let acts = |s: &PlannedStep| matches!(s.tool.as_str(), "click" | "toggle" | "select" | "type_text") && s.args["press_enter"] != true
-        && ["one_of", "of", "right", "double", "x", "at", "look"].iter().all(|k| s.args[*k].is_null() || s.args[*k] == false);
+        && ["one_of", "of", "right", "double", "x", "at", "look", "if_there"].iter().all(|k| s.args[*k].is_null() || s.args[*k] == false);
     let target = |s: &PlannedStep| match s.args["id"].as_str() {
         Some(id) => snap.nodes.iter().find(|n| n.id == id),
         None => {
@@ -275,6 +275,7 @@ pub(crate) fn may_prepare(tool: &str, args: &Value) -> bool {
 /// Harmless enough to run before the rest of the reply is known. `label`: the name of its element.
 pub(crate) fn may_start(step: &PlannedStep, label: Option<&str>) -> bool {
     let args = &step.args;
+    if args["if_there"] == true { return false; }
     match step.tool.as_str() {
         "open_url" | "open_app" | "switch_tab" | "list_apps" => true,
         "click" | "select" | "expand" => {

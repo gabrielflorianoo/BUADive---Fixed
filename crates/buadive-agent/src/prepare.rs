@@ -54,7 +54,12 @@ impl SessionPreparer {
 
     /// Returns a recent snapshot, joins one already in progress, or captures a new one.
     pub async fn snapshot(&self, uia: &UiaEngine, max_age: Duration) -> Option<UiSnapshot> {
-        if let Some(snap) = self.fresh_snapshot(max_age).or_else(|| self.unchanged_snapshot(uia)) {
+        if let Some(snap) = self.fresh_snapshot(max_age) {
+            return Some(snap);
+        }
+        if let Some(mut snap) = self.unchanged_snapshot(uia) {
+            // Something may have been opened behind it.
+            if let Ok(windows) = uia.list_windows().await { snap.open_windows = windows; }
             return Some(snap);
         }
         let _reading = self.capture.lock().await;

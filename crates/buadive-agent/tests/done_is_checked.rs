@@ -235,7 +235,7 @@ async fn paint_is_closed_only_when_its_window_is_gone() {
     let desk = desk("close", |prompt| if prompt.contains("still open") {
         plan(&[json!({"tool": "window_control", "args": {"action": "close", "title": "Paint"}})], "Fechei o Paint.")
     } else { "{\"done\":\"O Paint já foi fechado.\"}".into() }, true).await;
-    let out = desk.ask("Feche o Paint.", None).await;
+    let out = desk.ask("Feche o Paint de vez.", None).await;
     assert_eq!(out.summary, "Fechei o Paint.");
     assert!(!uia().list_windows().await.unwrap().iter().any(|w| w.title.contains("Untitled - Paint")));
     let asked = desk.asked.lock().unwrap();

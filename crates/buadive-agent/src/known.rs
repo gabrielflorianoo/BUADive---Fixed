@@ -21,8 +21,15 @@ fn step(tool: &str, args: Value) -> Value {
     json!({"tool": tool, "args": args})
 }
 
+/// The whole request begins with closing: "e feche…", "pode fechar…".
+fn speaks_of_closing(ask: &str) -> bool {
+    words(ask).iter().find(|w| !matches!(w.as_str(), "e" | "pode" | "jarvis" | "agora" | "voce" | "por" | "favor"))
+        .is_some_and(|w| matches!(w.as_str(), "feche" | "fecha" | "fechar" | "encerre" | "encerra" | "close"))
+}
+
 /// Whether it is worth asking Windows what is open.
 pub(crate) fn may_know(ask: &str) -> bool {
+    if speaks_of_closing(ask) && unsaved(ask).is_some() { return true; }
     closing(ask).is_some_and(|c| c.only && c.what == Closed::Named && c.at_most == Some(1)) || side(ask).is_some()
 }
 
@@ -67,12 +74,29 @@ fn closed_name(ask: &str) -> Option<Vec<String>> {
     (1..=4).contains(&name.len()).then_some(name)
 }
 
+/// "Feche o Bloco de Notas e não salve": what is closed, if nothing of it is to be kept.
+fn unsaved(ask: &str) -> Option<Vec<String>> {
+    const NOT: &[&str] = &["sem salvar", "e nao salve", "e nao salva", "nao salve", "nao salva", "nao precisa salvar", "nao quero salvar", "nao e para salvar", "nao e pra salvar", "sem salvar nada", "without saving", "and dont save"];
+    let all = words(ask).join(" ");
+    let mut rest = all.clone();
+    let mut not: Vec<&&str> = NOT.iter().collect();
+    not.sort_by_key(|n| std::cmp::Reverse(n.len()));
+    for n in not { rest = rest.replace(*n, " "); }
+    (rest != all).then(|| closed_name(&rest)).flatten()
+}
+
 /// All the words, in a row, as whole words of the title.
 fn titled(title: &str, name: &[String]) -> bool {
     words(title).windows(name.len()).any(|w| w == name)
 }
 
-pub(crate) fn plan(ask: &str, windows: &[WindowInfo], front: Option<&UiSnapshot>) -> Option<String> {
+pub(crate) fn plan(whole: &str, windows: &[WindowInfo], front: Option<&UiSnapshot>) -> Option<String> {
+    // "Feche o bloco de notas, por favor. Já terminei tudo por aqui." asks for one thing.
+    let asked: Vec<_> = parts(whole).into_iter().filter(|p| p.asks).collect();
+    let ask = match &asked[..] {
+        [one] if !crate::guard::taken_back(whole, &one.text) => one.text.as_str(),
+        _ => whole,
+    };
     let mine: Vec<&WindowInfo> = windows.iter().filter(|w| !is_self_window(w) && !w.title.trim().is_empty()).collect();
     let only = |test: &dyn Fn(&WindowInfo) -> bool| {
         let mut all = mine.iter().filter(|w| test(w));
@@ -89,7 +113,18 @@ pub(crate) fn plan(ask: &str, windows: &[WindowInfo], front: Option<&UiSnapshot>
         let w = program(&name).or_else(|| only(&|w| titled(&w.title, &name)))?;
         return Some(write(vec![step("window_control", json!({"action": "focus", "title": called(w)?})), step("hotkey", json!({"keys": keys}))], "Pronto."));
     }
-    if parts(ask).iter().filter(|p| p.asks).count() != 1 || !may_know(ask) {
+    if let Some(w) = unsaved(ask).filter(|_| speaks_of_closing(ask)).and_then(|name| program(&name)).filter(|w| !is_browser_process(&w.process_name)) {
+        return Some(write(vec![
+            step("window_control", json!({"action": "close", "title": called(w)?})),
+            step("click", json!({"name": "Don't save|Não salvar|Don’t save", "if_there": true, "in": w.process_name})),
+        ], &format!("Fechei {} sem salvar.", said(ask, &unsaved(ask)?))));
+    }
+    // "Fecha a janela": the one in front, unless it is the browser, where it may mean the tab.
+    if speaks_of_closing(ask) && matches!(words(ask).iter().map(String::as_str).filter(|w| !matches!(*w, "pode" | "agora" | "por" | "favor" | "ai" | "e")).collect::<Vec<_>>()[..], [_, "a" | "essa" | "esta" | "o" | "esse" | "este", "janela" | "programa" | "aplicativo"]) {
+        let w = mine.iter().find(|w| w.is_foreground).filter(|w| !is_browser_process(&w.process_name) && !w.process_name.eq_ignore_ascii_case("explorer.exe"))?;
+        return Some(write(vec![step("window_control", json!({"action": "close", "title": called(w)?}))], "Fechei a janela."));
+    }
+    if asked.len() != 1 || !may_know(ask) {
         return None;
     }
     let name = closed_name(ask)?;
@@ -117,12 +152,13 @@ pub(crate) fn plan(ask: &str, windows: &[WindowInfo], front: Option<&UiSnapshot>
     Some(write(vec![step("window_control", json!({"action": "focus", "title": called(w)?})), close], &done))
 }
 
-/// The name as the user said it, with its capitals and accents.
+/// The name as the user said it, with its article, capitals and accents.
 fn said(ask: &str, name: &[String]) -> String {
     let all: Vec<&str> = ask.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
     let folded: Vec<String> = all.iter().map(|w| fold(&w.to_lowercase())).collect();
     let from = folded.iter().position(|w| *w == name[0]);
     let to = folded.iter().rposition(|w| w == name.last().unwrap_or(&name[0]));
+    let from = from.map(|a| if a > 0 && matches!(folded[a - 1].as_str(), "o" | "a" | "os" | "as") { a - 1 } else { a });
     from.zip(to).filter(|(a, b)| a <= b).map_or_else(|| name.join(" "), |(a, b)| all[a..=b].join(" "))
 }
 
@@ -168,16 +204,26 @@ mod tests {
 
     #[test]
     fn a_named_program_is_closed() {
-        for ask in ["Feche o bloco de notas", "E feche também o Notepad.", "fecha o notepad por favor", "Pode fechar o bloco de notas?"] {
+        for ask in ["Feche o bloco de notas", "E feche também o Notepad.", "fecha o notepad por favor", "Feche o bloco de notas, por favor. Já terminei tudo por aqui.", "Pode fechar o bloco de notas?"] {
             let p = plan(ask, &open(), None).unwrap_or_else(|| panic!("{ask}"));
             assert!(p.contains(r#""action":"close""#) && p.contains("notepad.exe"), "{ask}: {p}");
         }
-        assert!(plan("Fecha o Discord", &open(), None).unwrap().contains("Fechei Discord."));
+        assert!(plan("Fecha o Discord", &open(), None).unwrap().contains("Fechei o Discord."));
+        for ask in ["Fecha o bloco de notas sem salvar", "Feche o Bloco de Notas e não salve.", "Pode fechar o notepad, não precisa salvar"] {
+            let p = plan(ask, &open(), None).unwrap_or_else(|| panic!("{ask}"));
+            assert!(p.contains("if_there") && p.contains("sem salvar."), "{ask}: {p}");
+        }
+        let mut front = open();
+        front[1].is_foreground = true;
+        assert!(plan("Fecha a janela", &front, None).unwrap().contains("notepad.exe"));
+        front[1].is_foreground = false;
+        front[0].is_foreground = true;
+        assert_eq!(plan("Fecha essa janela", &front, None), None);
         // Two of them, not open, the browser, or something to look at first.
         let mut two = open();
         two.push(window(4, "outro.txt - Notepad", "Notepad.exe"));
         assert_eq!(plan("Feche o bloco de notas", &two, None), None);
-        for ask in ["Feche o Spotify", "Feche o Google", "Feche o Brave", "Feche o Edge", "Fecha o bloco de notas sem salvar", "Feche o navegador", "Fecha tudo", "Não feche o Notepad", "Fecha o Notepad e abre o Discord",
+        for ask in ["Feche o Spotify", "Feche o Google", "Feche o Brave", "Feche o Edge", "Feche o navegador", "Feche o Brave sem salvar", "Não feche o Notepad sem salvar", "Fecha o Notepad sem salvar e abre o Discord", "Fecha o Notepad e salva", "Feche o Notepad. Não, deixa aberto.", "Feche o Notepad. Espera.", "Fecha tudo", "Não feche o Notepad", "Fecha o Notepad e abre o Discord",
             "Fecha o aviso", "Pode fechar de novo", "Feche a outra aba", "Feche a conversa do Discord", "Abre o Notepad"] {
             assert_eq!(plan(ask, &open(), None), None, "{ask}");
         }

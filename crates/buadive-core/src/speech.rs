@@ -150,7 +150,7 @@ pub const NICKNAME: &str = "Jarvis";
 /// Ways in which the recognizers write the names.
 fn own_name(compact: &str) -> Option<&'static str> {
     const JARVIS: &[&str] = &["jarvis", "jarves", "jarvi", "djarvis", "djarves", "jarviz", "jarvez", "harness", "harvis", "jarvs", "zarvis", "xarvis", "jarwis", "jarlhes", "jarles", "jarlis"];
-    const DIVE: &[&str] = &["buadive", "boadive", "buadaive", "boadaive", "bwadive", "buadivi", "boadivi", "buadaivi", "boadaivi", "boadorve", "buadai", "boadai"];
+    const DIVE: &[&str] = &["buadive", "boadive", "buadaive", "boadaive", "bwadive", "buadivi", "boadivi", "buadaivi", "boadaivi", "boadorve", "buadai", "boadai", "oodive", "oadive", "uodive", "odive"];
     if JARVIS.contains(&compact) {
         return Some(NICKNAME);
     }
@@ -173,7 +173,11 @@ fn paint_heard(words: &[&str], i: usize) -> bool {
 fn dimensions(words: &[&str], i: usize) -> Option<&'static str> {
     let word = |i: usize| fold(&words[i].to_lowercase()).trim_matches(|c: char| !c.is_alphanumeric()).to_owned();
     let next = words.get(i + 1)?;
-    let ends = i + 2 == words.len() || next.ends_with(['.', '?', '!', ',']);
+    // "Objetos três de e jogos" is about 3D, "modelos três de dezembro" is not.
+    const THINGS: &[&str] = &["objeto", "objetos", "modelo", "modelos", "modelagem", "impressao", "impressora", "jogo", "jogos", "animacao", "animacoes", "cena", "cenas", "arte", "desenho", "desenhos", "imagem", "imagens", "em"];
+    const MONTHS: &[&str] = &["janeiro", "fevereiro", "marco", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro", "cada"];
+    let thing = i > 0 && THINGS.contains(&word(i - 1).as_str()) && words.get(i + 2).is_some_and(|w| { let w = fold(&w.to_lowercase()); !MONTHS.contains(&w.trim_matches(|c: char| !c.is_alphanumeric())) && !w.starts_with(|c: char| c.is_ascii_digit()) });
+    let ends = thing || i + 2 == words.len() || next.ends_with(['.', '?', '!', ',']);
     let counted = i > 0 && matches!(word(i - 1).as_str(), "as" | "os" | "essas" | "esses" | "estas" | "estes" | "das" | "dos" | "nas" | "nos" | "outras" | "outros" | "ultimas" | "ultimos" | "umas" | "uns");
     if !ends || counted || !matches!(word(i + 1).as_str(), "de" | "d") || words[i].ends_with(['.', '?', '!', ',']) {
         return None;
@@ -183,6 +187,29 @@ fn dimensions(words: &[&str], i: usize) -> Option<&'static str> {
         "dois" | "2" => Some("2D"),
         _ => None,
     }
+}
+
+/// Names and abbreviations that the Portuguese recognizer writes by their sound. Each was seen in
+/// recordings: "u érre éle" becomes "rl" or "rreel", "dráiver" becomes "Doctor ver".
+fn heard_as(compact: &str, count: usize, before: &str) -> Option<&'static str> {
+    let after = |list: &[&str]| list.contains(&before);
+    const HERS: &[&str] = &["a", "essa", "esta", "da", "na", "uma", "aquela", "outra", "minha", "sua", "de"];
+    const HIS: &[&str] = &["o", "um", "esse", "este", "do", "no", "meu", "outro", "novo", "seu", "de"];
+    Some(match (count, compact) {
+        (1, "rreel" | "rrel" | "urreel" | "urrel" | "uerrel" | "urrele" | "uerrele") => "URL",
+        (1, "rl") | (2, "orl" | "url") if after(HERS) => "URL",
+        (1, "pd" | "pdef" | "pedef" | "pedefe" | "pedeefe") => "PDF",
+        (1, "gp" | "gepeu" | "gpeu") if after(HERS) => "GPU",
+        (1, "cp" | "cepeu" | "cpeu") if after(HERS) => "CPU",
+        (1, "mode" | "modi") if after(HIS) => "mod",
+        (1, "cloud" | "claud" | "clod" | "claudi") if after(&["o", "no", "do", "pelo", "ao"]) => "Claude",
+        (2, "doctorver" | "drver" | "draiver") => "driver",
+        (2, "vescode" | "viscode" | "vecode" | "vessecode" | "vscode") | (1, "vescode" | "viscode") | (3, "vscode" | "veescode") => "VS Code",
+        (1 | 2, "depsique" | "dipsique" | "dipsic" | "dipsik" | "deepsic" | "deepsique" | "deepseek" | "dipesique" | "depsic" | "dipsick") => "DeepSeek",
+        (1..=3, "chatgpt" | "chetgpt" | "chattgpt" | "chetdepet" | "chatdepet" | "chetgepet" | "chatgepet" | "chatgepete" | "chetgepete" | "chatdepete" | "chetdepete" | "chatjpt" | "chatgept" | "chatgpet") => "ChatGPT",
+        (2, "wifi" | "uaifai") | (1, "uaifai") => "Wi-Fi",
+        _ => return None,
+    })
 }
 
 /// Writes BUA Dive's names the way they are spelled: "Harness, feche o Boa Dor ve".
@@ -197,7 +224,9 @@ pub fn fix_names(text: &str) -> String {
                 return None;
             }
             let compact: String = words[i..i + n].iter().flat_map(|w| w.chars()).filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
-            own_name(&fold(&compact)).map(|name| (n, name))
+            let compact = fold(&compact);
+            let before = i.checked_sub(1).map(|b| fold(&words[b].to_lowercase())).unwrap_or_default();
+            own_name(&compact).or_else(|| heard_as(&compact, n, &before)).map(|name| (n, name))
         });
         match hit {
             Some((n, name)) => {
@@ -590,7 +619,12 @@ mod tests {
         use crate::portuguese::is_unfinished;
         // From a real session: each of these waited three seconds for the rest.
         for (said, meant) in [("Qual que é melhor para três de?", "Qual que é melhor para 3D?"), ("Não, somente para três de.", "Não, somente para 3D."),
-            ("Três de objetos três de.", "Três de objetos 3D."), ("abra o jogo em dois de", "abra o jogo em 2D")] {
+            ("Três de objetos três de.", "Três de objetos 3D."), ("abra o jogo em dois de", "abra o jogo em 2D"),
+            ("Compare os dois para objetos três de e jogos.", "Compare os dois para objetos 3D e jogos."), ("Refaça o desenho três de dezembro", "Refaça o desenho três de dezembro"),
+            ("Copia essa o Rl e abre o site.", "Copia essa URL e abre o site."), ("Copia a rl do site", "Copia a URL do site"), ("copia essa rreel e abra", "copia essa URL e abra"),
+            ("Abrir o Pd que eu baixei.", "Abrir o PDF que eu baixei."), ("Abre o ves code", "Abre o VS Code"), ("Abre o chet de Pet", "Abre o ChatGPT"), ("Abre o cloud", "Abre o Claude"),
+            ("Pergunta para o de psique", "Pergunta para o DeepSeek"), ("Atualize o Doctor ver da Gp.", "Atualize o driver da GPU."), ("Desinstala o mode", "Desinstala o mod"), ("Feche o o Dive.", "Feche BUA Dive."),
+            ("Ligue o Wi Fi.", "Ligue o Wi-Fi."), ("Ative o dark mode", "Ative o dark mode"), ("Mande para o meu chat de casa", "Mande para o meu chat de casa"), ("Use o Google Cloud", "Use o Google Cloud")] {
             assert_eq!(fix_names(said), meant);
             assert!(!is_unfinished(meant), "{meant}");
         }

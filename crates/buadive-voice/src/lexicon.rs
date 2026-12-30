@@ -178,10 +178,24 @@ impl Vocabulary {
         text.to_owned()
     }
 
+    /// "fobloxStudio" are two words. "YouTube" is one.
+    fn unglue(&self, text: &str) -> String {
+        text.split_whitespace().map(|token| {
+            let letters: Vec<char> = token.chars().collect();
+            let seam = (3..letters.len()).find(|i| letters[i - 1].is_lowercase() && letters[*i].is_uppercase());
+            let word: String = letters.iter().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+            match seam.filter(|_| !self.known(&word) && !self.spellings.iter().any(|(s, _)| s.to_lowercase() == word)) {
+                Some(i) => format!("{} {}", letters[..i].iter().collect::<String>(), letters[i..].iter().collect::<String>()),
+                None => token.to_owned(),
+            }
+        }).collect::<Vec<_>>().join(" ")
+    }
+
     /// Replaces words that do not exist ("minicraft", "gittub") with the one
     /// known name that sounds nearly the same. Real words are never touched.
     pub fn repair_names(&self, text: &str) -> String {
         let mut article = false;
+        let text = &self.unglue(text);
         text.split_whitespace()
             .map(|token| {
                 let word = token.trim_matches(|c: char| !c.is_alphanumeric());
@@ -256,6 +270,8 @@ mod tests {
         assert_eq!(v.repair_names("Abre o minicraft."), "Abre o Minecraft.");
         assert_eq!(v.repair_names("Entra no gittub e abra"), "Entra no GitHub e abra");
         assert_eq!(v.repair_names("Abra o discorde"), "Abra o Discord");
+        assert_eq!(v.repair_names("Abre o fobloxStudio"), "Abre o Roblox Studio");
+        assert_eq!(v.repair_names("Abre o YouTube e o PowerPoint"), "Abre o YouTube e o PowerPoint");
         // Real words stay, even when close to an app name.
         for text in ["Eu discordo dele", "Talvez ele discorde", "O padeiro e a pintora", "Manda para o Tiago", ""] {
             assert_eq!(v.repair_names(text), text);
