@@ -426,7 +426,9 @@ impl AgentHarness {
             // Where the page is did not change since the last reading, and the picture is enough to
             // see that it is not white.
             let front = buadive_cursor::front_app_window().unwrap_or(0);
-            let area = self.preparer.fresh_snapshot(Duration::from_secs(8)).filter(|s| s.window.hwnd == front).and_then(|s| buadive_uia::view::page(&s));
+            let read = self.preparer.fresh_snapshot(Duration::from_secs(8)).filter(|s| s.window.hwnd == front);
+            if read.as_ref().is_some_and(|s| !buadive_uia::is_browser_process(&s.window.process_name)) { break; }
+            let area = read.and_then(|s| buadive_uia::view::page(&s));
             if area.zip(buadive_cursor::ScreenPrint::capture(front)).is_some_and(|(p, print)| !print.is_plain((p.left, p.top, p.right, p.bottom))) { break; }
             let Some(now) = self.preparer.glance(&self.executor.uia).await else { break };
             // A game has no names either, but it is not one plain color.
