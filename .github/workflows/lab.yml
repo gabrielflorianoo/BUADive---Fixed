@@ -44,9 +44,8 @@ jobs:
             Start-Sleep 1
           }
           function State($what) {
-            Add-Type -Name W -Namespace Lab -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);' -ErrorAction SilentlyContinue
-            $s = New-Object System.Text.StringBuilder 400; [void][Lab.W]::GetWindowText([Lab.W]::GetForegroundWindow(), $s, 400)
-            echo "=== in front after ${what}: $s"
+            echo "=== in front after ${what}:"
+            (& $exe uia-dump --max-nodes 14 2>&1 | Out-String -Width 300).Split("`n") | Select-Object -First 12
           }
           Start-Process "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" -ArgumentList "https://example.com", "--user-data-dir=$env:TEMP\lab-edge2", "--no-first-run", "--no-default-browser-check", "--disable-sync", "--window-position=0,0", "--window-size=1000,720"
           Start-Sleep 12
