@@ -84,7 +84,7 @@ Any part of a request starts once it is complete, not only the ones that open or
 - **Thinking ahead.** While the acting model waits for the computer, a second and cheaper one from the same subscription prepares the next part. Turn it off in **Settings → Controls → Think ahead** to save quota.
 - **Recipes.** Steps that worked are kept in `recipes.json` in the memory folder. The same request on the same kind of window then runs without a model, and similar requests get the old steps as a hint. A recipe that fails is forgotten. Destructive steps are never replayed.
 - **One request closes one tab.** "Feche esse site" closes the page in front without a model and is then over. Saying it twice closes two. It is never picked up again after another request, and only "feche todas as abas" keeps going.
-- **"Parar tudo"**, "para", "chega", "pare de fechar" or "não feche mais" stops the run and everything waiting. **"Feche o BUA Dive"** closes the program. The voice model knows the names "BUA Dive" and "Jarvis".
+- **"Parar tudo"**, "para", "chega", "pare de fechar" or "não feche mais" stops the run and everything waiting. **"Feche o BUA"** closes the program. **"Para de ouvir"** or **"desativa o modo de voz"** turns the microphone off; click it to listen again. **"Desfaz"** closes a tab that was just opened, brings back one that was just closed, or goes back after a page was loaded; otherwise it presses Ctrl+Z. The voice model knows the names "BUA Dive" and "Jarvis".
 
 ### Text on the screen
 
