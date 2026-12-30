@@ -8,7 +8,7 @@ use buadive_core::{
     SteerEvent, SteeringHub, TraceEventKind,
 };
 use buadive_providers::{
-    discovery::fallback_models, probe_all_providers, test_byok_connection, ModelInfo, ProviderStatus,
+    discovery::fallback_models, probe_all_providers, race::{self, Speed}, test_byok_connection, ModelInfo, ProviderStatus,
 };
 use buadive_voice::{
     list_input_devices, IncrementalWordSteerer, SteerDecision, VoiceEngine, VoiceUiState,
@@ -137,6 +137,9 @@ pub struct CompanionState {
     hotkey_error: Option<String>,
     byok_testing: bool,
     byok_test_status: Option<(bool, String)>,
+    comparing: bool,
+    /// The last comparison of models, the best one first.
+    speeds: Vec<Speed>,
     network_checking: bool,
     network_summary: Option<String>,
     cli_startup: Option<String>,
@@ -198,6 +201,8 @@ impl CompanionState {
             hotkey_error: None,
             byok_testing: false,
             byok_test_status: None,
+            comparing: false,
+            speeds: Vec::new(),
             network_checking: false,
             network_summary: None,
             cli_startup: deps.harness.providers.startup_status_for(&cfg.provider),
@@ -328,6 +333,8 @@ impl CompanionState {
             hotkey_error: None,
             byok_testing: false,
             byok_test_status: None,
+            comparing: false,
+            speeds: Vec::new(),
             network_checking: false,
             network_summary: Some("Online · 24 ms".into()),
             cli_startup: None,
@@ -696,6 +703,28 @@ impl CompanionState {
                     }
                 }
             });
+        });
+    }
+
+    /// Waiting for the first word of the model is the longest part of every request, so this finds
+    /// out which of the quick models is really the quickest from here.
+    fn compare_speeds(&mut self) {
+        let (Some(deps), Some(handle)) = (self.deps.clone(), self.app_handle.clone()) else { return };
+        if self.comparing { return; }
+        self.commit_config(true);
+        let kind = self.cfg_snapshot.provider.clone();
+        let byok = self.cfg_snapshot.api().clone();
+        let effort = self.cfg_snapshot.reasoning_effort;
+        let all: Vec<String> = self.providers.iter().find(|p| p.kind == kind).map(|p| p.models.iter().map(|m| m.id.clone()).collect()).unwrap_or_default();
+        let models = race::candidates(&kind, &all, &[&self.cfg_snapshot.model]);
+        self.comparing = true;
+        self.speeds.clear();
+        deps.runtime.spawn(async move {
+            let told = handle.clone();
+            race::compare(&kind, &byok, &models, effort, buadive_agent::SYSTEM_PROMPT, move |speed| {
+                told.update(move |s, _| { s.speeds.push(speed); race::rank(&mut s.speeds); });
+            }).await;
+            handle.update(move |s, _| s.comparing = false);
         });
     }
 
@@ -3042,7 +3071,8 @@ fn build_byok_config_section(s: &CompanionState, k: &Kit) -> El {
         return byok_card()
             .child(col().w_full().gap(4.0).child(field_label("OpenCode Go API Key")).child(key))
             .child(text(note).font(inter_style(11.5, 400.0).lh(16.0)).color(text_muted()).wrap())
-            .child(byok_test_row(s, k));
+            .child(byok_test_row(s, k))
+            .child(speed_card(s, k));
     }
     let (key_label, key_placeholder, url_placeholder, key_edit, url_edit, kind) =
         match s.cfg_snapshot.provider {
@@ -3148,6 +3178,74 @@ fn build_byok_config_section(s: &CompanionState, k: &Kit) -> El {
                 ),
         )
         .child(byok_test_row(s, k))
+        .child(speed_card(s, k))
+}
+
+/// Which model answers first, measured with one small request each.
+fn speed_card(s: &CompanionState, k: &Kit) -> El {
+    let seconds = |ms: u64| format!("{:.1} s", ms as f64 / 1000.0);
+    let note = if s.comparing {
+        format!("Asking each quick model the same small thing… {} so far", s.speeds.len())
+    } else if s.speeds.is_empty() {
+        "Most of the wait is the model. This asks up to 8 quick models one small question each, on your plan.".to_string()
+    } else {
+        "First word · whole answer. The time can differ at another hour of the day.".to_string()
+    };
+    let mut card = col().w_full().gap(6.0).child(
+        row()
+            .w_full()
+            .gap(10.0)
+            .items_center()
+            .child(
+                Button::new(if s.comparing { "Comparing…" } else { "Compare speeds" })
+                    .disabled(s.comparing)
+                    .variant(ButtonVariant::Contrast)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut CompanionState| s.compare_speeds())
+                    .build(k)
+                    .key("btn-compare-speeds"),
+            )
+            .child(text(note).font(inter_style(11.5, 400.0).lh(15.0)).color(text_muted()).wrap().grow(1.0).shrink().min_w(0.0)),
+    );
+    for (i, speed) in s.speeds.iter().enumerate() {
+        let current = speed.model.eq_ignore_ascii_case(&s.cfg_snapshot.model);
+        let result = match (&speed.failed, speed.right) {
+            (Some(why), _) => why.clone(),
+            (None, true) => format!("{} · {}", seconds(speed.first), seconds(speed.whole)),
+            (None, false) => format!("{} · {} · chose the wrong button", seconds(speed.first), seconds(speed.whole)),
+        };
+        let good = speed.failed.is_none() && speed.right;
+        let mut line = row()
+            .w_full()
+            .gap(10.0)
+            .items_center()
+            .child(text(truncate(&speed.model, 30)).font(inter_style(12.0, 500.0).lh(16.0)).color(text_primary()).w(190.0))
+            .child(
+                text(truncate(&result, 70)).font(inter_style(11.5, 500.0).lh(15.0))
+                    .color(if good { Color::srgb(0x4ADE80) } else { Color::srgb(0xF87171) }).grow(1.0).shrink().min_w(0.0),
+            );
+        if current {
+            line = line.child(field_label("In use"));
+        } else if good {
+            let model = speed.model.clone();
+            line = line.child(
+                Button::new("Use")
+                    .control_size(ControlSize::Small)
+                    .on_press(move |s: &mut CompanionState| {
+                        s.cfg_snapshot.model = model.clone();
+                        s.model_edit = TextEdit::new(&model);
+                        s.commit_config(true);
+                        s.reset_session();
+                        s.prewarm_selected_provider();
+                        s.toast = Some(format!("Using {model}"));
+                    })
+                    .build(k)
+                    .key(format!("btn-use-speed-{i}")),
+            );
+        }
+        card = card.child(line);
+    }
+    card
 }
 
 fn byok_card() -> El {
@@ -3477,6 +3575,10 @@ pub fn render_headless_snap(out_path: &str, tab: ActiveTab, screen: &str) -> any
             state.cfg_snapshot.model = model.into();
             state.model_edit = TextEdit::new(model);
             state.opencode_go_key_edit = TextEdit::new("preview-only");
+            if screen == "opencode-go" {
+                let speed = |model: &str, first, whole, right, failed: Option<&str>| Speed { model: model.into(), first, whole, right, failed: failed.map(Into::into) };
+                state.speeds = vec![speed("hy4-flash", 610, 980, true, None), speed("mimo-v2.6-flash", 840, 1320, true, None), speed("gpt-6-luna", 700, 1100, false, None), speed("glm-5.3-air", 20_000, 20_000, false, Some("no answer in 20 seconds"))];
+            }
             if screen == "opencode-go-text" {
                 state.byok_test_status = Some((false, "HTTP status client error (400 Bad Request): Request is missing x-opencode-session and cannot be routed efficiently.".into()));
             }

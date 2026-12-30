@@ -31,6 +31,7 @@ impl CompanionState {
         self.signout_confirm = None;
         self.connection_note = None;
         self.byok_test_status = None;
+        self.speeds.clear();
         self.adding_account = None;
         self.commit_config(true);
     }
