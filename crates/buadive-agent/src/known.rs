@@ -268,6 +268,63 @@ fn to_write(ask: &str, front: &UiSnapshot) -> Option<String> {
     }
 }
 
+/// Where a text can be written now.
+fn writes_in(front: &UiSnapshot) -> bool {
+    front.nodes.iter().any(|n| n.has_focus && (matches!(n.role.as_str(), "edit" | "combo") || n.role == "doc" && !is_browser_process(&front.window.process_name)))
+}
+
+/// Requests that are keys and nothing else. What changes a text needs a text field: "apaga a
+/// linha" in the explorer would be about files.
+fn by_keys(ask: &str, front: &UiSnapshot) -> Option<(&'static [&'static str], &'static str)> {
+    let plain = words(ask);
+    let plain: Vec<&str> = plain.iter().map(String::as_str)
+        .filter(|w| !matches!(*w, "por" | "favor" | "jarvis" | "agora" | "pode" | "pra" | "pro" | "para" | "mim" | "ai" | "a" | "o" | "as" | "os" | "do" | "da" | "de" | "essa" | "esta" | "esse" | "este" | "uma" | "um"))
+        .collect();
+    let program = front.window.process_name.to_ascii_lowercase();
+    let browser = is_browser_process(&front.window.process_name);
+    // The names of the shortcuts for bold and underline depend on the language of Office.
+    let office = ["winword", "excel", "powerpnt", "outlook"].iter().any(|p| program.starts_with(p));
+    let anywhere: Option<(&'static [&'static str], &'static str)> = match plain[..] {
+        ["mostra" | "mostre" | "abre" | "abra", "todas", "janelas"] | ["mostra" | "mostre" | "abre" | "abra", "todas", "janelas", "abertas"] | ["abre" | "abra" | "mostra", "visao", "tarefas"] => Some((&["win+tab"], "Aqui estão as janelas.")),
+        ["abre" | "abra" | "mostra", "emoji" | "emojis"] | ["abre" | "abra" | "mostra", "painel" | "teclado", "emoji" | "emojis"] => Some((&["win+."], "Abri os emojis.")),
+        ["abre" | "abra" | "mostra" | "mostre", "historico", "area", "transferencia"] | ["mostra" | "mostre", "que", "eu", "copiei"] => Some((&["win+v"], "Abri o que você copiou.")),
+        ["tira" | "tire", "print" | "captura", "area" | "parte", ..] if plain.len() <= 5 => Some((&["win+shift+s"], "Marca a área com o mouse.")),
+        _ => None,
+    };
+    if anywhere.is_some() { return anywhere; }
+    if program == "explorer.exe" && !writes_in(front) {
+        return match plain[..] {
+            ["cria" | "crie" | "criar" | "faz" | "faca", "nova", "pasta"] | ["cria" | "crie" | "criar" | "faz" | "faca", "pasta", "nova"] | ["nova", "pasta"] => Some((&["ctrl+shift+n"], "Criei a pasta. É só dizer o nome.")),
+            _ => None,
+        };
+    }
+    if browser {
+        let page = match plain[..] {
+            // From the address bar, which then gives the page back.
+            ["copia" | "copie" | "copiar", "link" | "endereco" | "url", "pagina" | "site" | "aba"] => Some((&["ctrl+l", "ctrl+c", "esc", "esc"][..], "Copiei o link da página.")),
+            // The same in every browser, unlike a shortcut of its own.
+            ["duplica" | "duplique" | "duplicar", "aba" | "guia" | "pagina"] => Some((&["ctrl+l", "alt+enter"][..], "Dupliquei a aba.")),
+            ["limpa" | "limpe" | "apaga" | "apague", "historico"] | ["limpa" | "limpe" | "apaga" | "apague", "historico", "navegador" | "navegacao"] => Some((&["ctrl+shift+delete"][..], "Escolhe o que apagar e confirma.")),
+            _ => None,
+        };
+        if page.is_some() { return page; }
+    }
+    if !writes_in(front) { return None; }
+    match plain[..] {
+        ["vai" | "va" | "volta", "comeco" | "inicio", "linha"] => Some((&["home"], "Pronto.")),
+        ["vai" | "va", "fim" | "final", "linha"] => Some((&["end"], "Pronto.")),
+        // In a chat, Enter alone would send it.
+        ["pula" | "pule", "linha"] | ["nova", "linha"] | ["quebra" | "quebre", "linha"] => Some((&["shift+enter"], "Pronto.")),
+        ["seleciona" | "selecione", "linha"] | ["seleciona" | "selecione", "linha", "toda" | "inteira"] => Some((&["home", "shift+end"], "Selecionei a linha.")),
+        ["copia" | "copie", "linha"] => Some((&["home", "shift+end", "ctrl+c"], "Copiei a linha.")),
+        ["apaga" | "apague", "linha"] => Some((&["home", "shift+end", "delete"], "Apaguei a linha.")),
+        ["apaga" | "apague", "ultima", "palavra"] | ["apaga" | "apague", "palavra"] => Some((&["ctrl+backspace"], "Apaguei a palavra.")),
+        ["coloca" | "coloque" | "deixa" | "deixe" | "bota", "em", "negrito"] | ["negrito"] if !office => Some((&["ctrl+b"], "Pronto.")),
+        ["coloca" | "coloque" | "deixa" | "deixe" | "bota", "em", "italico"] | ["italico"] => Some((&["ctrl+i"], "Pronto.")),
+        _ => None,
+    }
+}
+
 /// Whether the window in front shows the page that a step is for.
 pub(crate) fn shows_page(title: &str, page: &str) -> bool {
     titled(title, &words(page))
@@ -304,6 +361,9 @@ pub(crate) fn plan(whole: &str, windows: &[WindowInfo], front: Option<&UiSnapsho
     };
     if let Some(text) = front.filter(|_| asked.len() == 1).and_then(|s| to_write(ask, s)) {
         return Some(write(vec![step("type_text", json!({"text": text}))], "Escrevi."));
+    }
+    if let Some((keys, done)) = front.filter(|_| asked.len() == 1).and_then(|s| by_keys(ask, s)) {
+        return Some(write(keys.iter().map(|k| step("hotkey", json!({"keys": k}))).collect(), done));
     }
     if let Some(what) = video_wanted(ask).filter(|_| asked.len() <= 1) {
         return Some(play_first(&what, true));
@@ -611,6 +671,28 @@ mod tests {
                 state: shown.then(|| "selected".into()), ..Default::default() });
         }
         s
+    }
+
+    #[test]
+    fn keys_go_where_they_belong() {
+        let front = |process: &str, focus: Option<&str>| {
+            let mut s = UiSnapshot { window: window(1, "x", process), ..Default::default() };
+            if let Some(role) = focus { s.nodes.push(UiNode { id: "f".into(), role: role.into(), has_focus: true, is_enabled: true, ..Default::default() }); }
+            s
+        };
+        let keys = |ask: &str, s: &UiSnapshot| plan(ask, &open(), Some(s)).filter(|p| p.contains("hotkey"));
+        let (page, field, notes, folder) = (front("msedge.exe", None), front("msedge.exe", Some("edit")), front("Notepad.exe", Some("doc")), front("explorer.exe", None));
+        for (ask, s, key) in [
+            ("Copia o link da página", &page, "ctrl+l"), ("Duplica a aba, por favor", &page, "alt+enter"), ("Apaga essa linha", &notes, "shift+end"), ("Apaga a última palavra", &field, "ctrl+backspace"),
+            ("Vai pro fim da linha", &notes, r#""end""#), ("Pula uma linha", &field, "shift+enter"), ("Cria uma pasta nova", &folder, "ctrl+shift+n"), ("Mostra todas as janelas", &folder, "win+tab"),
+            ("Abre o histórico da área de transferência", &page, "win+v"), ("Tira um print de uma área", &page, "win+shift+s"), ("Coloca em negrito", &field, "ctrl+b"), ("Limpa o histórico", &page, "ctrl+shift+delete"),
+        ] {
+            assert!(keys(ask, s).unwrap_or_else(|| panic!("{ask}")).contains(key), "{ask}");
+        }
+        for (ask, s) in [("Apaga essa linha", &folder), ("Apaga essa linha", &page), ("Cria uma pasta nova", &notes), ("Cria uma pasta nova chamada Fotos", &folder), ("Copia o link do vídeo do João", &page),
+            ("Coloca em negrito", &front("WINWORD.EXE", Some("doc"))), ("Apaga a linha 3", &notes), ("Limpa o histórico", &notes), ("Apaga a palavra banana", &notes)] {
+            assert_eq!(keys(ask, s), None, "{ask}");
+        }
     }
 
     #[test]
