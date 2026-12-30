@@ -27,5 +27,5 @@ jobs:
           [profile.dev.package.buadive-uia]
           opt-level = 2
           "@ | Out-File -Encoding ascii "$env:USERPROFILE/.cargo/config.toml"
-          foreach ($i in 1..3) { cargo test --locked -p buadive-agent --test menus -- --ignored --nocapture --test-threads=1 }
-          foreach ($i in 1..3) { cargo test --locked -p buadive-agent --test speed -- --ignored --nocapture --test-threads=1 --skip lab_paste --skip what_loading }
+          foreach ($i in 1..4) { cargo test --locked -p buadive-agent --test speed -- --ignored --nocapture --test-threads=1 }
+          foreach ($i in 1..2) { cargo test --locked -p buadive-agent --test menus -- --ignored --nocapture --test-threads=1 }
