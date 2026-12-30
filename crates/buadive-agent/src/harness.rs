@@ -341,10 +341,14 @@ impl AgentHarness {
     /// The first video of YouTube's list for these words, as soon as it is there.
     async fn first_video(&self, what: &str) -> Option<(UiSnapshot, String, String)> {
         const WAITS: Duration = Duration::from_secs(8);
+        // The list is there and none of it is certain: the model had better choose.
+        const UNCERTAIN: Duration = Duration::from_millis(1800);
         let begun = Instant::now();
-        while begun.elapsed() < WAITS && !self.hub.is_cancelled() {
+        let mut listed: Option<Instant> = None;
+        while begun.elapsed() < WAITS && !self.hub.is_cancelled() && listed.is_none_or(|at| at.elapsed() < UNCERTAIN) {
             if let Some(snap) = self.executor.read().await {
                 if let Some((id, title)) = crate::known::first_video(&snap, what) { return Some((snap, id, title)); }
+                if listed.is_none() && crate::known::lists_videos(&snap) { listed = Some(Instant::now()); }
             }
             tokio::time::sleep(Duration::from_millis(90)).await;
         }
@@ -1709,7 +1713,7 @@ impl AgentHarness {
                 let standalone = is_queued
                     || direct.as_ref().is_some_and(|d| (!has_more || crate::local::is_opening(d) || speaking && buadive_core::portuguese::is_instant(&input.text)) && !needs_model_check(&input, d))
                     // The video that is played after it needs no model either.
-                    || direct.is_some() && input.is_final && crate::known::plays_first(&input.text).is_some();
+                    || direct.is_some() && input.is_final && crate::known::video_wanted(&input.text).is_some();
                 if standalone && !model_ready && direct.as_ref().is_some_and(|d| d.has_trailing_clause) {
                     // The model is probably next, so get its session ready meanwhile.
                     let (p, kind, model, effort) = (providers.clone(), cfg.provider.clone(), cfg.model.clone(), cfg.reasoning_effort);
@@ -1948,7 +1952,7 @@ impl AgentHarness {
                     closed += closes;
                     // The list of videos opens now, and the first one is meant.
                     if input.is_final && tool == "open_url" && pinned_hwnd.is_none() {
-                        goes_on = crate::known::plays_first(&input.text).map(|what| crate::known::play_first(&what, false));
+                        goes_on = crate::known::video_wanted(&input.text).map(|what| crate::known::play_first(&what, false));
                     }
                     // While this opens, the second AI plans what comes after it.
                     if input.is_final && has_trailing && goes_on.is_none() {
