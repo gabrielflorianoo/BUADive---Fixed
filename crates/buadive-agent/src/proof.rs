@@ -246,8 +246,7 @@ fn by_name(request: &str, w: &WindowInfo) -> bool {
     let title = fold(&w.title.to_lowercase());
     let program = w.process_name.to_ascii_lowercase();
     // "Bloco de notas" is Notepad, whatever language Windows is in.
-    let called = speech::closing(&request).is_some_and(|c| c.what == speech::Closed::Named) && speech::names_window(&said.join(" "), "", &w.process_name);
-    called || said.iter().any(|s| title.split(|c: char| !c.is_alphanumeric()).any(|t| t == *s) || program.trim_end_matches(".exe") == *s)
+    speech::closes_program(&request, &w.process_name) || said.iter().any(|s| title.split(|c: char| !c.is_alphanumeric()).any(|t| t == *s) || program.trim_end_matches(".exe") == *s)
 }
 
 /// Whether both pictures of one window are the same.
@@ -358,6 +357,13 @@ mod tests {
         for request in ["Pinte a tela de branco", "Feche essa janela", "Feche o site"] {
             assert_eq!(from_windows(request, &before, &[other.clone()]), None, "{request}");
         }
-        assert_eq!(from_windows("Feche o Paint e abra o Word", &before, &[other]), None, "Word still needs a look");
+        assert_eq!(from_windows("Feche o Paint e abra o Word", &before, &[other.clone()]), None, "Word still needs a look");
+        // Known by its Portuguese name, and "tudo" is not about the other windows.
+        let notepad = WindowInfo { hwnd: 9, title: "Untitled - Notepad".into(), process_name: "Notepad.exe".into(), ..Default::default() };
+        let agent = WindowInfo { hwnd: 10, title: "hosted-compute-agent".into(), process_name: "WindowsTerminal.exe".into(), ..Default::default() };
+        for ask in ["Feche o bloco de notas", "Feche o bloco de notas, por favor. Já terminei tudo por aqui.", "Fecha o bloco de notas sem salvar"] {
+            assert_eq!(from_windows(ask, &[notepad.clone(), agent.clone()], &[agent.clone()]), Some(Known::Yes), "{ask}");
+            assert!(matches!(from_windows(ask, &[notepad.clone(), agent.clone()], &[notepad.clone(), agent.clone()]), Some(Known::No(..))), "{ask}");
+        }
     }
 }

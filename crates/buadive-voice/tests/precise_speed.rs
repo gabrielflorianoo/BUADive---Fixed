@@ -96,15 +96,23 @@ fn what_it_makes_of_names() {
     let vocab = Vocabulary::new([], []);
     let corrector = buadive_voice::ContextSpeechCorrector::new();
     let list = std::fs::read_to_string(dir.join("terms.tsv")).unwrap();
+    // "Abre", "abra" and "abrir" are the same order, however the voice said it.
+    let same = |text: &str| -> Vec<String> {
+        plain(&text.replace("e-mail", "email").replace("E-mail", "email")).into_iter().map(|w| match w.as_str() {
+            "abra" | "abrir" => "abre".into(), "feche" | "fechar" => "fecha".into(), "clique" | "clicar" => "clica".into(), "tire" => "tira".into(),
+            "ligue" => "liga".into(), "pause" => "pausa".into(), "atualize" => "atualiza".into(), "pro" => "por".into(), _ => w,
+        }).collect()
+    };
     let (mut all, mut wrong) = (0, 0);
     for line in list.lines().filter(|l| !l.is_empty()) {
         let (text, file) = line.split_once('\t').unwrap();
         let heard = engine.transcribe(&wav(&dir.join(file)), &vocab).unwrap();
         let fixed = buadive_core::speech::fix_names(&corrector.correct(&buadive_core::speech::fix_names(&heard)).corrected);
-        let bad = errors(&plain(text), &plain(&fixed));
+        let bad = errors(&same(text), &same(&fixed));
         all += 1;
         wrong += usize::from(bad > 0);
         println!("[TERM] {} | {text} | {heard} | {fixed}", if bad == 0 { "ok " } else { "BAD" });
     }
     println!("[MEASURED] {wrong} of {all} sentences with a name have a wrong word");
+    assert!(wrong * 4 <= all, "names are read worse than before");
 }

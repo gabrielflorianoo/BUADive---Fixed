@@ -77,7 +77,12 @@ async fn what_is_clear_needs_no_model() {
     let browser = within("the two pages did not open", async || open("Cake recipes").await.or(open("Weather today").await)).await;
     let _ = buadive_cursor::manage_window_hwnd(browser.hwnd, buadive_cursor::WindowAction::Focus);
     let names = || async { uia().snapshot_window(browser.hwnd, 90).await.map(|s| s.nodes.iter().filter(|n| n.role == "tab").map(|n| n.name.clone()).collect::<Vec<_>>()).unwrap_or_default() };
-    let both = within("the tabs are not in the list", async || Some(names().await).filter(|t| t.len() == 2)).await;
+    let both = within("the tabs are not in the list", async || {
+        let all = names().await;
+        let both = ["Cake", "Weather"].iter().all(|n| all.iter().any(|t| t.contains(n)));
+        if !both { eprintln!("  tabs so far: {all:?} in {:?}", browser.title); }
+        both.then_some(all)
+    }).await;
     tokio::time::sleep(Duration::from_millis(800)).await;
     let hidden = if buadive_cursor::window_title(browser.hwnd).contains("Cake") { ("Feche a aba do Weather today", "Weather", "Cake") } else { ("Feche a aba do Cake recipes", "Cake", "Weather") };
     let tab = desk.ask(hidden.0, None).await;

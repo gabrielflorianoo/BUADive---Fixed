@@ -207,6 +207,9 @@ fn heard_as(compact: &str, count: usize, before: &str) -> Option<&'static str> {
         (2, "vescode" | "viscode" | "vecode" | "vessecode" | "vscode") | (1, "vescode" | "viscode") | (3, "vscode" | "veescode") => "VS Code",
         (1 | 2, "depsique" | "dipsique" | "dipsic" | "dipsik" | "deepsic" | "deepsique" | "deepseek" | "dipesique" | "depsic" | "dipsick") => "DeepSeek",
         (1..=3, "chatgpt" | "chetgpt" | "chattgpt" | "chetdepet" | "chatdepet" | "chetgepet" | "chatgepet" | "chatgepete" | "chetgepete" | "chatdepete" | "chetdepete" | "chatjpt" | "chatgept" | "chatgpet") => "ChatGPT",
+        (1, "tim") if after(&["abre", "abra", "abrir", "inicia", "inicie"]) => "Steam",
+        (1, "istim" | "stim" | "estim") => "Steam",
+        (1, "controux" | "controu") => "Ctrl",
         (2, "wifi" | "uaifai") | (1, "uaifai") => "Wi-Fi",
         _ => return None,
     })
@@ -569,6 +572,16 @@ pub fn is_program(name: &str, process: &str) -> bool {
     !words.is_empty() && (words.iter().all(|w| also_called(process).contains(w)) || joined == process || joined.len() > 5 && distance(&joined, process) <= 1)
 }
 
+/// Whether the request is to close this program, by any of its names: "feche o bloco de notas, por
+/// favor, já terminei tudo" is Notepad and nothing else that is open.
+pub fn closes_program(request: &str, process: &str) -> bool {
+    parts(request).iter().filter(|p| asks_for(&p.text, Risk::Close)).any(|p| {
+        let words = Words::new(&p.text).trimmed();
+        let things: Vec<&str> = closed_things(&words).into_iter().take_while(|w| !matches!(*w, "e" | "sem" | "nao" | "and" | "without")).collect();
+        is_program(&things.join(" "), process)
+    })
+}
+
 /// Other names of a program.
 fn also_called(process: &str) -> &'static [&'static str] {
     match process {
@@ -624,7 +637,7 @@ mod tests {
             ("Copia essa o Rl e abre o site.", "Copia essa URL e abre o site."), ("Copia a rl do site", "Copia a URL do site"), ("copia essa rreel e abra", "copia essa URL e abra"),
             ("Abrir o Pd que eu baixei.", "Abrir o PDF que eu baixei."), ("Abre o ves code", "Abre o VS Code"), ("Abre o chet de Pet", "Abre o ChatGPT"), ("Abre o cloud", "Abre o Claude"),
             ("Pergunta para o de psique", "Pergunta para o DeepSeek"), ("Atualize o Doctor ver da Gp.", "Atualize o driver da GPU."), ("Desinstala o mode", "Desinstala o mod"), ("Feche o o Dive.", "Feche BUA Dive."),
-            ("Ligue o Wi Fi.", "Ligue o Wi-Fi."), ("Ative o dark mode", "Ative o dark mode"), ("Mande para o meu chat de casa", "Mande para o meu chat de casa"), ("Use o Google Cloud", "Use o Google Cloud")] {
+            ("Ligue o Wi Fi.", "Ligue o Wi-Fi."), ("Ative o dark mode", "Ative o dark mode"), ("Mande para o meu chat de casa", "Mande para o meu chat de casa"), ("Use o Google Cloud", "Use o Google Cloud"), ("Abre tim", "Abre Steam"), ("Abre o site da tim", "Abre o site da tim"), ("Aperta controux C", "Aperta Ctrl C")] {
             assert_eq!(fix_names(said), meant);
             assert!(!is_unfinished(meant), "{meant}");
         }
