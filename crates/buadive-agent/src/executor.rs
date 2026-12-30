@@ -92,6 +92,8 @@ pub(crate) fn action_label(tool: &str) -> &'static str {
         "media" => "Music and video",
         "set_brightness" => "Setting the brightness",
         "lock_screen" => "Locking the computer",
+        "remind" => "Setting a reminder",
+        "power" => "Turning the computer off",
         "move_reply" => "Moving my text",
         "listen" => "Listening",
         "inspect" => "Reading controls",
@@ -879,8 +881,8 @@ impl ToolExecutor {
                     let nth = texts.iter().filter(|t| **t == last).count() - 1;
                     if self.uia.page_jump(hwnd, &last, nth).await.is_err() { break; }
                     let before = texts.len();
-                    for _ in 0..8 {
-                        tokio::time::sleep(Duration::from_millis(180)).await;
+                    for _ in 0..6 {
+                        tokio::time::sleep(Duration::from_millis(140)).await;
                         texts = self.uia.page_text(hwnd).await.unwrap_or(texts);
                         if texts.len() > before { break; }
                     }
@@ -2029,6 +2031,46 @@ impl ToolExecutor {
                 let (was, is) = tokio::task::spawn_blocking(move || buadive_cursor::brightness::set(to, by)).await??;
                 summary = format!("Brightness {is}%");
                 output = format!("The brightness of the screen is {is}% now. It was {was}%.");
+            }
+
+            "remind" => {
+                if args["clear"] == true {
+                    let n = crate::remind::clear();
+                    summary = "Reminders off".into();
+                    output = format!("{n} reminder(s) were taken back.");
+                } else {
+                    let now = chrono::Local::now();
+                    let due = if let Some(at) = args["due"].as_str() { at.parse::<chrono::DateTime<chrono::Local>>().ok() }
+                        else if let Some(secs) = args["in"].as_i64().or_else(|| args["in"].as_str()?.parse().ok()) { chrono::TimeDelta::try_seconds(secs).map(|d| now + d) }
+                        else { args["at"].as_str().and_then(|at| crate::remind::wanted(&format!("me avisa às {at}"), now)).map(|r| r.due) };
+                    let due = due.filter(|d| *d > now).ok_or_else(|| anyhow!("remind needs 'in' (seconds) or 'at' (HH:MM)"))?;
+                    let text = args["text"].as_str().filter(|t| !t.trim().is_empty()).unwrap_or("O tempo acabou.").to_string();
+                    crate::remind::add(crate::remind::Reminder { due, text });
+                    summary = "Reminder set".into();
+                    output = format!("The user will be told {}, as long as BUA Dive is running then.", crate::remind::when(due, now));
+                }
+            }
+
+            "power" => {
+                let action = args["action"].as_str().unwrap_or("").to_string();
+                // Only the program itself sets this, after the user said yes.
+                if args["confirmed"] != true { return Err(anyhow!("the user has to be asked first whether to turn the computer off")); }
+                if action != "sleep" {
+                    // "Para" or "cancela" still helps for a moment.
+                    let epoch = cancel_hub.as_ref().map(|h| h.cancel_epoch());
+                    for _ in 0..50 {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        if cancel_hub.as_ref().is_some_and(|h| h.is_cancelled() || Some(h.cancel_epoch()) != epoch) { return Err(anyhow!("stopped by the user, the computer stays on")); }
+                    }
+                }
+                match action.as_str() {
+                    "shutdown" => buadive_cursor::power::off(false)?,
+                    "restart" => buadive_cursor::power::off(true)?,
+                    "sleep" => { tokio::task::spawn_blocking(buadive_cursor::power::sleep).await??; }
+                    _ => return Err(anyhow!("power needs 'action': shutdown|restart|sleep")),
+                }
+                summary = "Turning off".into();
+                output = "Windows was told.".into();
             }
 
             "lock_screen" => {

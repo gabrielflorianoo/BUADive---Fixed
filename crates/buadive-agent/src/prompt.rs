@@ -32,7 +32,7 @@ read_page {about?} gives you the text of the whole page in the browser, also bel
 scroll_to {text} goes straight to the passage of the page that says this, however far down. text: a few words as they stand in [PAGE TEXT]. Never scroll step by step to look for something.
 list_windows {} | window_control {action:"focus|minimize|maximize|restore|close",title}
 click {id|name,of?|at|x,y,double?,right?,if_there?} (if_there:true for what may not come at all: a notice, "Don't save|Não salvar". The step is skipped if it doesn't.) | type_text {text,id?|name?,clear?,press_enter?} | toggle {id|name} | select {id|name} | expand {id|name,expand}
-set_volume {to:0-100|mute:true|false} is the computer's volume, exact and at once | media {action:"pause|play",of?:"music|video"} for what plays in any program, also behind others | set_brightness {to:0-100|by:20} of a notebook
+set_volume {to:0-100|mute:true|false} is the computer's volume, exact and at once | media {action:"pause|play",of?:"music|video"} for what plays in any program, also behind others | set_brightness {to:0-100|by:20} of a notebook | remind {in:seconds|at:"HH:MM",text} tells the user then
 hotkey {keys:"ctrl+l",x?,y?} | scroll {direction,amount?:6,id?}
 wait {ms, wait_for?|wait_gone?|watch_id?|watch_name?+current_value?|watch_text?|until_change?|wait_for_button?:"A|B"} wakes the moment the text appears, disappears or changes, or a new chat reply comes after watch_text. Never while the user is speaking. Not after a click just to let the screen settle: the next look waits for that by itself.
 clipboard_read {} | clipboard_write {text,paste?,x?,y?} paste:true for long text

@@ -61,7 +61,7 @@ fn act(tool: &str, args: &Value, last: Option<&Act>) -> Vec<Act> {
             "ctrl+end" | "ctrl+home" | "end" | "home" => Act::Quiet,
             _ => Act::Other,
         }],
-        "open_app" | "switch_tab" | "open_url" | "wait" | "watch_dom" | "inspect" | "screenshot" | "snippet" | "scroll" | "scroll_to" | "recall" | "read_page" | "listen" | "set_volume" | "media" | "set_brightness" | "lock_screen" | "done" => vec![Act::Quiet],
+        "open_app" | "switch_tab" | "open_url" | "wait" | "watch_dom" | "inspect" | "screenshot" | "snippet" | "scroll" | "scroll_to" | "recall" | "read_page" | "listen" | "set_volume" | "media" | "set_brightness" | "lock_screen" | "remind" | "power" | "done" => vec![Act::Quiet],
         _ => vec![Act::Other],
     }
 }

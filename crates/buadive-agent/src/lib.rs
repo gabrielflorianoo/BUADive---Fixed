@@ -1,6 +1,7 @@
 mod shapes;
 mod still;
 mod bot;
+mod remind;
 mod search;
 mod agenda;
 mod ahead;
@@ -43,3 +44,5 @@ pub use sandbox::{
 };
 pub use task_record::TaskRecord;
 
+/// How many reminders are still to come.
+pub fn reminders_to_come() -> usize { remind::to_come() }
