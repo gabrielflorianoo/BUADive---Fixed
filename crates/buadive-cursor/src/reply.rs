@@ -4,6 +4,7 @@
 //! Windows draws the letters here, unlike in the bar: replies can hold names in any script and
 //! emoji, and Windows finds a font for each.
 use anyhow::{anyhow, Result};
+use std::collections::VecDeque;
 use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, PremultipliedColorU8, Transform};
@@ -27,7 +28,15 @@ const FONT: i32 = 19;
 const TEXT_WIDTH: i32 = 560;
 const PADDING: (i32, i32) = (20, 14);
 const ABOVE_EDGE: i32 = 28;
-const MAX_CHARS: usize = 600;
+const MAX_CHARS: usize = 2400;
+/// What stands on the screen at once. A longer answer follows page by page, each with time to read it.
+const PAGE_CHARS: usize = 240;
+/// A line of its own with these dashes puts what follows into another box, for a few short things
+/// that are easier to compare side by side. Longer ones are read page by page instead.
+const NEXT_BOX: &str = "---";
+const BOXES: usize = 3;
+const BOX_CHARS: usize = 160;
+const BOX_GAP: i32 = 8;
 const FADE: Duration = Duration::from_millis(220);
 /// One word at a time, fast enough not to hold up a quick reader.
 const PER_WORD: Duration = Duration::from_millis(45);
@@ -49,6 +58,8 @@ enum Message {
     Say(String),
     /// The beginning of an answer that is still being written.
     Writing(String),
+    /// The next part of a long answer.
+    Page(String),
 }
 
 struct Placing {
@@ -172,6 +183,63 @@ fn tidy(text: &str) -> String {
     format!("{}…", cut.rsplit_once(char::is_whitespace).map_or(cut.as_str(), |(start, _)| start))
 }
 
+/// The boxes that a text asks for, if it is a few short things.
+fn boxes(text: &str) -> Option<Vec<String>> {
+    let mut all = vec![String::new()];
+    for line in text.lines() {
+        if line.trim() == NEXT_BOX {
+            all.push(String::new());
+        } else if let Some(last) = all.last_mut() {
+            last.push_str(line);
+            last.push('\n');
+        }
+    }
+    let all: Vec<String> = all.iter().map(|b| b.trim().to_string()).filter(|b| !b.is_empty()).collect();
+    ((2..=BOXES).contains(&all.len()) && all.iter().all(|b| b.chars().count() <= BOX_CHARS)).then_some(all)
+}
+
+/// A long answer in parts that can be read at a glance, cut after a sentence or an item of a list
+/// where there is one. The first part stays the same however much text follows it.
+fn pages(text: &str) -> VecDeque<String> {
+    if boxes(text).is_some() {
+        return VecDeque::from([text.to_string()]);
+    }
+    let lines: Vec<&str> = text.lines().filter(|l| l.trim() != NEXT_BOX).collect();
+    let mut rest = lines.join("\n").trim().to_string();
+    let mut out = VecDeque::new();
+    while rest.chars().count() > PAGE_CHARS {
+        let limit = rest.char_indices().nth(PAGE_CHARS).map_or(rest.len(), |(i, _)| i);
+        let head = &rest[..limit];
+        // Not at a point inside a number or a name: a space or a new line has to follow.
+        let after = |marks: &[char]| head.char_indices().filter(|(i, c)| marks.contains(c) && rest[i + c.len_utf8()..].starts_with(char::is_whitespace))
+            .map(|(i, c)| i + c.len_utf8()).filter(|end| *end >= limit / 3).last();
+        let end = head.rfind('\n').filter(|end| *end >= limit / 3)
+            .or_else(|| after(&['.', '!', '?', ';']))
+            .or_else(|| after(&[',', ':']))
+            .or_else(|| head.rfind(char::is_whitespace))
+            .unwrap_or(limit);
+        out.push_back(format!("{} …", rest[..end].trim_end()));
+        rest = rest[end..].trim_start().to_string();
+    }
+    out.push_back(rest);
+    out
+}
+
+/// One box below the other, in one picture.
+fn stack(texts: &[String], scale: f32) -> Result<Pixmap> {
+    let each = texts.iter().map(|t| Bubble::new("", t, scale)?.paint("", t)).collect::<Result<Vec<_>>>()?;
+    let gap = (BOX_GAP as f32 * scale) as u32;
+    let width = each.iter().map(Pixmap::width).max().unwrap_or(1);
+    let height = each.iter().map(Pixmap::height).sum::<u32>() + gap * (each.len() as u32).saturating_sub(1);
+    let mut all = Pixmap::new(width, height.max(1)).ok_or_else(|| anyhow!("empty bubble"))?;
+    let mut top = 0;
+    for one in &each {
+        all.draw_pixmap(((width - one.width()) / 2) as i32, top, one.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None);
+        top += (one.height() + gap) as i32;
+    }
+    Ok(all)
+}
+
 /// Time to read the text once it is all there.
 fn reading_time(text: &str) -> Duration {
     Duration::from_millis((2500 + 55 * text.chars().count() as u64).min(16_000))
@@ -216,19 +284,30 @@ fn run(rx: mpsc::Receiver<Message>) -> Result<()> {
     let mut there = String::new();
     // Whether the answer of Windows was true, seen once on the screen.
     let mut checked = false;
+    // What is still to be shown of a long answer.
+    let mut later: VecDeque<String> = VecDeque::new();
     while let Some(message) = next.take() {
         let (text, goes_on) = match message {
             Message::Thought(t) => {
                 thought = t;
                 (String::new(), false)
             }
-            Message::Say(t) => (t, false),
-            Message::Writing(t) => (t, true),
+            Message::Say(t) => {
+                later = pages(&t);
+                (later.pop_front().unwrap_or_default(), false)
+            }
+            // While it is written, only the first part is shown. The rest follows once all is there.
+            Message::Writing(t) => (pages(&t).pop_front().unwrap_or_default(), true),
+            Message::Page(t) => (t, false),
         };
+        if text.is_empty() || goes_on {
+            later.clear();
+        }
         let scale = (unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) } as f32 / 96.0).clamp(1.0, 3.0);
-        let bubble = Bubble::new(&thought, &text, scale)?;
-        // A thought is there at once. The result is written word by word.
-        let ends = if text.is_empty() { vec![0] } else { word_ends(&text) };
+        let boxed = boxes(&text);
+        let bubble = Bubble::new(if boxed.is_some() { "" } else { &thought }, if boxed.is_some() { "" } else { &text }, scale)?;
+        // A thought is there at once. The result is written word by word, boxes all at once.
+        let ends = if text.is_empty() { vec![0] } else if boxed.is_some() { vec![text.len()] } else { word_ends(&text) };
         // Words that are there already are not written again.
         let ready = if text.is_empty() || !text.starts_with(there.as_str()) { 0 } else { ends.iter().take_while(|e| **e <= there.len()).count() as u32 };
         let begin = Instant::now().checked_sub(PER_WORD * ready).unwrap_or_else(Instant::now);
@@ -241,7 +320,10 @@ fn run(rx: mpsc::Receiver<Message>) -> Result<()> {
             let opacity = 1.0 - begin.elapsed().saturating_sub(end).as_secs_f32() / FADE.as_secs_f32();
             if words != shown || picture.is_none() {
                 shown = words;
-                picture = Some(bubble.paint(&thought, &text[..ends[words - 1]])?);
+                picture = Some(match &boxed {
+                    Some(boxed) => stack(boxed, scale)?,
+                    None => bubble.paint(&thought, &text[..ends[words - 1]])?,
+                });
                 there = text[..ends[words - 1]].to_string();
                 at = None;
             }
@@ -253,7 +335,7 @@ fn run(rx: mpsc::Receiver<Message>) -> Result<()> {
                     let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
                     crate::own::text_at((place.0, place.1, place.0 + picture.width() as i32, place.1 + picture.height() as i32));
                 }
-                if let Some((x, y)) = at.filter(|_| !checked && opacity >= 1.0 && begin.elapsed() > Duration::from_millis(250)) {
+                if let Some((x, y)) = at.filter(|_| !checked && boxed.is_none() && opacity >= 1.0 && begin.elapsed() > Duration::from_millis(250)) {
                     let (w, h) = (picture.width() as i32, picture.height() as i32);
                     let seen = crate::screenshot::capture_scaled_bgra(None, x, y, w, h, w, h).ok().and_then(|now| crate::own::shows(picture, &now));
                     if let Some(seen) = seen {
@@ -279,6 +361,9 @@ fn run(rx: mpsc::Receiver<Message>) -> Result<()> {
         }
         if !text.is_empty() && !goes_on || next.is_none() {
             thought.clear();
+        }
+        if next.is_none() {
+            next = later.pop_front().map(Message::Page);
         }
         if next.is_none() {
             let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
@@ -473,12 +558,36 @@ mod tests {
     #[test]
     fn long_text_keeps_whole_words_and_is_written_word_by_word() {
         assert_eq!(tidy("  **Pronto!** Abri `eBay`. "), "Pronto! Abri eBay.");
-        let long = tidy(&"cachorro ".repeat(200));
+        let long = tidy(&"cachorro ".repeat(400));
         assert!(long.chars().count() <= MAX_CHARS + 1 && long.ends_with("cachorro…"));
         let text = "É mesmo! 😄 Pronto";
         let shown: Vec<&str> = word_ends(text).iter().map(|end| &text[..*end]).collect();
         assert_eq!(shown, ["É", "É mesmo!", "É mesmo! 😄", text]);
         assert!(reading_time("Pronto") < reading_time(&long) && reading_time(&long) <= Duration::from_secs(16));
+    }
+
+    #[test]
+    fn a_long_answer_comes_in_parts_and_loses_nothing() {
+        let long = "Adaptador Y na Amazon por R$ 3,58. ".repeat(20);
+        let parts = pages(long.trim());
+        assert!(parts.len() > 2 && parts.iter().all(|p| p.chars().count() <= PAGE_CHARS + 2));
+        assert!(parts.iter().rev().skip(1).all(|p| p.ends_with("3,58. …")), "{parts:?}");
+        assert_eq!(parts.iter().map(|p| p.trim_end_matches(" …")).collect::<Vec<_>>().join(" "), long.trim());
+        // Written while it arrives, the first part does not change.
+        assert_eq!(pages(&long[..300])[0], parts[0]);
+        assert_eq!(pages("Pronto."), ["Pronto."]);
+    }
+
+    #[test]
+    fn a_few_short_things_get_boxes_of_their_own() {
+        let two = "Amazon: R$ 3,58\n---\nShopee: R$ 9,90";
+        assert_eq!(boxes(two).unwrap(), ["Amazon: R$ 3,58", "Shopee: R$ 9,90"]);
+        assert_eq!(pages(two).len(), 1);
+        let (one, both) = (stack(&["Amazon: R$ 3,58".into()], 1.0).unwrap(), stack(&boxes(two).unwrap(), 1.0).unwrap());
+        assert!(both.height() > 2 * one.height());
+        // Long ones are read one after the other.
+        let long = format!("{}\n---\nShopee", "Amazon ".repeat(60));
+        assert!(boxes(&long).is_none() && pages(&long).len() > 1 && !pages(&long).iter().any(|p| p.contains("---")));
     }
 
     #[test]
