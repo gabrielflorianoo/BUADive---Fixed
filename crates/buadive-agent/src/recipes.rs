@@ -224,6 +224,12 @@ impl Trail {
     pub(crate) fn failed(&mut self) {
         self.bound = true;
     }
+
+    /// The plan depended on what was open, and is worked out anew each time. Repeated blindly,
+    /// "feche o bloco de notas" would close the first of two.
+    pub(crate) fn only_now(&mut self) {
+        self.bound = true;
+    }
 }
 
 impl Recipes {

@@ -2121,6 +2121,7 @@ impl AgentHarness {
                     prepared = crate::known::answer(ask, chrono::Local::now()).or_else(|| crate::known::plan(ask, &open, last_snap.as_ref()));
                     known = Some(ask.clone());
                     if prepared.is_some() {
+                        trail.only_now();
                         self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision, "Clear enough without the model", ask));
                     }
                 }
