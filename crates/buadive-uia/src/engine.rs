@@ -33,7 +33,7 @@ use windows::Win32::UI::Accessibility::{
     UIA_IsExpandCollapsePatternAvailablePropertyId, UIA_IsInvokePatternAvailablePropertyId,
     UIA_IsControlElementPropertyId, UIA_IsOffscreenPropertyId, UIA_IsScrollPatternAvailablePropertyId,
     UIA_IsSelectionItemPatternAvailablePropertyId, UIA_IsTogglePatternAvailablePropertyId,
-    UIA_IsValuePatternAvailablePropertyId, UIA_LegacyIAccessiblePatternId, UIA_ListControlTypeId,
+    UIA_FrameworkIdPropertyId, UIA_IsPasswordPropertyId, UIA_IsValuePatternAvailablePropertyId, UIA_LegacyIAccessiblePatternId, UIA_ListControlTypeId,
     UIA_ListItemControlTypeId, UIA_MenuBarControlTypeId, UIA_MenuControlTypeId,
     UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_PaneControlTypeId,
     UIA_RadioButtonControlTypeId, UIA_ScrollPatternId, UIA_SelectionItemIsSelectedPropertyId,
@@ -195,7 +195,7 @@ impl UiaEngine {
                     }
                 }
 
-                let init_res = (|| -> Result<(IUIAutomation, IUIAutomationCacheRequest)> {
+                let init_res = (|| -> Result<(IUIAutomation, IUIAutomationCacheRequest, Few)> {
                     let automation: IUIAutomation = unsafe {
                         CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
                             .or_else(|_| CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER))
@@ -210,10 +210,11 @@ impl UiaEngine {
                         }
                     }
                     let cache_req = build_cache_request(&automation)?;
-                    Ok((automation, cache_req))
+                    let few = Few::new(&automation)?;
+                    Ok((automation, cache_req, few))
                 })();
 
-                let (automation, cache_req) = match init_res {
+                let (automation, cache_req, few) = match init_res {
                     Ok(v) => {
                         let _ = ready_tx.send(Ok(()));
                         v
@@ -261,7 +262,7 @@ impl UiaEngine {
                             let _ = reply.send(page_text(&automation, HWND(hwnd as *mut core::ffi::c_void)));
                         }
                         UiaCommand::FocusedText { reply } => {
-                            let _ = reply.send(Ok(focused_text(&automation)));
+                            let _ = reply.send(Ok(focused_text(&automation, &few)));
                         }
                         UiaCommand::QueryFocused { reply } => {
                             let res = query_focused_element(&automation, &cache_req, &mut element_cache);
@@ -398,10 +399,10 @@ impl UiaEngine {
                             let _ = reply.send(res);
                         }
                         UiaCommand::Aim { node, inside, by_place, reply } => {
-                            let _ = reply.send(Ok(exec_aim(&automation, &element_cache, &node, &inside, by_place && read_at.elapsed() < STILL_THERE)));
+                            let _ = reply.send(Ok(exec_aim(&automation, &few, &element_cache, &node, &inside, by_place && read_at.elapsed() < STILL_THERE)));
                         }
                         UiaCommand::At { x, y, reply } => {
-                            let _ = reply.send(Ok(exec_at(&automation, x, y)));
+                            let _ = reply.send(Ok(exec_at(&automation, &few, x, y)));
                         }
                         UiaCommand::Toggle { element_id, reply } => {
                             let res = exec_toggle(&element_cache, &element_id);
@@ -775,6 +776,31 @@ fn build_cache_request(automation: &IUIAutomation) -> Result<IUIAutomationCacheR
             let _ = req.AddProperty(prop);
         }
         Ok(req)
+    }
+}
+
+/// The few facts that a click and a look at a field need, each set read in one answer. Every
+/// question to another program waits until that one gets its turn on the processor, and on a busy
+/// computer twenty questions for one click took a third of a second.
+struct Few {
+    place: IUIAutomationCacheRequest,
+    field: IUIAutomationCacheRequest,
+}
+
+impl Few {
+    fn new(automation: &IUIAutomation) -> Result<Self> {
+        let of = |props: &[windows::Win32::UI::Accessibility::UIA_PROPERTY_ID]| -> Result<IUIAutomationCacheRequest> {
+            unsafe {
+                let req = automation.CreateCacheRequest()?;
+                req.SetTreeScope(TreeScope_Element)?;
+                for prop in props { req.AddProperty(*prop)?; }
+                Ok(req)
+            }
+        };
+        Ok(Self {
+            place: of(&[UIA_NamePropertyId, UIA_ControlTypePropertyId, UIA_BoundingRectanglePropertyId, UIA_IsOffscreenPropertyId])?,
+            field: of(&[UIA_IsPasswordPropertyId, UIA_ControlTypePropertyId, UIA_FrameworkIdPropertyId, UIA_ValueValuePropertyId, UIA_IsValuePatternAvailablePropertyId])?,
+        })
     }
 }
 
@@ -1446,11 +1472,12 @@ fn cached_as<'a>(
         .map(|(id, (elem, _))| (id, elem))
 }
 
-fn current_rect(elem: &IUIAutomationElement) -> Option<Rect> {
+fn current_rect(few: &Few, elem: &IUIAutomationElement) -> Option<Rect> {
     unsafe {
-        let r = elem.CurrentBoundingRectangle().ok()?;
+        let now = elem.BuildUpdatedCache(&few.place).ok()?;
+        let r = now.CachedBoundingRectangle().ok()?;
         let rect = Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
-        (rect.width() >= 2 && rect.height() >= 2 && !elem.CurrentIsOffscreen().map(|b| b.as_bool()).unwrap_or(false)).then_some(rect)
+        (rect.width() >= 2 && rect.height() >= 2 && !now.CachedIsOffscreen().map(|b| b.as_bool()).unwrap_or(false)).then_some(rect)
     }
 }
 
@@ -1485,35 +1512,37 @@ fn holders(automation: &IUIAutomation, elem: &IUIAutomationElement) -> Vec<IUIAu
 }
 
 /// Goes up from whatever text or picture is on top at (x, y) to a control, or to `target`.
+/// `around` is what holds the target. It is asked for only if something else is on top.
 fn hit(
     automation: &IUIAutomation,
+    few: &Few,
     x: i32,
     y: i32,
-    target: Option<(&IUIAutomationElement, &[IUIAutomationElement])>,
+    target: Option<(&IUIAutomationElement, &std::cell::OnceCell<Vec<IUIAutomationElement>>)>,
 ) -> Hit {
     unsafe {
         let Ok(walker) = automation.ControlViewWalker() else { return Hit::Unsure };
-        let Ok(top) = automation.ElementFromPoint(POINT { x, y }) else { return Hit::Unsure };
+        let Ok(top) = automation.ElementFromPointBuildCache(POINT { x, y }, &few.place) else { return Hit::Unsure };
         let mut at = Some(top.clone());
         for _ in 0..12 {
             let Some(elem) = at else { break };
             if target.is_some_and(|(t, _)| same(automation, &elem, t)) {
                 return Hit::Target;
             }
-            let role = elem.CurrentControlType().map(|c| control_type_to_short_role(c.0)).unwrap_or("");
+            let role = elem.CachedControlType().map(|c| control_type_to_short_role(c.0)).unwrap_or("");
             if matches!(role, "btn" | "link" | "chk" | "rad" | "tab" | "menu" | "combo" | "edit" | "slider") {
-                let name = elem.CurrentName().map(|b| b.to_string()).unwrap_or_default();
+                let name = elem.CachedName().map(|b| b.to_string()).unwrap_or_default();
                 return Hit::Control(role.to_string(), name.trim().chars().take(60).collect());
             }
             if matches!(role, "doc" | "win") {
                 break;
             }
-            at = walker.GetParentElement(&elem).ok();
+            at = walker.GetParentElementBuildCache(&elem, &few.place).ok();
         }
         match target {
-            Some((_, holders)) if !holders.iter().any(|h| same(automation, &top, h)) => {
-                let role = top.CurrentControlType().map(|c| control_type_to_short_role(c.0)).unwrap_or("");
-                let name = top.CurrentName().map(|b| b.to_string()).unwrap_or_default();
+            Some((elem, around)) if !around.get_or_init(|| holders(automation, elem)).iter().any(|h| same(automation, &top, h)) => {
+                let role = top.CachedControlType().map(|c| control_type_to_short_role(c.0)).unwrap_or("");
+                let name = top.CachedName().map(|b| b.to_string()).unwrap_or_default();
                 Hit::Over(format!("{role} \"{}\"", name.trim().chars().take(60).collect::<String>()))
             }
             _ => Hit::Unsure,
@@ -1521,8 +1550,8 @@ fn hit(
     }
 }
 
-fn exec_at(automation: &IUIAutomation, x: i32, y: i32) -> Option<(String, String)> {
-    match hit(automation, x, y, None) {
+fn exec_at(automation: &IUIAutomation, few: &Few, x: i32, y: i32) -> Option<(String, String)> {
+    match hit(automation, few, x, y, None) {
         Hit::Control(role, name) => Some((role, name)),
         _ => None,
     }
@@ -1533,6 +1562,7 @@ const STILL_THERE: Duration = Duration::from_millis(250);
 
 fn exec_aim(
     automation: &IUIAutomation,
+    few: &Few,
     cache: &HashMap<String, (IUIAutomationElement, Rect)>,
     node: &UiNode,
     inside: &[Rect],
@@ -1541,25 +1571,25 @@ fn exec_aim(
     let Some((id, elem)) = cached_as(cache, node) else { return Aim::Unknown };
     let id = id.clone();
     // A button that is still sliding into place is waited for.
-    let Some(mut rect) = current_rect(elem) else { return Aim::Gone };
+    let Some(mut rect) = current_rect(few, elem) else { return Aim::Gone };
     let started = Instant::now();
     while (may_slide || rect != node.rect) && started.elapsed() < Duration::from_millis(1500) {
         std::thread::sleep(Duration::from_millis(60));
-        let Some(now) = current_rect(elem) else { return Aim::Gone };
+        let Some(now) = current_rect(few, elem) else { return Aim::Gone };
         if std::mem::replace(&mut rect, now) == now {
             break;
         }
     }
     let avoid = follow(inside, node.rect, rect);
     let points = places(rect, &avoid);
-    let around = holders(automation, elem);
+    let around = std::cell::OnceCell::new();
     let (mut unsure, mut covered) = (None, None);
     for (tried, &(x, y)) in points.iter().take(12).enumerate() {
-        let mut found = hit(automation, x, y, Some((elem, &around)));
+        let mut found = hit(automation, few, x, y, Some((elem, &around)));
         // The first hit test on a page can answer for how it looked before.
         if tried == 0 && !matches!(found, Hit::Target) {
             std::thread::sleep(Duration::from_millis(80));
-            found = hit(automation, x, y, Some((elem, &around)));
+            found = hit(automation, few, x, y, Some((elem, &around)));
         }
         match found {
             Hit::Target => return Aim::Ready { id, point: (x, y), rect },
@@ -2305,19 +2335,20 @@ fn page_text(automation: &IUIAutomation, hwnd: HWND) -> Result<Vec<String>> {
     }
 }
 
-fn focused_text(automation: &IUIAutomation) -> Option<String> {
+fn focused_text(automation: &IUIAutomation, few: &Few) -> Option<String> {
     const MOST: i32 = 60_000;
     unsafe {
-        let field = automation.GetFocusedElement().ok()?;
-        if field.CurrentIsPassword().is_ok_and(|p| p.as_bool()) {
+        let field = automation.GetFocusedElementBuildCache(&few.field).ok()?;
+        if field.CachedIsPassword().is_ok_and(|p| p.as_bool()) {
             return None;
         }
-        let document = field.CurrentControlType().is_ok_and(|t| t.0 == UIA_DocumentControlTypeId.0);
+        let document = field.CachedControlType().is_ok_and(|t| t.0 == UIA_DocumentControlTypeId.0);
         // The document of a browser is the whole page, and its value is the address.
-        if document && field.CurrentFrameworkId().is_ok_and(|f| f.to_string() == "Chrome") {
+        if document && field.CachedFrameworkId().is_ok_and(|f| f.to_string() == "Chrome") {
             return None;
         }
-        let value = || Some(field.GetCurrentPattern(UIA_ValuePatternId).ok()?.cast::<IUIAutomationValuePattern>().ok()?.CurrentValue().ok()?.to_string());
+        let value = || get_cached_bool(&field, UIA_IsValuePatternAvailablePropertyId)
+            .then(|| BSTR::try_from(&field.GetCachedPropertyValue(UIA_ValueValuePropertyId).ok()?).ok()).flatten().map(|v| v.to_string());
         let text = || Some(field.GetCurrentPattern(UIA_TextPatternId).ok()?.cast::<IUIAutomationTextPattern>().ok()?.DocumentRange().ok()?.GetText(MOST).ok()?.to_string());
         if document { text().or_else(value) } else { value().or_else(text) }
     }

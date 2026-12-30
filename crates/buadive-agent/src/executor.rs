@@ -48,6 +48,8 @@ pub struct ToolExecutor {
     pub(crate) preparer: crate::prepare::SessionPreparer,
     /// Gives the clipboard back after a long text went through it.
     giving_back: std::sync::Arc<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>>,
+    /// The button that was looked at last, what came of it, and when.
+    aimed: std::sync::Arc<std::sync::Mutex<Option<(UiNode, Aim, Instant, u64)>>>,
 }
 
 /// Short verbs for the notch and overlay. Never expose clipboard or typed content here.
@@ -220,7 +222,20 @@ impl ToolExecutor {
             second_color: Default::default(),
             preparer: Default::default(),
             giving_back: Default::default(),
+            aimed: Default::default(),
         }
+    }
+
+    /// Whether a button that its program presses itself is still there and free. The answer counts
+    /// for the click right after it too.
+    pub(crate) async fn still_free(&self, node: &UiNode) -> Result<Aim> {
+        let known = self.aimed.lock().unwrap_or_else(|e| e.into_inner()).take()
+            // The number in the answer belongs to that reading of the screen.
+            .filter(|(n, _, at, reading)| (&n.id, &n.name, n.rect, *reading) == (&node.id, &node.name, node.rect, self.uia.readings()) && at.elapsed() < Duration::from_millis(120));
+        if let Some((_, aim, ..)) = known { return Ok(aim); }
+        let aim = self.uia.aim_for(node, Vec::new(), false).await?;
+        *self.aimed.lock().unwrap_or_else(|e| e.into_inner()) = Some((node.clone(), aim.clone(), Instant::now(), self.uia.readings()));
+        Ok(aim)
     }
 
     /// Waits until the clipboard has again what the user or an earlier step put there.
@@ -996,7 +1011,8 @@ impl ToolExecutor {
                     Some(node) => {
                         let inside = last_snap.map(|s| aim::inside(node, &s.nodes)).unwrap_or_default();
                         let presses_itself = !by_mouse(node) && is_plain(node) && node.actions.contains(&UiAction::Invoke);
-                        Some(self.uia.aim_for(node, inside, !presses_itself).await.unwrap_or(Aim::Unknown))
+                        let aim = if presses_itself && inside.is_empty() { self.still_free(node).await } else { self.uia.aim_for(node, inside, !presses_itself).await };
+                        Some(aim.unwrap_or(Aim::Unknown))
                     }
                     None => None,
                 };
