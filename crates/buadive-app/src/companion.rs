@@ -146,7 +146,6 @@ pub struct CompanionState {
     active_lens_label: Option<String>,
     portuguese_installed: bool,
 
-    live_word_steer: bool,
     text_steerer: IncrementalWordSteerer,
     text_session: u64,
     selected_run_id: Option<String>,
@@ -208,7 +207,6 @@ impl CompanionState {
             cli_startup: deps.harness.providers.startup_status_for(&cfg.provider),
             active_lens_label: None,
             portuguese_installed: buadive_core::config::portuguese_complete(),
-            live_word_steer: true,
             text_session: buadive_voice::next_session(),
             text_steerer: IncrementalWordSteerer::new(stride),
             details: false,
@@ -340,7 +338,6 @@ impl CompanionState {
             cli_startup: None,
             active_lens_label: None,
             portuguese_installed: true,
-            live_word_steer: true,
             text_session: buadive_voice::next_session(),
             text_steerer: IncrementalWordSteerer::new(3),
             details: false,
@@ -539,7 +536,7 @@ impl CompanionState {
             self.text_session = buadive_voice::next_session();
             return;
         }
-        if !self.live_word_steer { return; }
+        if !self.cfg_snapshot.live_typing { return; }
         if let SteerDecision::EmitPartial { full, delta, word_count, .. } =
             self.text_steerer.on_partial(&self.goal_edit.text, true)
         {
@@ -2489,8 +2486,11 @@ fn build_models_pane(s: &CompanionState, k: &Kit) -> El {
                         .build(k),
                     ),
             )
-            .child(toggle_row("Live typing", "Start after three words while typing", s.live_word_steer,
-                "sw-3word", |s| s.live_word_steer = !s.live_word_steer, k))
+            .child(toggle_row("Live typing", "Start after three words while typing", s.cfg_snapshot.live_typing,
+                "sw-3word", |s| {
+                    s.cfg_snapshot.live_typing = !s.cfg_snapshot.live_typing;
+                    s.commit_config(true);
+                }, k))
             .child(toggle_row(
                 "Show agent cursor",
                 "Show the current action beside the agent pointer.",

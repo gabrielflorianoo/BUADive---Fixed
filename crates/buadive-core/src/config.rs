@@ -534,6 +534,9 @@ pub struct AppConfig {
     /// needed ahead. It costs one more model call for such requests.
     #[serde(default = "default_true")]
     pub early_thinking: bool,
+    /// Start on a typed request after its first words, while the rest is still being written.
+    #[serde(default)]
+    pub live_typing: bool,
     /// Dynamic Notch presentation style (`compact` animated pill or `detailed` 4-row HUD)
     #[serde(default)]
     pub notch_mode: NotchMode,
@@ -568,6 +571,7 @@ impl Default for AppConfig {
             think_ahead: true,
             match_thinking: true,
             help_models: Default::default(),
+            live_typing: false,
             notch_mode: NotchMode::Compact,
             hotkeys: HotkeyConfig::default(),
             voice: VoiceConfig::default(),
