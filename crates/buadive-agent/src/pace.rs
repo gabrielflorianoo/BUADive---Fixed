@@ -309,6 +309,16 @@ pub(crate) fn may_start(step: &PlannedStep, label: Option<&str>) -> bool {
     }
 }
 
+/// The model for the next turn. The quick one does the work; once something went wrong, the
+/// stronger one that the user chose takes over. Only with an API key, where the program keeps the
+/// conversation itself and another model can go on with it.
+pub fn model(cfg: &buadive_core::AppConfig, stuck: bool) -> String {
+    cfg.help_models.get(&cfg.provider)
+        .filter(|m| stuck && cfg.provider.is_byok() && !m.trim().is_empty())
+        .unwrap_or(&cfg.model)
+        .clone()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -511,5 +521,17 @@ mod tests {
         assert!(!landed("open_url", &json!({"url": "https://a.b"}), 5, 8, "Calculadora", "calc.exe"));
         assert!(!landed("switch_tab", &json!({}), 5, 0, "", ""));
         assert!(is_tab_key("ctrl+3") && is_tab_key("Ctrl+Shift+T") && !is_tab_key("ctrl+0") && !is_tab_key("ctrl+w"));
+    }
+
+    #[test]
+    fn the_stronger_model_only_takes_over_when_stuck_and_chosen() {
+        use buadive_core::{AppConfig, ProviderKind};
+        let mut cfg = AppConfig { provider: ProviderKind::OpenCodeGo, model: "quick".into(), ..AppConfig::default() };
+        assert_eq!(super::model(&cfg, true), "quick");
+        cfg.help_models.insert(ProviderKind::OpenCodeGo, "strong".into());
+        assert_eq!(super::model(&cfg, false), "quick");
+        assert_eq!(super::model(&cfg, true), "strong");
+        cfg.provider = ProviderKind::Codex;
+        assert_eq!(super::model(&cfg, true), "quick");
     }
 }

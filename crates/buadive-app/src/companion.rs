@@ -2120,6 +2120,34 @@ fn build_models_pane(s: &CompanionState, k: &Kit) -> El {
             );
         }
 
+    // A stronger model for when the quick one gets something wrong.
+    let mut helper = col().w_full().gap(4.0);
+    if s.cfg_snapshot.provider.is_byok() {
+        let kind = s.cfg_snapshot.provider.clone();
+        let chosen = s.cfg_snapshot.help_models.get(&kind).cloned().unwrap_or_default();
+        let mut chips = row().w_full().flex_wrap().gap(6.0);
+        let seeing = provider_models.iter().map(|m| m.id.clone())
+            .filter(|m| *m != s.cfg_snapshot.model && (kind != ProviderKind::OpenCodeGo || buadive_providers::opencode_go::sees_pictures(m)));
+        for id in std::iter::once(String::new()).chain(seeing.take(20)) {
+            let kind = kind.clone();
+            let key = format!("help-{}-{id}", kind.id());
+            let name = if id.is_empty() { "Off".to_string() } else { id.clone() };
+            chips = chips.child(
+                Button::new(name)
+                    .variant(if id == chosen { ButtonVariant::Contrast } else { ButtonVariant::Neutral })
+                    .control_size(ControlSize::Small)
+                    .on_press(move |s: &mut CompanionState| {
+                        if id.is_empty() { s.cfg_snapshot.help_models.remove(&kind); }
+                        else { s.cfg_snapshot.help_models.insert(kind.clone(), id.clone()); }
+                        s.commit_config(true);
+                    })
+                    .build(k)
+                    .key(key),
+            );
+        }
+        helper = helper.child(field_label("Stronger model when something goes wrong")).child(chips);
+    }
+
     let active_card = section_card(
         "Model",
         col()
@@ -2127,6 +2155,7 @@ fn build_models_pane(s: &CompanionState, k: &Kit) -> El {
             .gap(12.0)
             .child(prov_chips)
             .child(accounts::picker(s, k, &s.cfg_snapshot.provider, "model"))
+            .child(helper)
             .child(
                 row()
                     .w_full()

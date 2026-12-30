@@ -523,6 +523,10 @@ pub struct AppConfig {
     /// Simple requests are answered without much thought, and what went wrong gets more.
     #[serde(default = "default_true")]
     pub match_thinking: bool,
+    /// Per provider with an API key: a stronger model that takes over a task in which something
+    /// went wrong. None: the model in use goes on.
+    #[serde(default)]
+    pub help_models: std::collections::HashMap<ProviderKind, String>,
     /// A second, cheap model describes the screen after each change.
     #[serde(default = "default_true")]
     pub screen_watcher: bool,
@@ -563,6 +567,7 @@ impl Default for AppConfig {
             reply_thoughts: true,
             think_ahead: true,
             match_thinking: true,
+            help_models: Default::default(),
             notch_mode: NotchMode::Compact,
             hotkeys: HotkeyConfig::default(),
             voice: VoiceConfig::default(),

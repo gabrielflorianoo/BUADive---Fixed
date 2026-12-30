@@ -1069,6 +1069,8 @@ impl AgentHarness {
                 && p.provider_turns_in_session < rollover
         });
         let mut needs_session = !same_acp_context;
+        // Once something went wrong in a task, the stronger model stays on it to the end.
+        let mut stuck = false;
         let mut used_provider = same_acp_context;
         let mut provider_turns_in_session = if same_acp_context {
             resume.map_or(0, |p| p.provider_turns_in_session)
@@ -2753,6 +2755,13 @@ impl AgentHarness {
                 && last_snap.as_ref().is_some_and(|s| s.window.process_name.eq_ignore_ascii_case("mspaint.exe"))
                 && drawing_request(&input.text);
             // The user's level, less for a plain order and one step more after something went wrong.
+            let began_stuck = stuck;
+            stuck |= trouble || proof.misses > 0;
+            let turn_model = crate::pace::model(&cfg, stuck);
+            if !began_stuck && turn_model != cfg.model {
+                self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision,
+                    format!("Something went wrong: {turn_model} takes over"), ""));
+            }
             let turn_effort = crate::pace::effort(&cfg, &input.text, std::mem::take(&mut trouble));
             self.executor.set_request(&input.text);
             let native_form = cfg.provider == buadive_core::ProviderKind::Antigravity
@@ -2788,7 +2797,7 @@ impl AgentHarness {
                     else if paint_plan { crate::prompt::PAINT_PLAN } else { SYSTEM_PROMPT }.to_string(),
                 prompt: turn_prompt,
                 images: std::mem::take(&mut pending_images),
-                model: cfg.model.clone(),
+                model: turn_model,
                 effort: turn_effort,
                 new_session: needs_session,
             };
