@@ -3,7 +3,9 @@
 //! question to a model, and reads small print exactly: from a picture of the screen in reduced
 //! size the model got an address wrong twice.
 use serde::Serialize;
-use std::sync::OnceLock;
+use std::hash::{DefaultHasher, Hasher};
+use std::sync::{Mutex, OnceLock};
+use windows::Media::Ocr::OcrEngine;
 
 /// A line of text and the place of each word: left, top, right, bottom on the screen.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -65,26 +67,39 @@ pub fn read_window() -> Vec<Line> {
     })
 }
 
-pub fn available() -> bool {
-    static THERE: OnceLock<bool> = OnceLock::new();
-    *THERE.get_or_init(|| windows::Media::Ocr::OcrEngine::TryCreateFromUserProfileLanguages().is_ok())
+/// The reader. Making it and its first reading take a second, so it is kept.
+fn reader() -> Option<&'static OcrEngine> {
+    static READER: OnceLock<Option<OcrEngine>> = OnceLock::new();
+    READER.get_or_init(|| OcrEngine::TryCreateFromUserProfileLanguages().ok()).as_ref()
 }
+
+pub fn available() -> bool {
+    reader().is_some()
+}
+
+/// What was read last: which part of the screen, a sum over its pixels, and its lines.
+type Kept = Option<((i32, i32, i32, i32), u64, Vec<Line>)>;
 
 /// Reads a part of the screen, without BUA Dive's own bar and texts.
 pub fn read(left: i32, top: i32, width: i32, height: i32) -> anyhow::Result<Vec<Line>> {
     use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
-    use windows::Media::Ocr::OcrEngine;
     use windows::Storage::Streams::DataWriter;
-    if width < 40 || height < 20 || !available() {
-        return Ok(Vec::new());
-    }
-    let engine = OcrEngine::TryCreateFromUserProfileLanguages()?;
+    static LAST: Mutex<Kept> = Mutex::new(None);
+    let Some(engine) = reader().filter(|_| width >= 40 && height >= 20) else { return Ok(Vec::new()) };
     // Letters on a screen are smaller than the reader likes. Larger ones are read better.
     let most = f64::from(OcrEngine::MaxImageDimension().unwrap_or(2600));
     let wish = if width <= 1000 { 2.0 } else { 1.5 };
     let scale = f64::min(wish, most / f64::from(width.max(height)));
     let (w, h) = ((f64::from(width) * scale) as i32, (f64::from(height) * scale) as i32);
+    // A second reader waits for the first, and has its result if the screen is still the same.
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     let pixels = crate::screenshot::area_pixels(left, top, width, height, w, h).ok_or_else(|| anyhow::anyhow!("no picture of the screen"))?;
+    let mut sum = DefaultHasher::new();
+    sum.write(&pixels);
+    let (area, sum) = ((left, top, width, height), sum.finish());
+    if let Some((_, _, lines)) = last.as_ref().filter(|(a, s, _)| (*a, *s) == (area, sum)) {
+        return Ok(lines.clone());
+    }
     let writer = DataWriter::new()?;
     writer.WriteBytes(&pixels)?;
     let picture = SoftwareBitmap::CreateCopyFromBuffer(&writer.DetachBuffer()?, BitmapPixelFormat::Bgra8, w, h)?;
@@ -101,6 +116,7 @@ pub fn read(left: i32, top: i32, width: i32, height: i32) -> anyhow::Result<Vec<
             lines.push(Line { words });
         }
     }
+    *last = Some((area, sum, lines.clone()));
     Ok(lines)
 }
 

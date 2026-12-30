@@ -117,6 +117,11 @@ impl SessionPreparer {
         Some(snap)
     }
 
+    /// How the window looked when it was read last.
+    pub(crate) fn last_look(&self) -> Option<ScreenPrint> {
+        self.looks.lock().as_ref().map(|l| l.print.clone())
+    }
+
     /// How long the window in front has not changed, as far as the readings tell.
     pub(crate) fn calm(&self) -> Duration {
         let Some(now) = buadive_cursor::foreground_window_rect().and_then(|w| ScreenPrint::capture(w.0)) else { return Duration::ZERO };

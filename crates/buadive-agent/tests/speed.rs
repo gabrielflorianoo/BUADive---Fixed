@@ -108,7 +108,7 @@ async fn a_long_text_is_written_at_once() {
     fn long() -> String { (1..=9).map(|i| format!("{i}. Atenção: coração, maçã e “aspas” — linha {i} com um pouco mais de texto para ficar comprida. 🙂\n")).collect::<String>() + "Fim." }
     let desk = desk_on("note", "note", |_, prompt| {
         // In the page the user's own text is pasted right behind it.
-        if prompt.contains("Note") && !prompt.contains("Notepad") {
+        if !prompt.contains("Escreva aqui") {
             plan(&[step("type_text", json!({"name": "Note", "text": long()})), step("hotkey", json!({"keys": "ctrl+v"})), step("done", json!({"summary": "Escrevi."}))])
         } else {
             plan(&[step("type_text", json!({"text": long()})), step("done", json!({"summary": "Escrevi."}))])

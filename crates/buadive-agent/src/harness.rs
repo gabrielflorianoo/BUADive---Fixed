@@ -233,11 +233,11 @@ impl AgentHarness {
             .is_some_and(|l| crate::local::is_opening(&l) || buadive_core::portuguese::is_instant(&ev.text))
     }
 
-    /// A later part of the sentence being spoken that can run at once.
     /// Waits until the screen shows what the last step promised and has the element the next one
     /// needs. Costs nothing when both are there already.
     #[allow(clippy::too_many_arguments)]
-    async fn wait_for(&self, ears: &mut Ears<'_>, promise: Option<&str>, aim: Option<&str>, opened: bool, unseen: bool, known: Option<&UiSnapshot>, pressed: Option<&Pressed>, before: Option<&(UiSnapshot, String)>) -> Watched {
+    async fn wait_for(&self, ears: &mut Ears<'_>, promise: Option<&str>, aim: Option<&str>, opened: bool, unseen: bool, known: Option<&UiSnapshot>, pressed: Option<&Pressed>, before: Option<&(UiSnapshot, String)>,
+        looked_like: Option<buadive_cursor::ScreenPrint>) -> Watched {
         /// How long a promise that was on the screen all along gets to show something new.
         const NEWLY: Duration = Duration::from_millis(350);
         let begun = Instant::now();
@@ -245,7 +245,9 @@ impl AgentHarness {
         let patience = if known.is_some_and(buadive_uia::view::is_mute) && !opened { Duration::from_millis(400) } else { crate::pace::patience(opened) };
         let mut fresh: Option<Box<UiSnapshot>> = None;
         let mut helped = false;
-        let mut looked: Option<buadive_cursor::ScreenPrint> = None;
+        let mut near: Option<(String, Instant)> = None;
+        // What was not there before the step comes with a change of the picture.
+        let mut looked = looked_like.filter(|_| unseen && known.is_some_and(|k| aim.is_some_and(|a| !crate::pace::is_there(k, a, false))));
         loop {
             let snap = fresh.as_deref().or(known.filter(|_| !unseen));
             // A page that is still loading may only have something with a similar name.
@@ -258,7 +260,9 @@ impl AgentHarness {
             }
             if let Some((snap, pressed)) = fresh.as_deref().zip(pressed).filter(|_| kept) {
                 // A menu that opened may call it by a slightly different name.
-                if let Some(name) = aim.filter(|_| begun.elapsed() >= crate::pace::MEANT_AFTER).and_then(|a| crate::pace::meant(snap, a, &pressed.before)) {
+                near = aim.and_then(|a| crate::pace::meant(snap, a, &pressed.before))
+                    .map(|name| match near.take() { Some((n, since)) if n == name => (n, since), _ => (name, Instant::now()) });
+                if let Some((name, _)) = near.take_if(|(_, since)| since.elapsed() >= crate::pace::MEANT_HOLDS) {
                     return Watched::Meant(name, fresh);
                 }
                 if !helped && begun.elapsed() >= crate::pace::OPENS_WITHIN {
@@ -278,10 +282,13 @@ impl AgentHarness {
                 _ = async {
                     // The list is read again as soon as something moves, and else now and then.
                     let paused = Instant::now();
-                    while fresh.is_some() && paused.elapsed() < Duration::from_millis(360) {
-                        tokio::time::sleep(Duration::from_millis(45)).await;
+                    let most = if near.is_some() { crate::pace::MEANT_HOLDS }
+                        else if !helped && pressed.is_some() { crate::pace::OPENS_WITHIN.saturating_sub(begun.elapsed()).clamp(Duration::from_millis(90), Duration::from_millis(360)) }
+                        else { Duration::from_millis(360) };
+                    while (fresh.is_some() || looked.is_some()) && paused.elapsed() < most {
+                        tokio::time::sleep(Duration::from_millis(if fresh.is_some() { 45 } else { 25 })).await;
                         let front = buadive_cursor::front_app_window().unwrap_or(0);
-                        if looked.as_ref().is_none_or(|then| then.hwnd != front || buadive_cursor::ScreenPrint::capture(front).is_none_or(|now| now.changed_tiles(then) != 0)) { break; }
+                        if looked.as_ref().is_none_or(|then| then.hwnd != front || buadive_cursor::ScreenPrint::capture(front).is_none_or(|now| now.changed_tiles(then) & !crate::eye::under_bar(&now) != 0)) { break; }
                     }
                 } => {}
             }
@@ -573,6 +580,13 @@ impl AgentHarness {
                         let _ = providers
                             .warm_up_session(cfg.provider.clone(), &cfg.model, cfg.reasoning_effort, SYSTEM_PROMPT)
                             .await;
+                    }
+                };
+                let screen = async {
+                    // A game tells nothing about itself, so its words are read from the picture. That
+                    // takes a moment too, and what was read counts as long as the picture stays.
+                    if screen.await.is_some_and(|s| buadive_uia::view::is_mute(&s) && !buadive_uia::is_self_window(&s.window)) {
+                        let _ = tokio::task::spawn_blocking(buadive_cursor::ocr::read_window).await;
                     }
                 };
                 tokio::join!(screen, session);
@@ -2167,12 +2181,16 @@ impl AgentHarness {
             // What a step set off may still be loading. The list of elements is read again if so.
             if let Some(hwnd) = shows.filter(|_| std::mem::take(&mut acted)) {
                 // Nothing moved yet: the question goes out anyway, and is asked again if something
-                // moves before the answer starts. A row and a menu button have their own second try.
+                // moves before the answer starts. The row of a page and a menu button have their own second try.
                 let menu = pressed.as_ref().is_some_and(|p| p.node.actions.contains(&buadive_uia::UiAction::Expand));
-                let waits = row_clicked.is_some() || menu || !cfg.provider.is_byok() || relooks >= RELOOKS;
-                look_again = !waits;
+                let row = row_clicked.as_ref().zip(last_snap.as_ref())
+                    .is_some_and(|(row, s)| buadive_uia::is_browser_process(&s.window.process_name) && buadive_uia::aim::title_link(row, &s.nodes).is_some());
+                let asks_again = cfg.provider.is_byok() && relooks < RELOOKS;
+                let waits = menu || !asks_again;
+                let soon = if asks_again { crate::eye::REACTS_SOON } else { crate::eye::REACTS };
+                look_again = asks_again;
                 // The last step was watched until it came to rest. What comes later is asked about again.
-                if (waits || !std::mem::take(&mut rested)) && crate::eye::settle(hwnd, pictures.last(), if waits { crate::eye::REACTS } else { crate::eye::REACTS_SOON }).await {
+                if (waits || row || !std::mem::take(&mut rested)) && crate::eye::settle(hwnd, pictures.last(), if waits { crate::eye::REACTS } else if row { ROW_REACTS } else { soon }).await {
                     if let Some(fresh) = self.executor.look().await { last_snap = Some(fresh); }
                 }
                 quiet = pictures.last().zip(buadive_cursor::ScreenPrint::capture(hwnd).as_ref())
@@ -2187,7 +2205,7 @@ impl AgentHarness {
                             format!("The row did nothing, so its title \"{name}\" was clicked"), "").with_tool("click", args.clone()));
                         if let Ok(done) = self.executor.execute_observed("click", &args, Some(snap), &cfg, true, Some(self.hub.clone())).await {
                             last_action_report.push_str(&format!("\n- The row did nothing, so its title \"{name}\" was clicked: {}", done.output));
-                            crate::eye::settle(hwnd, pictures.last(), crate::eye::REACTS).await;
+                            crate::eye::settle(hwnd, pictures.last(), soon).await;
                             if let Some(fresh) = self.executor.look().await { last_snap = Some(fresh); }
                         }
                     }
@@ -2195,7 +2213,7 @@ impl AgentHarness {
                 self.note_behind(&mut pressed, last_snap.as_ref());
                 if let Some((button, snap)) = pressed.take().zip(last_snap.as_ref()) {
                     if self.open_another_way(&button, snap).await {
-                        crate::eye::settle(hwnd, pictures.last(), crate::eye::REACTS).await;
+                        crate::eye::settle(hwnd, pictures.last(), soon).await;
                         if let Some(fresh) = self.executor.look().await { last_snap = Some(fresh); }
                         self.note_behind(&mut Some(button), last_snap.as_ref());
                     }
@@ -2691,6 +2709,8 @@ impl AgentHarness {
             // Steps that ran while the reply was being written, and what is still owed for them.
             let mut stream_failed = false;
             let mut unseen = false;
+            // How the window looked before the last step, if nobody looked since.
+            let mut looked_like: Option<buadive_cursor::ScreenPrint> = None;
             let mut opened_here = false;
             let mut owed: Option<String> = None;
             // The screen before the step that owes something, and what that step typed.
@@ -3658,7 +3678,7 @@ impl AgentHarness {
                         let promise = owed.take();
                         while promise.is_some() || aim.is_some() {
                             let watched = self.wait_for(steer_rx, promise.as_deref(), aim.as_deref(), opened_here, unseen, last_snap.as_ref(), pressed.as_ref(),
-                                owed_from.as_ref().filter(|_| planned.tool == "done")).await;
+                                owed_from.as_ref().filter(|_| planned.tool == "done"), looked_like.take()).await;
                             // A game or a program without names: the words may be in the picture.
                             let in_picture = match &watched {
                                 Watched::Missing(what, _) if planned.tool == "click" && aim.as_deref() == Some(what.as_str()) && planned.args["of"].is_null() && !crate::guard::is_risky(what) => self.find_words(what).await,
@@ -4230,7 +4250,9 @@ impl AgentHarness {
                         let place_name = place.zip(last_snap.as_ref()).and_then(|((x, y), s)| name_at(s, x, y));
                         let runs_on = pinned_hwnd.is_none() && !continuous_mode && input.is_final
                             && last_snap.as_ref().zip(coming.get(idx + 1)).is_some_and(|(s, next)| crate::pace::runs_on(s, &planned, next));
-                        let observe_after = step_needs_observe[idx] && !runs_on;
+                        let brings_up = pinned_hwnd.is_none() && last_snap.as_ref().zip(coming.get(idx + 1)).is_some_and(|(s, next)| crate::pace::brings_up(s, &planned, next));
+                        let observe_after = step_needs_observe[idx] && !runs_on && !brings_up;
+                        looked_like = if brings_up { self.preparer.last_look() } else { None };
                         let button = matches!(planned.tool.as_str(), "click" | "expand").then(|| last_snap.as_ref()).flatten()
                             .and_then(|s| Pressed::new(s, s.find_node(planned.args["id"].as_str(), planned.args["name"].as_str())?));
                         let is_watch_tool = matches!(planned.tool.as_str(), "wait" | "watch_dom");
@@ -4411,7 +4433,7 @@ impl AgentHarness {
                                     exec_gate.note_dom_refreshed();
                                     self.verifier.note_scene_mutated(snap.window.hwnd, exec.duration_ms);
                                 }
-                                if !observe_after {
+                                if !observe_after && !brings_up {
                                     // Brief 30ms inter-step settle so Chromium/Docs processes focus or hotkeys
                                     // without paying 300-450ms for an unused intermediate UIA DOM scan.
                                     // A page gets a little longer to take a button away before the next
@@ -4871,6 +4893,8 @@ fn with_done(note: &str, done: &[String]) -> String {
 
 /// So often a question is asked again for a newer screen, in one request.
 const RELOOKS: usize = 3;
+/// How long the row of a list gets to react before its title is clicked instead.
+const ROW_REACTS: Duration = Duration::from_millis(450);
 
 /// How long reading the text in a picture may take on a slow computer.
 const PICTURE_TEXT: Duration = Duration::from_millis(2500);
