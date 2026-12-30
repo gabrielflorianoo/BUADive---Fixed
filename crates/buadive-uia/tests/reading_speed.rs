@@ -95,12 +95,21 @@ fn ways_to_read_a_page() {
         let active_or_text_visible = uia.CreateAndCondition(&visible, &active_or_text).unwrap();
         let found: Vec<String> = { let req = request(ALL, true, TreeScope_Element); let a = uia.ElementFromHandle(window).unwrap().FindAllBuildCache(TreeScope_Subtree, &useful, &req).unwrap();
             (0..a.Length().unwrap()).filter_map(|i| a.GetElement(i).ok()).map(|e| e.CachedName().unwrap_or_default().to_string()).collect() };
-        for (name, props, filter) in [("useful, 17 facts", ALL, &useful), ("useful, 5 facts", FEW, &useful), ("visible, 17 facts", ALL, &visible), ("control view, 17 facts", ALL, &control), ("control view, 5 facts", FEW, &control),
-            ("content view, 17 facts", ALL, &content), ("pressable or text, visible, 17 facts", ALL, &active_or_text_visible), ("everything, 17 facts", ALL, &everything)] {
-            let req = request(props, true, TreeScope_Subtree);
+        let _ = (&control, &content, &active_or_text_visible, &everything);
+        let six: Vec<UIA_PROPERTY_ID> = ALL[11..].to_vec();
+        let no_available: Vec<UIA_PROPERTY_ID> = ALL[..11].to_vec();
+        let no_values: Vec<UIA_PROPERTY_ID> = ALL.iter().copied().filter(|p| !ALL[7..11].contains(p)).collect();
+        let no_id: Vec<UIA_PROPERTY_ID> = ALL.iter().copied().filter(|p| *p != UIA_AutomationIdPropertyId).collect();
+        let no_off: Vec<UIA_PROPERTY_ID> = ALL.iter().copied().filter(|p| *p != UIA_IsOffscreenPropertyId).collect();
+        let mut with_control = ALL.to_vec(); with_control.push(UIA_IsControlElementPropertyId);
+        let mut most = NO_PATTERNS.to_vec(); most.extend([UIA_IsInvokePatternAvailablePropertyId, UIA_IsValuePatternAvailablePropertyId]);
+        for (name, props, full) in [("visible, 18 facts, as it is", &with_control[..], true), ("visible, 17 facts", ALL, true), ("visible, 17 facts, no live elements", ALL, false), ("visible, without the 6 'available'", &no_available[..], true), ("visible, without the 4 values", &no_values[..], true),
+            ("visible, without the id", &no_id[..], true), ("visible, without offscreen", &no_off[..], true), ("visible, 7 facts", NO_PATTERNS, true), ("visible, 9 facts", &most[..], true), ("visible, 5 facts", FEW, true), ("visible, 5 facts, no live elements", FEW, false), ("visible, only the 6", &six[..], true), ("visible, 18 facts, again", &with_control[..], true)] {
+            let filter = &visible;
+            let req = request(props, full, TreeScope_Subtree);
             req.SetTreeFilter(filter).unwrap();
             let (mut times, mut names, mut shown) = (Vec::new(), Vec::new(), 0);
-            for _ in 0..9 {
+            for _ in 0..21 {
                 let b = Instant::now();
                 let Ok(root) = uia.ElementFromHandleBuildCache(window, &req) else { continue };
                 (names, shown) = (Vec::new(), 0);
@@ -116,7 +125,7 @@ fn ways_to_read_a_page() {
             show(&format!("tree in one go, {name}"), times, names.len());
             let missing: Vec<&String> = found.iter().filter(|f| !names.contains(f)).take(5).collect();
             let more: Vec<&String> = names.iter().filter(|f| !f.is_empty() && !found.contains(f)).take(6).collect();
-            println!("[READ]    visible {shown}, missing {missing:?}, more {more:?}");
+            let _ = (shown, missing, more);
         }
         let (mut a, mut b2) = (Vec::new(), Vec::new());
         for _ in 0..9 { let b = Instant::now(); let n = rt.block_on(engine.list_windows()).unwrap().len(); a.push(b.elapsed().as_secs_f64() * 1000.0); let b = Instant::now(); let _ = uia.ElementFromHandle(window); b2.push(b.elapsed().as_secs_f64() * 1000.0); let _ = n; }
