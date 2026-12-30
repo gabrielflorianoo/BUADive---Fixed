@@ -36,6 +36,15 @@ pub(crate) fn answer(reply: &str, count: usize) -> Option<usize> {
     (1..=count).contains(&n).then(|| n - 1)
 }
 
+/// The click as planned, double or with the right button too, now aimed at the item that was picked.
+pub(crate) fn aim(args: &mut serde_json::Value, id: &str, name: &str) {
+    if let Some(args) = args.as_object_mut() {
+        args.remove("pick");
+        args.insert("id".into(), id.into());
+        args.insert("name".into(), name.into());
+    }
+}
+
 /// Waiting cannot help a list that is already too long.
 pub(crate) fn too_long(snap: &UiSnapshot) -> bool {
     candidates(snap).len() > MOST
@@ -63,6 +72,9 @@ mod tests {
         assert_eq!(list.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["e1", "e3"]);
         assert!(!too_long(&snap));
         assert!(too_long(&UiSnapshot { nodes: (0..=MOST).map(|i| node(&format!("e{i}"), "item")).collect(), ..Default::default() }));
+        let mut args = serde_json::json!({"pick": "the cheapest", "right": true});
+        aim(&mut args, "e1", "Fiat Uno");
+        assert_eq!(args, serde_json::json!({"id": "e1", "name": "Fiat Uno", "right": true}));
         assert_eq!(answer(" 2. ", 2), Some(1));
         for unsure in ["0", "3", "the second", "2 or 1", ""] {
             assert_eq!(answer(unsure, 2), None, "{unsure}");

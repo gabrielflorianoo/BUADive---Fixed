@@ -3941,7 +3941,7 @@ impl AgentHarness {
                             match chosen {
                                 Some((id, name)) => {
                                     self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision, format!("Picked \"{name}\""), &wanted).with_duration(took));
-                                    planned.args = serde_json::json!({"id": id, "name": name});
+                                    crate::choose::aim(&mut planned.args, &id, &name);
                                     picked = true;
                                 }
                                 None => {
