@@ -60,6 +60,11 @@ async fn changes_of_a_real_page_are_told() {
     let _page = Page(hwnd);
     let _ = buadive_cursor::manage_window_hwnd(hwnd, WindowAction::Focus);
     wait(2000).await;
+    // The first start of the browser on a busy computer: the window is there before the page.
+    for _ in 0..60 {
+        if uia.snapshot_window(hwnd, 90).await.is_ok_and(|s| s.nodes.iter().any(|n| n.name == "Delete file")) { break; }
+        wait(250).await;
+    }
     let mut album = Album::default();
     let (_, first) = look(&uia, hwnd, &mut album).await;
     assert!(first.nodes.iter().any(|n| n.name == "Delete file"), "{:?}", first.nodes.iter().map(|n| &n.name).collect::<Vec<_>>());
