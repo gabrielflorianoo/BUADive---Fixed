@@ -202,6 +202,36 @@ async fn a_passage_far_down_is_shown_at_once_and_a_summary_has_it_all() {
     assert!(out.total_ms < 2_500, "{}", out.total_ms);
 }
 
+/// More than fits into one question: the second AI reads all parts at the same time, and the acting
+/// model gets notes on every one of them. And what a page loads only near its end is found too.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens Edge"]
+async fn a_very_long_page_is_read_in_parts_and_late_comments_are_found() {
+    let desk = desk_on("article?long", "long", |_, prompt| {
+        if prompt.starts_with("REQUEST:") {
+            let last = prompt.split("Paragraph ").last().and_then(|p| p.split(' ').next()).unwrap_or("?").to_string();
+            return format!("Read up to number {last}.");
+        }
+        let notes = prompt.split("[PAGE TEXT").nth(1).unwrap_or("");
+        json!({"done": if notes.contains("Read up to number 1199.") && notes.contains("[Part 1 of") { format!("Li {} partes.", notes.matches("Read up to number").count()) } else { "Falta uma parte.".into() }}).to_string()
+    }).await;
+    let out = desk.ask("Faz um resumo dessa página", None).await;
+    let questions = desk.asked.lock().unwrap().len();
+    eprintln!("[MEASURED] a page of 1200 paragraphs: {} ms, {questions} questions, {}", out.total_ms, out.summary);
+    assert!(out.summary.starts_with("Li ") && questions >= 5, "{}", out.summary);
+    let run = desk.traces.get_run(&out.run_id).unwrap();
+    assert!(run.events.iter().any(|e| e.title.starts_with("Read ") && e.title.contains("parts of a long page")));
+    drop(desk);
+
+    let desk = desk_on("article?late", "late-comments", |_, _| json!({"done": "Não achei."}).to_string()).await;
+    let out = desk.ask("Vai na parte que fala da ferry para Ponta Clara", None).await;
+    let snap = uia().snapshot_window(desk.hwnd, 160).await.unwrap();
+    let place = snap.nodes.iter().find(|n| n.name.contains("ferry to Ponta Clara")).map(|n| n.rect);
+    eprintln!("[MEASURED] a comment that was not loaded yet: {} ms, {place:?}", out.total_ms);
+    assert!(out.success && place.is_some_and(|r| r.top > snap.window.rect.top + 30 && r.bottom <= snap.window.rect.bottom), "{} {place:?}", out.summary);
+    assert_eq!(desk.asked.lock().unwrap().len(), 0);
+}
+
 /// Music in a window that is not in front. Windows knows who plays, so nothing is read or asked, and
 /// "pausa" said twice does not start it again.
 #[tokio::test(flavor = "multi_thread")]

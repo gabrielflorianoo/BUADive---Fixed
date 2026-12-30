@@ -22,6 +22,13 @@ pub(crate) fn wants_whole(request: &str) -> bool {
         || about_page && (is(&["traduz", "translat", "analis", "critic", "corrig", "revis"]) || is(&["explic", "explain"]) && !line.contains("parte") && !line.contains("trecho"))
 }
 
+/// All of the text, one piece a line, without the rows of links around it.
+pub(crate) fn without_menus(texts: &[String]) -> String {
+    let all = chunks(texts);
+    let says: Vec<&String> = all.iter().filter(|c| c.matches(" | ").count() * 25 <= c.chars().count()).collect();
+    if says.len() * 4 >= all.len() { says.iter().map(|c| c.as_str()).collect::<Vec<_>>().join("\n") } else { all.join("\n") }
+}
+
 /// All of the page without its menus, and evenly less of everything if that is still too much.
 pub(crate) fn whole(texts: &[String], most: usize) -> String {
     let all = chunks(texts);

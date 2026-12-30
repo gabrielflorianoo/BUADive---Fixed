@@ -420,10 +420,7 @@ pub(crate) fn video_wanted(ask: &str) -> Option<String> {
 /// The first video in YouTube's list for these words, without the ones that somebody paid for, and
 /// the beginning of its title, which the window shows once the video is open.
 pub(crate) fn first_video(snap: &UiSnapshot, what: &str) -> Option<(String, String)> {
-    let list = snap.nodes.iter().filter(|n| n.role == "doc").filter_map(|n| n.value.as_deref()).find(|v| v.contains("youtube.com/results?"))?;
-    let asked = list.split_once("search_query=")?.1.split('&').next()?;
-    // Another list may still be shown while the new one is on its way.
-    if words(&unescaped(asked)) != words(what) { return None; }
+    if !lists_for(snap, what) { return None; }
     let is_video = |n: &UiNode| n.role == "link" && n.value.as_deref().is_some_and(|v| v.contains("youtube.com/watch?v=")) && !n.name.trim().is_empty();
     let videos: Vec<usize> = (0..snap.nodes.len()).filter(|i| is_video(&snap.nodes[*i])).collect();
     let paid = |from: usize, to: usize| snap.nodes[from..to].iter().any(|n| matches!(words(&n.name).join(" ").as_str(), "sponsored" | "patrocinado" | "ad" | "anuncio" | "anuncio patrocinado"));
@@ -442,6 +439,32 @@ pub(crate) fn first_video(snap: &UiSnapshot, what: &str) -> Option<(String, Stri
     }).map(|(_, i)| *i)?;
     let video = &snap.nodes[at];
     Some((video.id.clone(), title_start(&video.name)))
+}
+
+/// The first video of the whole list, also below the edge of the window, where the ads push it: its
+/// address and the beginning of its title.
+pub(crate) fn first_video_of_all(items: &[buadive_uia::PageItem]) -> Option<(String, String)> {
+    let video = |i: &buadive_uia::PageItem| i.link.as_deref().is_some_and(|l| l.contains("youtube.com/watch?v="));
+    let channel = |i: &buadive_uia::PageItem| i.link.as_deref().is_some_and(|l| l.contains("youtube.com/channel/") || l.contains("youtube.com/@"));
+    let paid = |i: &buadive_uia::PageItem| i.link.as_deref().is_some_and(|l| l.contains("googleadservices.") || l.contains("doubleclick.")) || matches!(words(&i.text).join(" ").as_str(), "sponsored" | "patrocinado" | "anuncio");
+    (0..items.len()).find(|&i| {
+        let one = &items[i];
+        if !video(one) { return false; }
+        let to = (i + 1..items.len()).find(|&n| video(&items[n]) && items[n].text != one.text).unwrap_or(items.len()).min(i + 14);
+        let twin = (i.saturating_sub(2)..(i + 3).min(items.len())).any(|n| items[n].link.is_none() && items[n].text == one.text);
+        twin && items[i..to].iter().any(channel) && !items[i.saturating_sub(3)..to].iter().any(paid)
+    }).map(|i| {
+        let link = items[i].link.clone().unwrap_or_default();
+        // Without what the list adds for itself, such as a mix that begins with the video.
+        (link.split('&').next().unwrap_or(&link).to_string(), title_start(&items[i].text))
+    })
+}
+
+/// Whether this is YouTube's list for these words. Another one may still be shown while the new one
+/// is on its way.
+pub(crate) fn lists_for(snap: &UiSnapshot, what: &str) -> bool {
+    snap.nodes.iter().filter(|n| n.role == "doc").filter_map(|n| n.value.as_deref()).filter(|v| v.contains("youtube.com/results?"))
+        .filter_map(|v| v.split_once("search_query=")?.1.split('&').next()).any(|asked| words(&unescaped(asked)) == words(what))
 }
 
 /// Whether any video is listed yet, also one that is not certain enough to be played.
@@ -788,6 +811,22 @@ mod tests {
         }
         let p = plan("Toca lofi hip hop no YouTube", &open(), None).unwrap();
         assert!(p.contains("results?search_query=lofi+hip+hop") && p.contains(r#""first_video":"lofi hip hop""#), "{p}");
+    }
+
+    /// The list for "Legião Urbana" as it was on a real Windows, where an ad fills the window.
+    #[test]
+    fn the_first_video_is_found_below_an_ad() {
+        let item = |text: &str, link: &str| buadive_uia::PageItem { text: text.into(), link: (!link.is_empty()).then(|| link.to_string()) };
+        let mut items = vec![
+            item("Get Spotify 2026 Free - Tap to Play", "https://www.googleadservices.com/pagead/aclk?sa=L"), item("Sponsored", ""), item("Watch", "https://www.youtube.com/watch?v=ad"), item("apk1a.com", ""),
+            item("Legiao Urbana", ""), item("View Channel", "https://www.youtube.com/@legiaourbana5229"), item("Mix", "https://www.youtube.com/watch?v=DEw&list=RD"), item("YouTube Music", "https://music.youtube.com/channel/UC7"),
+        ];
+        assert_eq!(first_video_of_all(&items), None);
+        items.extend([
+            item("Tempo Perdido 5 minutes, 2 seconds", ""), item("Tempo Perdido 5 minutes, 2 seconds", "https://www.youtube.com/watch?v=real&pp=abc"), item("59M views", ""), item("Legião Urbana", "https://www.youtube.com/@legiao"),
+            item("Pais e Filhos", ""), item("Pais e Filhos", "https://www.youtube.com/watch?v=next"), item("Legião Urbana", "https://www.youtube.com/@legiao"),
+        ]);
+        assert_eq!(first_video_of_all(&items), Some(("https://www.youtube.com/watch?v=real".into(), "Tempo Perdido".into())));
     }
 
     #[test]

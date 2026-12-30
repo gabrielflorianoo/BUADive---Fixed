@@ -870,8 +870,24 @@ impl ToolExecutor {
                 if what.is_empty() { return Err(anyhow!("scroll_to needs 'text'")); }
                 let hwnd = front_app_window().unwrap_or(window);
                 let title = window_title(hwnd);
-                let texts = self.uia.page_text(hwnd).await.map_err(|_| anyhow!("the window in front, \"{title}\", has no page that can be read"))?;
-                let at = crate::read::place(&texts, what).ok_or_else(|| anyhow!("the page \"{title}\" has nothing about \"{what}\" in its text. Look at it with read_page, it may use other words"))?;
+                let mut texts = self.uia.page_text(hwnd).await.map_err(|_| anyhow!("the window in front, \"{title}\", has no page that can be read"))?;
+                // Comments and endless lists are there only once somebody comes near them.
+                let mut place = crate::read::place(&texts, what);
+                let begun = Instant::now();
+                while place.is_none() && begun.elapsed() < Duration::from_secs(9) && !cancel_hub.as_ref().is_some_and(|h| h.is_cancelled()) {
+                    let Some(last) = texts.last().cloned() else { break };
+                    let nth = texts.iter().filter(|t| **t == last).count() - 1;
+                    if self.uia.page_jump(hwnd, &last, nth).await.is_err() { break; }
+                    let before = texts.len();
+                    for _ in 0..8 {
+                        tokio::time::sleep(Duration::from_millis(180)).await;
+                        texts = self.uia.page_text(hwnd).await.unwrap_or(texts);
+                        if texts.len() > before { break; }
+                    }
+                    place = crate::read::place(&texts, what);
+                    if texts.len() <= before { break; }
+                }
+                let at = place.ok_or_else(|| anyhow!("the page \"{title}\" has nothing about \"{what}\" in its text. Look at it with read_page, it may use other words"))?;
                 let nth = texts[..at].iter().filter(|t| **t == texts[at]).count();
                 let place = self.uia.page_jump(hwnd, &texts[at], nth).await?;
                 // A thin frame for a moment, as a page full of text looks alike everywhere.

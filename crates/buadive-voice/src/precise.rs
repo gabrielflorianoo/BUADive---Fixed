@@ -101,8 +101,9 @@ fn opening_no(text: &str) -> Option<(usize, usize)> {
     None
 }
 
-/// Milliseconds. The mouth is closed for up to a tenth of a second in "não pesquisa" and "não toca".
-const PAUSE: usize = 160;
+/// Milliseconds. In 16 orders said in one breath the longest silence was 60, for the closed mouth in
+/// "não pesquisa" and "não toca", and with a pause of a quarter of a second it was 140 or more.
+const PAUSE: usize = 95;
 
 /// "Não, abre o YouTube" and "não abre o YouTube" are the same letters. What tells them apart is the
 /// moment of silence behind the first word, whatever the model writes. In milliseconds.

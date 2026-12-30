@@ -6,6 +6,7 @@ mod agenda;
 mod ahead;
 mod behind;
 mod changes;
+mod digest;
 mod drawing;
 mod local;
 mod guard;

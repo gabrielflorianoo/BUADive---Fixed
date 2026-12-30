@@ -55,6 +55,13 @@ pub struct UiaActionResult {
     pub center: Option<(i32, i32)>,
 }
 
+/// One text of a page, and where it leads if it is a link.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PageItem {
+    pub text: String,
+    pub link: Option<String>,
+}
+
 enum UiaCommand {
     ReadTextRows {
         element_id: String,
@@ -63,9 +70,9 @@ enum UiaCommand {
     QueryFocused {
         reply: oneshot::Sender<Result<Option<UiNode>>>,
     },
-    PageText {
+    PageItems {
         hwnd: isize,
-        reply: oneshot::Sender<Result<Vec<String>>>,
+        reply: oneshot::Sender<Result<Vec<PageItem>>>,
     },
     PageJump {
         hwnd: isize,
@@ -268,8 +275,8 @@ impl UiaEngine {
                         UiaCommand::PageJump { hwnd, text, nth, reply } => {
                             let _ = reply.send(page_jump(&automation, HWND(hwnd as *mut core::ffi::c_void), &text, nth));
                         }
-                        UiaCommand::PageText { hwnd, reply } => {
-                            let _ = reply.send(page_text(&automation, HWND(hwnd as *mut core::ffi::c_void)));
+                        UiaCommand::PageItems { hwnd, reply } => {
+                            let _ = reply.send(page_items(&automation, HWND(hwnd as *mut core::ffi::c_void)));
                         }
                         UiaCommand::FocusedText { reply } => {
                             let _ = reply.send(Ok(focused_text(&automation, &few)));
@@ -491,9 +498,14 @@ impl UiaEngine {
 
     /// All the text of the page in a browser window, in its order, also what is not on the screen.
     pub async fn page_text(&self, hwnd: isize) -> Result<Vec<String>> {
+        Ok(self.page_items(hwnd).await?.into_iter().map(|i| i.text).collect())
+    }
+
+    /// Like [`Self::page_text`], with the address behind every link.
+    pub async fn page_items(&self, hwnd: isize) -> Result<Vec<PageItem>> {
         let (reply, rx) = oneshot::channel();
-        self.tx.send(UiaCommand::PageText { hwnd, reply }).map_err(|_| anyhow!("UIA worker disconnected"))?;
-        Self::await_reply(rx, "page_text", Duration::from_millis(2500)).await
+        self.tx.send(UiaCommand::PageItems { hwnd, reply }).map_err(|_| anyhow!("UIA worker disconnected"))?;
+        Self::await_reply(rx, "page_items", Duration::from_millis(5000)).await
     }
 
     /// Brings one text of the page into view, however far down it is, and tells where it is then.
@@ -2347,12 +2359,15 @@ fn build_roles_condition(
 }
 
 /// Only names and kinds are asked for, so a long page takes no longer than what is on the screen.
-fn page_text(automation: &IUIAutomation, hwnd: HWND) -> Result<Vec<String>> {
-    const MOST: i32 = 5000;
+fn page_items(automation: &IUIAutomation, hwnd: HWND) -> Result<Vec<PageItem>> {
+    /// A book of a thousand pages has about this many.
+    const MOST: i32 = 60_000;
     unsafe {
         let kind = |id: i32| automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &windows::core::VARIANT::from(id));
         let names = automation.CreateCacheRequest()?;
         names.AddProperty(UIA_NamePropertyId)?;
+        names.AddProperty(UIA_ControlTypePropertyId)?;
+        names.AddProperty(UIA_ValueValuePropertyId)?;
         names.SetTreeScope(TreeScope_Element)?;
         let window = automation.ElementFromHandle(hwnd)?;
         let page = window.FindFirst(TreeScope_Subtree, &kind(UIA_DocumentControlTypeId.0)?)?;
@@ -2360,8 +2375,12 @@ fn page_text(automation: &IUIAutomation, hwnd: HWND) -> Result<Vec<String>> {
         let found = page.FindAllBuildCache(TreeScope_Subtree, &texts, &names)?;
         let mut out = Vec::new();
         for i in 0..found.Length()?.min(MOST) {
-            let name = found.GetElement(i)?.CachedName()?.to_string();
-            if !name.trim().is_empty() { out.push(name); }
+            let one = found.GetElement(i)?;
+            let text = one.CachedName()?.to_string();
+            if text.trim().is_empty() { continue; }
+            let link = one.CachedControlType().is_ok_and(|t| t.0 == UIA_HyperlinkControlTypeId.0)
+                .then(|| BSTR::try_from(&one.GetCachedPropertyValue(UIA_ValueValuePropertyId).ok()?).ok().map(|v| v.to_string())).flatten();
+            out.push(PageItem { text, link });
         }
         Ok(out)
     }
