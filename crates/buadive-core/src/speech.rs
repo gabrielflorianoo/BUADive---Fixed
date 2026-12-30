@@ -98,7 +98,13 @@ pub fn parts(text: &str) -> Vec<Part> {
             // "Depois eu te conto" after a full stop is a sentence of its own.
             follows.then_some(next).or((sentence && !is_fragment(&rest.spoken())).then_some(i))
         } else {
-            (sentence && !is_fragment(&rest.spoken()) || before.ends_with(',') && (order(&rest) || question(&rest))).then_some(i)
+            // Live speech has no commas: "abre o Discord entra no servidor". Only verbs that hardly
+            // follow a name, and never after a word that ties them to what came before.
+            let so_far = slice(starts[starts.len() - 1], i);
+            let bare = matches!(word(i), "entra" | "procura" | "pesquisa" | "clica") && i >= 3 && order(&so_far)
+                && !matches!(word(i - 1), "o" | "a" | "os" | "as" | "um" | "uma" | "de" | "do" | "da" | "no" | "na" | "em" | "que" | "para" | "pra" | "nao" | "se" | "quando" | "me" | "eu" | "voce" | "ele" | "ela" | "onde" | "como" | "de" | "minha" | "meu" | "essa" | "esse" | "nova" | "uma")
+                && !(starts[starts.len() - 1]..i).any(|k| matches!(word(k), "dizendo" | "falando" | "escreve" | "escreva" | "digita" | "digite" | "manda" | "mande" | "que" | "quando" | "se"));
+            (sentence && !is_fragment(&rest.spoken()) || before.ends_with(',') && (order(&rest) || question(&rest)) || bare).then_some(i)
         };
         // What came before must say something: "Jarvis, abra" is one part.
         if let Some(start) = start.filter(|_| !slice(starts[starts.len() - 1], i).is_filler()) {
@@ -1029,5 +1035,9 @@ mod live_splitting {
         // What is to be written stays whole, and "pra você" keeps its "você".
         assert_eq!(split("Escreve que eu cheguei e você entra depois").len(), 1);
         assert_eq!(split("Manda isso pra você e abre o Paint"), ["Manda isso pra você", "abre o Paint"]);
+        assert_eq!(split("abre o navegador brave entra no youtube procura receita de bolo"), ["abre o navegador brave", "entra no youtube", "procura receita de bolo"]);
+        for one in ["abre a minha pesquisa", "escreve o João entra hoje", "abre o site onde se procura emprego", "me avisa quando o João entra no servidor", "abre o campo de pesquisa"] {
+            assert_eq!(split(one).len(), 1, "{one}");
+        }
     }
 }
