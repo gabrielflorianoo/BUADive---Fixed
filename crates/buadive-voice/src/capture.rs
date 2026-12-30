@@ -611,7 +611,9 @@ fn run_continuous_listening(
             // "Eu já falei para você parar": a short pause is enough. Waiting for the full one and
             // for the precise model would leave the agent working meanwhile. "Para" alone may
             // still become "para o João", so it waits.
-            if quiet_frames == COMMAND_PAUSE_FRAMES && last_partial.split_whitespace().count() >= 2 && buadive_core::speech::is_stop_all(&last_partial) {
+            if quiet_frames == COMMAND_PAUSE_FRAMES && last_partial.split_whitespace().count() >= 2 && buadive_core::speech::is_stop_all(&last_partial)
+                && !buadive_core::speech::no_may_go_on(&last_partial)
+            {
                 tracing::info!("Voice stop at a pause: {:?}", last_partial);
                 hub.request_cancel();
             }
