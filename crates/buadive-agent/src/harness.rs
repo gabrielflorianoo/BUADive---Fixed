@@ -404,6 +404,22 @@ impl AgentHarness {
             log("Checked: what the step promised is there", what, begun.elapsed().as_millis() as u64);
             return Proved::Yes(claim.into());
         }
+        // Windows knows at once whether a program was closed and where a window is.
+        if drawn.is_none() && (closes || crate::known::may_know(request)) {
+            for wait in [0, 40, 60, 80] {
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+                if self.hub.is_cancelled() { return Proved::Stopped; }
+                let Ok(windows) = self.executor.uia.list_windows().await else { break };
+                if proof.before.as_ref().and_then(|b| crate::proof::from_windows(request, &b.windows, &windows)) == Some(Known::Yes) {
+                    log("Checked: the window is closed", claim, begun.elapsed().as_millis() as u64);
+                    return Proved::Yes(claim.into());
+                }
+                if crate::known::placed(request, &windows, buadive_cursor::work_area_of) == Some(true) {
+                    log("Checked: the window is where it should be", claim, begun.elapsed().as_millis() as u64);
+                    return Proved::Yes(claim.into());
+                }
+            }
+        }
         // A page that is still white would only be judged "not done", and then the model has to be
         // asked once more. Four of five wrong verdicts in a real session were pages that loaded.
         while begun.elapsed() < Duration::from_millis(3500) && !self.hub.is_cancelled() {
@@ -996,6 +1012,7 @@ impl AgentHarness {
         'planning: loop {
             // From here until the question goes out, only this program is slow.
             let round_began = Instant::now();
+            let mut laps = Laps::new();
             steer_rx.work_on(&input);
             if cfg.model.trim().is_empty() {
                 final_summary = "No model selected. Choose a model in Settings.".into();
@@ -2118,6 +2135,7 @@ impl AgentHarness {
             } else if let Some(advice) = ahead.advice(wanted.as_deref().unwrap_or(WHAT_IS_LEFT)) {
                 auto_shot_note.push_str(&advice);
             }
+            laps.lap("plan");
             let ready_made = prepared.is_some();
             // The watcher supplies the pictures. Canvas apps have their own below.
             let mut watched = ready_made;
@@ -2165,6 +2183,7 @@ impl AgentHarness {
                     }
                 }
             }
+            laps.lap("rest");
             if recall.is_some() {
                 pictures.forget();
             }
@@ -2213,6 +2232,7 @@ impl AgentHarness {
                 }
             }
 
+            laps.lap("picture");
             // A question about a page is answered from its text, also from what is below the edge.
             if let Some(snap) = last_snap.as_ref().filter(|s| !ready_made && pinned_hwnd.is_none() && !drafting && !is_canvas_app_snap(s)
                 && buadive_uia::view::page(s).is_some() && crate::read::wants_reading(&input.text))
@@ -2505,6 +2525,7 @@ impl AgentHarness {
                         && !["open ", "launch ", "switch ", "draw ", "paste ", "file ", "search "]
                             .iter().any(|v|goal.contains(v))
                 });
+            laps.lap("words");
             // What the screen looked like when the request came, to compare the result with.
             if proof.before.is_none() && pinned_hwnd.is_none() {
                 let hwnd = buadive_cursor::front_app_window().unwrap_or(0);
@@ -2521,6 +2542,7 @@ impl AgentHarness {
                     windows,
                 });
             }
+            laps.lap("before");
             let req = TurnRequest {
                 system_prompt: if native_form { crate::prompt::CONTROLS }
                     else if paint_plan { crate::prompt::PAINT_PLAN } else { SYSTEM_PROMPT }.to_string(),
@@ -2659,7 +2681,7 @@ impl AgentHarness {
             let whole_request = input.is_final && thinking.is_none() && !continuous_mode && closing(&input.text).is_none()
                 && last_snap.as_ref().is_some_and(|s| !is_canvas_app_snap(s) && !is_chess_snap(s));
             let provider_started = Instant::now();
-            let prepared_in = round_began.elapsed().as_millis();
+            let prepared_in = format!("{} ms{}", round_began.elapsed().as_millis(), laps.told());
             let slow_turn = tokio::time::sleep(std::time::Duration::from_secs(6));
             tokio::pin!(slow_turn);
             let mut slow_shown = false;
@@ -3107,7 +3129,7 @@ impl AgentHarness {
             }
 
             if !ready_made { self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::StatusUpdate,
-                format!("Model turn: first token {} ms, total {} ms, prompt {} chars, {} picture(s), asked after {prepared_in} ms{}",
+                format!("Model turn: first token {} ms, total {} ms, prompt {} chars, {} picture(s), asked after {prepared_in}{}",
                     first_token.load(std::sync::atomic::Ordering::Relaxed), resp.elapsed_ms, sent_chars, sent_pictures,
                     tokens_read.read().map_or(String::new(), |(all, known)| format!(", {all} tokens, {known} known before"))), "")); }
 
@@ -4848,6 +4870,22 @@ enum Watched {
 
 fn front_title() -> String {
     page_title(&buadive_cursor::front_app_window().map(buadive_cursor::window_title).unwrap_or_default())
+}
+
+/// What the time before a question was spent on, for the log.
+struct Laps(Instant, Vec<(&'static str, u128)>);
+
+impl Laps {
+    fn new() -> Self { Self(Instant::now(), Vec::new()) }
+
+    fn lap(&mut self, what: &'static str) {
+        self.1.push((what, std::mem::replace(&mut self.0, Instant::now()).elapsed().as_millis()));
+    }
+
+    fn told(&self) -> String {
+        let long: Vec<String> = self.1.iter().filter(|(_, ms)| *ms >= 15).map(|(what, ms)| format!("{what} {ms}")).collect();
+        if long.is_empty() { String::new() } else { format!(" ({})", long.join(", ")) }
+    }
 }
 
 /// Without the name of the program at its end.

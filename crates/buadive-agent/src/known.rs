@@ -53,6 +53,19 @@ fn side(ask: &str) -> Option<(&'static str, Vec<String>)> {
     (!name.is_empty() && !name.iter().any(|w| w.starts_with("barr") || matches!(w.as_str(), "abinha" | "texto" | "resposta" | "respostas" | "balao" | "caixa" | "caixinha"))).then_some((way, name))
 }
 
+/// Whether the window that was to go to one side is there, if the request is about that.
+/// `area` gives the part of the monitor that a window can fill.
+pub(crate) fn placed(ask: &str, windows: &[WindowInfo], area: impl Fn(isize) -> Option<(i32, i32, i32, i32)>) -> Option<bool> {
+    if parts(ask).iter().filter(|p| p.asks).count() > 1 { return None; }
+    let (keys, name) = side(ask)?;
+    let w = windows.iter().find(|w| w.is_foreground && !is_self_window(w)).filter(|w| is_program(&name.join(" "), &w.process_name) || titled(&w.title, &name))?;
+    let (left, _, right, _) = area(w.hwnd)?;
+    // A window has a border that can't be seen, and the user may have chosen a third instead of a half.
+    let near = |a: i32, b: i32| (a - b).abs() <= 16;
+    let half = (30..=70).contains(&(w.rect.width() * 100 / (right - left).max(1)));
+    Some(half && if keys == "win+left" { near(w.rect.left, left) } else { near(w.rect.right, right) })
+}
+
 /// What "feche o bloco de notas" names, without the words around it.
 fn closed_name(ask: &str) -> Option<Vec<String>> {
     const AROUND: &[&str] = &[
@@ -257,6 +270,13 @@ mod tests {
         assert!(p.contains("discord.exe") && p.contains("win+left"), "{p}");
         assert!(plan("Joga o bloco de notas para a direita", &open(), None).unwrap().contains("win+right"));
         assert!(plan("bota o navegador do lado direito", &open(), None).unwrap().contains("brave.exe"));
+        let area = |_| Some((0, 0, 1000, 700));
+        let mut now = open();
+        now[2].is_foreground = true;
+        assert_eq!(placed("Coloca o Discord na esquerda", &now, area), Some(false), "it fills the screen");
+        now[2].rect = Rect { left: -7, top: 0, right: 507, bottom: 707 };
+        assert_eq!((placed("Coloca o Discord na esquerda", &now, area), placed("Coloca o Discord na direita", &now, area)), (Some(true), Some(false)));
+        assert_eq!(placed("Fecha o Discord", &now, area), None);
         for ask in ["Coloca o Spotify na esquerda", "Coloca a barra na esquerda", "Coloca o texto na direita", "Coloca na esquerda", "Clica no botão da esquerda"] {
             assert_eq!(plan(ask, &open(), None), None, "{ask}");
         }

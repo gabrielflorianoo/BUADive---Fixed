@@ -96,7 +96,7 @@ async fn what_is_clear_needs_no_model() {
     let now = uia().list_windows().await.unwrap().into_iter().find(|w| w.hwnd == browser.hwnd).unwrap();
     eprintln!("[MEASURED] on the left: {:?} from {:?}, {}", now.rect, browser.rect, side.summary);
     let _ = buadive_cursor::manage_window_hwnd(browser.hwnd, buadive_cursor::WindowAction::Close);
-    assert!(counted().0 == 0 && now.rect.left < 30 && now.rect != browser.rect);
+    assert!(counted() == (0, 0) && now.rect.left < 30 && now.rect != browser.rect);
     eprintln!("[MEASURED] volume: {:?}", tokio::task::spawn_blocking(|| buadive_cursor::volume::set(30)).await.unwrap());
 }
 
