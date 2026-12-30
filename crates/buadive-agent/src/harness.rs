@@ -242,7 +242,7 @@ impl AgentHarness {
         const NEWLY: Duration = Duration::from_millis(350);
         let begun = Instant::now();
         // A program that tells nothing about itself will not tell more in a moment.
-        let patience = if known.is_some_and(buadive_uia::view::is_mute) && !opened { Duration::from_millis(400) } else { crate::pace::patience(opened) };
+        let patience = if known.is_some_and(buadive_uia::view::is_mute) && !opened { Duration::from_millis(if unseen { 700 } else { 400 }) } else { crate::pace::patience(opened) };
         let mut fresh: Option<Box<UiSnapshot>> = None;
         let (mut helped, mut reads_picture) = (false, false);
         let mut near: Option<(String, Instant)> = None;
