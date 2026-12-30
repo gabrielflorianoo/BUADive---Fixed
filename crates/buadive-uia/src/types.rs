@@ -368,7 +368,7 @@ impl UiSnapshot {
             if q.is_empty() {
                 return None;
             }
-            // Prefer exact match on interactive node, then starts-with, then contains
+            // Exact first, then as whole words, then as the start of a word.
             // "Close" and "Back" are also buttons of the browser itself. The page's own comes first.
             let page = crate::view::page(self);
             let mut exact = self.nodes.iter().filter(|n| n.is_interactive() && n.name.to_ascii_lowercase() == q);
@@ -384,20 +384,36 @@ impl UiSnapshot {
             {
                 return Some(n);
             }
-            if let Some(n) = self
-                .nodes
-                .iter()
-                .find(|n| n.is_interactive() && n.name.to_ascii_lowercase().contains(&q))
-            {
-                return Some(n);
-            }
-            return self
-                .nodes
-                .iter()
-                .find(|n| n.name.to_ascii_lowercase().contains(&q));
+            let q = same_letters(&q);
+            return self.nodes.iter().enumerate()
+                .filter_map(|(i, n)| Some((!n.is_interactive(), holds(&same_letters(&n.name), &q)?, i)))
+                .min().map(|(.., i)| &self.nodes[i]);
         }
         None
     }
+}
+
+/// Lower case, without accents and the dots of "Save as…".
+pub(crate) fn same_letters(text: &str) -> String {
+    buadive_core::portuguese::fold(&text.trim().trim_end_matches(['…', '.']).trim_end().to_lowercase())
+}
+
+/// How well the words of `part` are in `name`: 0 as they are, 1 as the start of a longer word.
+/// "Run 2" is not in "Run 20", and "load" is not in "Download".
+pub(crate) fn holds(name: &str, part: &str) -> Option<u8> {
+    let (first, last) = (part.chars().next()?, part.chars().next_back()?);
+    // Chinese and Japanese are written without spaces.
+    let joins = |a: char, b: char| a.is_alphanumeric() && b.is_alphanumeric() && (a as u32) < 0x2E80 && (b as u32) < 0x2E80;
+    name.match_indices(part).filter_map(|(at, _)| {
+        let before = name[..at].chars().next_back();
+        let after = name[at + part.len()..].chars().next();
+        match after.filter(|a| joins(last, *a)) {
+            _ if before.is_some_and(|b| joins(b, first)) => None,
+            None => Some(0),
+            Some(a) if a.is_ascii_digit() && last.is_ascii_digit() => None,
+            Some(_) => Some(1),
+        }
+    }).min()
 }
 
 pub fn truncate_str(s: &str, max_chars: usize) -> String {
@@ -418,6 +434,24 @@ pub fn truncate_str(s: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn part_of_a_name_is_whole_words_or_nothing() {
+        let named = |names: &[&str]| UiSnapshot {
+            nodes: names.iter().enumerate().map(|(i, n)| UiNode { id: format!("e{i}"), role: "btn".into(), name: n.to_string(), actions: vec![UiAction::Invoke], is_enabled: true, ..Default::default() }).collect(),
+            ..Default::default()
+        };
+        let runs = named(&["More actions for run 29", "More actions for run 20", "Download", "Load game", "Configurações", "Opções…", "打开文件"]);
+        let find = |q: &str| runs.find_node(None, Some(q)).map(|n| n.name.as_str());
+        assert_eq!(find("More actions for run 2"), None, "another run");
+        assert_eq!(find("actions for run 20"), Some("More actions for run 20"));
+        assert_eq!(find("Load"), Some("Load game"));
+        assert_eq!(find("wnload"), None);
+        assert_eq!(find("config"), Some("Configurações"));
+        assert_eq!(find("opcoes"), Some("Opções…"));
+        assert_eq!(find("文件"), Some("打开文件"));
+        assert_eq!(named(&["Runner setup", "Last run"]).find_node(None, Some("run")).unwrap().name, "Last run", "the word itself first");
+    }
 
     #[test]
     fn compact_prompt_is_concise_and_diffs_cleanly() {

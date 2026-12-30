@@ -12,7 +12,8 @@ li a{position:absolute;left:8px;top:4px}li a.b{left:45%}li button{position:absol
 <script>
 // A crowded page like a list of builds. The menu of a row is added to the end of the page, a
 // moment after the click, as most libraries do. The button of run 20 loses its first click.
-let hits=0,lost=true;
+// "?same" gives the buttons of all rows the same name.
+let hits=0,lost=true;const same=location.search==='?same';
 const hit=k=>{document.title='HIT '+(++hits)+' '+k};
 const link=(p,t)=>{const a=document.createElement('a');a.href='#';a.textContent=t;a.onclick=e=>{e.preventDefault();hit('link')};p.append(a);return a};
 for(let i=0;i<16;i++)link(nav,'Section '+i);
@@ -20,7 +21,7 @@ for(let i=0;i<56;i++)link(side,'Workflow number '+i);
 for(let n=31;n>7;n--){
  const li=document.createElement('li');li.setAttribute('aria-label','Run '+n+' of the app');
  link(li,'The app').onclick=e=>{e.preventDefault();hit('title'+n)};link(li,'main').className='b';
- const b=document.createElement('button');b.textContent='…';b.setAttribute('aria-label','More actions for run '+n);b.setAttribute('aria-haspopup','menu');b.setAttribute('aria-expanded','false');
+ const b=document.createElement('button');b.textContent='…';b.setAttribute('aria-label',same?'More actions':'More actions for run '+n);b.setAttribute('aria-haspopup','menu');b.setAttribute('aria-expanded','false');
  b.onclick=()=>{
   if(n===20&&lost){lost=false;return}
   setTimeout(()=>{

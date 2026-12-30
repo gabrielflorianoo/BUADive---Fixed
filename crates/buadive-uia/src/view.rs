@@ -3,7 +3,7 @@
 //! has just opened usually comes last in it, so the model clicked "More actions" and never saw
 //! "Cancel run". Here everything on the screen is weighed: what is new, what the request talks
 //! about, what can be pressed. Only arithmetic on the list, so it is the same everywhere.
-use crate::types::{truncate_str, Rect, UiNode, UiSnapshot};
+use crate::types::{holds, same_letters, truncate_str, Rect, UiNode, UiSnapshot};
 use buadive_core::portuguese::fold;
 use std::collections::HashMap;
 
@@ -149,12 +149,21 @@ pub fn context(node: &UiNode, nodes: &[UiNode]) -> Option<String> {
 
 /// The one of several elements of this name that belongs to `of`, a row, a tab or a neighbor.
 pub fn which<'a>(snap: &'a UiSnapshot, name: &str, of: &str) -> Option<&'a UiNode> {
-    let plain = |t: &str| fold(&t.trim().trim_end_matches('…').to_lowercase());
-    let (name, of) = (plain(name), plain(of));
-    let mut hits = snap.nodes.iter().filter(|n| n.is_interactive() && plain(&n.name) == name)
-        .filter(|n| context(n, &snap.nodes).is_some_and(|c| { let c = plain(&c); !of.is_empty() && (c.contains(&of) || of.contains(&c)) }));
-    let first = hits.next()?;
-    hits.next().is_none().then_some(first)
+    let (name, of) = (same_letters(name), same_letters(of));
+    // "Run 2" is not "Run 20". A long name is cut in the list, so its end may be missing.
+    let fits = |c: &str| {
+        let whole = same_letters(c);
+        if whole == of { return Some(0); }
+        (holds(&whole, &of).is_some() || !whole.is_empty() && (holds(&of, &whole).is_some() || c.ends_with('…') && of.contains(&whole))).then_some(1)
+    };
+    let mut hits: Vec<(i32, &UiNode)> = snap.nodes.iter().filter(|n| n.is_interactive() && same_letters(&n.name) == name)
+        .filter_map(|n| Some((fits(&context(n, &snap.nodes)?)?, n))).collect();
+    hits.sort_by_key(|(off, _)| *off);
+    match hits[..] {
+        [(_, only)] => Some(only),
+        [(a, first), (b, _), ..] if a < b => Some(first),
+        _ => None,
+    }
 }
 
 fn weight(node: &UiNode, asked: &[String], new: bool, chrome: bool, clicked: Option<(i32, i32)>) -> i32 {

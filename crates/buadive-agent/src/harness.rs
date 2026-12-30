@@ -2561,6 +2561,13 @@ impl AgentHarness {
                                 stream_waits = true;
                                 continue;
                             }
+                            // "More actions" of one row among many. Without the row it would be the first one.
+                            if let Some(of) = s_act.step.args["of"].as_str().map(str::to_owned) {
+                                let hit = label.as_deref().zip(last_snap.as_ref()).and_then(|(name, s)| buadive_uia::view::which(s, name, &of)).map(|n| n.id.clone());
+                                let Some(id) = hit else { stream_waits = true; continue };
+                                if let Some(args) = s_act.step.args.as_object_mut() { args.remove("of"); }
+                                s_act.step.args["id"] = serde_json::json!(id);
+                            }
                         }
                         // Deduplicate identical consecutive streamed actions (e.g. duplicate switch_tab!)
                         let s_sig = format!("{}:{}", s_act.step.tool, s_act.step.args);
@@ -2616,6 +2623,7 @@ impl AgentHarness {
                             let front_before = buadive_cursor::front_app_window().unwrap_or(0);
                             let button = matches!(s_act.step.tool.as_str(), "click" | "expand").then(|| last_snap.as_ref()).flatten()
                                 .and_then(|s| Pressed::new(s, s.find_node(s_act.step.args["id"].as_str(), s_act.step.args["name"].as_str())?));
+                            let clicked = last_snap.as_ref().filter(|_| s_act.step.tool == "click").and_then(|s| Clicked::of(s, &s_act.step.args));
                             let ran = self
                                 .executor
                                 .execute_observed(
@@ -2652,10 +2660,10 @@ impl AgentHarness {
                                 acted = true;
                                 pressed = button.or(pressed.take());
                                 if s_act.step.tool == "click" {
+                                    row_clicked = last_snap.as_ref().and_then(|s| row_of(s, &s_act.step.args));
                                     clicked_at = last_snap.as_ref().and_then(|s| s.find_node(s_act.step.args["id"].as_str(), s_act.step.args["name"].as_str())).map(|n| n.center());
                                 }
-                                let name = label.clone();
-                                trail.add(&s_act.step.tool, &s_act.step.args, name.as_deref(), last_snap.as_ref().map_or("", |s| &s.window.process_name));
+                                Clicked::keep(clicked.as_ref(), &mut trail, &s_act.step, label.as_deref(), last_snap.as_ref().map_or("", |s| &s.window.process_name));
                                 streamed_batch_reports.push(format!("- {}: {}", exec.tool, exec.output));
                                 task_record.record_effect(step, &exec.tool, &exec.summary, VerificationState::Executed);
                                 recent_actions.push(format!("{}: {}", exec.summary, exec.output.chars().take(120).collect::<String>()));
@@ -3903,12 +3911,7 @@ impl AgentHarness {
                                 .map(|now| tokio::task::spawn_blocking(move || now.remember(x, y))),
                             _ => None,
                         };
-                        let button_clicked = last_snap.as_ref().filter(|_| planned.tool == "click" && place.is_none())
-                            .and_then(|s| Some((s, s.find_node(planned.args["id"].as_str(), planned.args["name"].as_str())?)))
-                            .map(|(s, n)| {
-                                let twins = s.nodes.iter().filter(|o| o.is_interactive() && o.name.trim() == n.name.trim()).count() > 1;
-                                (n.name.clone(), buadive_uia::view::context(n, &s.nodes).filter(|_| twins), twins)
-                            });
+                        let clicked = last_snap.as_ref().filter(|_| planned.tool == "click" && place.is_none()).and_then(|s| Clicked::of(s, &planned.args));
                         let place_name = place.zip(last_snap.as_ref()).and_then(|((x, y), s)| name_at(s, x, y));
                         let observe_after = step_needs_observe[idx];
                         let button = matches!(planned.tool.as_str(), "click" | "expand").then(|| last_snap.as_ref()).flatten()
@@ -3994,8 +3997,7 @@ impl AgentHarness {
                                 acted = true;
                                 pressed = button.or(pressed.take());
                                 if planned.tool == "click" {
-                                    row_clicked = last_snap.as_ref().and_then(|s| s.find_node(planned.args["id"].as_str(), planned.args["name"].as_str()))
-                                        .filter(|n| n.role == "item" && place.is_none() && planned.args["right"] != true).cloned();
+                                    row_clicked = last_snap.as_ref().filter(|_| place.is_none()).and_then(|s| row_of(s, &planned.args));
                                     let named = || planned.args["name"].as_str().or(planned.args["id"].as_str())
                                         .and_then(|n| last_snap.as_ref()?.find_node(planned.args["id"].as_str(), Some(n))).map(|n| n.center());
                                     clicked_at = place.or_else(named);
@@ -4120,16 +4122,7 @@ impl AgentHarness {
                                         let spot = match look { Some(work) => work.await.ok().flatten(), None => None };
                                         trail.add_place(&planned.args, spot.as_ref(), app);
                                     }
-                                    _ => {
-                                        // One of several with this name is only found again with what tells it apart.
-                                        let node = button_clicked.as_ref();
-                                        let twins = node.is_some_and(|(_, of, twins)| *twins && of.is_none());
-                                        match node {
-                                            Some((name, Some(of), true)) => trail.add(&planned.tool, &serde_json::json!({"name": name, "of": of}), None, app),
-                                            _ => trail.add(&planned.tool, &planned.args, name.as_deref(), app),
-                                        }
-                                        if twins { trail.failed(); }
-                                    }
+                                    _ => Clicked::keep(clicked.as_ref(), &mut trail, &planned, name.as_deref(), app),
                                 }
                                 let changed = exec.new_snapshot.as_ref().zip(last_snap.as_ref())
                                     .is_some_and(|(new, old)| new.diff_from(old).is_some());
@@ -4569,7 +4562,37 @@ fn front_title() -> String {
     title.rsplit_once(" - ").map_or(title.as_str(), |(page, _)| page).to_string()
 }
 
-/// The tab in front, by its own name. A notice on top of the page has another title.
+/// The button that a click by name or id goes to, as it can be found again.
+struct Clicked {
+    name: String,
+    /// The row or tab that tells it from others of the same name.
+    of: Option<String>,
+    twins: bool,
+}
+
+impl Clicked {
+    fn of(snap: &UiSnapshot, args: &serde_json::Value) -> Option<Self> {
+        let node = snap.find_node(args["id"].as_str(), args["name"].as_str())?;
+        let twins = snap.nodes.iter().filter(|o| o.is_interactive() && o.name.trim() == node.name.trim()).count() > 1;
+        Some(Self { name: node.name.clone(), of: buadive_uia::view::context(node, &snap.nodes).filter(|_| twins), twins })
+    }
+
+    /// Adds a step to the way that is learned. One of several buttons with the same name can only
+    /// be found again with what tells it apart.
+    fn keep(clicked: Option<&Self>, trail: &mut Trail, step: &PlannedStep, label: Option<&str>, app: &str) {
+        match clicked {
+            Some(Self { name, of: Some(of), .. }) => trail.add(&step.tool, &serde_json::json!({"name": name, "of": of}), None, app),
+            _ => trail.add(&step.tool, &step.args, label, app),
+        }
+        if clicked.is_some_and(|c| c.twins && c.of.is_none()) { trail.failed(); }
+    }
+}
+
+/// The row of a list that a click by name or id goes to.
+fn row_of(snap: &UiSnapshot, args: &serde_json::Value) -> Option<buadive_uia::UiNode> {
+    snap.find_node(args["id"].as_str(), args["name"].as_str()).filter(|n| n.role == "item" && args["right"] != true).cloned()
+}
+
 /// The name of the button at a point, if it is the only one of that name: better to find it by
 /// than how it looks.
 fn name_at(snap: &UiSnapshot, x: i32, y: i32) -> Option<String> {
@@ -4579,6 +4602,7 @@ fn name_at(snap: &UiSnapshot, x: i32, y: i32) -> Option<String> {
     (name.chars().count() >= 2 && twins == 1).then(|| name.to_string())
 }
 
+/// The tab in front, by its own name. A notice on top of the page has another title.
 fn page_in_front(snap: Option<&UiSnapshot>) -> Option<String> {
     let snap = snap.filter(|s| buadive_uia::is_browser_process(&s.window.process_name))?;
     let tab = snap.browser_tabs.iter().find(|t| t.is_selected && (t.hwnd == 0 || t.hwnd == snap.window.hwnd))?;

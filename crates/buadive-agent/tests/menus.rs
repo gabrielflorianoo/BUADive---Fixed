@@ -24,8 +24,9 @@ fn uia() -> UiaEngine {
 
 type Script = fn(usize, &str) -> String;
 
-/// Answers the acting model by the number of the question, and says yes to every check.
-async fn model(script: Script) -> (String, Arc<Mutex<Vec<String>>>) {
+/// Answers the acting model by the number of the question, and says yes to every check. `slow`: the
+/// answer arrives in pieces, as from a real model, so its first step runs before the last one is known.
+async fn model(script: Script, slow: bool) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     let asked: Arc<Mutex<Vec<String>>> = Default::default();
@@ -54,8 +55,14 @@ async fn model(script: Script) -> (String, Arc<Mutex<Vec<String>>>) {
                     tokio::time::sleep(Duration::from_millis(300)).await;
                     script(n, &prompt)
                 };
-                let chunk = json!({"choices": [{"index": 0, "delta": {"content": reply}}]});
-                let _ = reader.into_inner().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {chunk}\n\n").as_bytes()).await;
+                let mut sock = reader.into_inner();
+                let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").await;
+                let letters: Vec<char> = reply.chars().collect();
+                for piece in letters.chunks(if slow { 12 } else { letters.len().max(1) }) {
+                    let chunk = json!({"choices": [{"index": 0, "delta": {"content": piece.iter().collect::<String>()}}]});
+                    let _ = sock.write_all(format!("data: {chunk}\n\n").as_bytes()).await;
+                    if slow { tokio::time::sleep(Duration::from_millis(45)).await; }
+                }
             });
         }
     });
@@ -90,12 +97,13 @@ async fn desk_on(page: &str, name: &str, script: Script) -> Desk {
     let dir = std::env::temp_dir().join(format!("bua-menus-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    let (page, query) = page.split_once('?').map_or((page, String::new()), |(p, q)| (p, format!("?{q}")));
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/pages/{page}.html"));
     std::process::Command::new(edge)
-        .args([&format!("--app=file:///{}", file.display().to_string().replace('\\', "/")), &format!("--user-data-dir={}", dir.join("edge").display())])
+        .args([&format!("--app=file:///{}{query}", file.display().to_string().replace('\\', "/")), &format!("--user-data-dir={}", dir.join("edge").display())])
         .args(["--no-first-run", "--no-default-browser-check", "--disable-sync", "--force-renderer-accessibility", "--window-position=0,0", "--window-size=1000,720"])
         .spawn().unwrap();
-    let (url, asked) = model(script).await;
+    let (url, asked) = model(script, name.starts_with("slow")).await;
     let mut executor = ToolExecutor::new(uia(), None, AppCatalog::default());
     executor.memory = MemoryStore::in_dir(dir.join("memory"));
     let (hub, traces) = (SteeringHub::new(), TraceStore::new());
@@ -238,13 +246,36 @@ async fn words_in_a_picture_can_be_read_and_clicked() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "Opens Edge"]
 async fn a_row_that_does_nothing_is_opened_by_its_title() {
-    let desk = desk("row", |n, _| match n {
-        0 => plan(&[step("click", json!({"name": "Run 28 of the app"}))]),
-        _ => json!({"done": "Abri o run 28."}).to_string(),
-    }).await;
-    let out = desk.ask("Abra o run 28", None).await;
-    assert!(out.success, "{}", out.summary);
-    assert_eq!((desk.hit().as_str(), desk.asked.lock().unwrap().len()), ("title28", 2));
+    for name in ["row", "slow-row"] {
+        let desk = desk(name, |n, _| match n {
+            0 => plan(&[step("click", json!({"name": "Run 28 of the app"}))]),
+            _ => json!({"done": "Abri o run 28."}).to_string(),
+        }).await;
+        let out = desk.ask("Abra o run 28", None).await;
+        assert!(out.success, "{}", out.summary);
+        assert_eq!((desk.hit().as_str(), desk.asked.lock().unwrap().len()), ("title28", 2), "{name}");
+    }
+}
+
+/// Every row has the same button. The row is told with it, whether the answer comes at once or in
+/// pieces, and the learned way goes to the right row too. A run that is not there is never guessed.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens Edge"]
+async fn the_button_of_the_right_row_is_pressed() {
+    for name in ["of", "slow-of"] {
+        let desk = desk_on("menus?same", name, |n, _| match n {
+            0 => plan(&[step("click", json!({"name": "More actions", "of": "Run 22"})), step("click", json!({"name": "Cancel run"})), step("done", json!({"summary": "Cancelei o run 22."}))]),
+            1 => plan(&[step("click", json!({"name": "More actions", "of": "Run 3"})), step("click", json!({"name": "Cancel run"})), step("done", json!({"summary": "Cancelei o run 3."}))]),
+            _ => json!({"done": "Não achei o run 3."}).to_string(),
+        }).await;
+        let first = desk.ask("Cancele o run 22", None).await;
+        assert_eq!((desk.hit().as_str(), desk.asked.lock().unwrap().len()), ("cancel22", 1), "{name}");
+        let second = desk.ask("Cancele o run 26", Some(&first)).await;
+        assert_eq!((desk.hit().as_str(), desk.asked.lock().unwrap().len()), ("cancel26", 1), "{name}: from memory");
+        // Runs 30 and 31 are there, 3 is not.
+        desk.ask("Cancele o run 3", Some(&second)).await;
+        assert_eq!(desk.hit(), "cancel26", "{name}: no other run was cancelled");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
