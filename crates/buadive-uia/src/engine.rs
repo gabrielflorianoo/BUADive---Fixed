@@ -2162,13 +2162,15 @@ fn collect_browser_tab_elements_from_root(
 }
 
 pub fn score_browser_tab_match(tab_title: &str, queries: &[String]) -> usize {
-    let title_low = tab_title.trim().to_ascii_lowercase();
+    // "Wikipédia" is the page of wikipedia.org.
+    let plain = |text: &str| buadive_core::portuguese::fold(&text.trim().to_lowercase());
+    let title_low = plain(tab_title);
     if title_low.is_empty() {
         return 0;
     }
     let mut best = 0usize;
     for raw_q in queries {
-        let q = raw_q.trim().to_ascii_lowercase();
+        let q = plain(raw_q);
         if q.len() < 2 {
             continue;
         }
@@ -2185,6 +2187,9 @@ pub fn score_browser_tab_match(tab_title: &str, queries: &[String]) -> usize {
                 .collect();
             if !words.is_empty() && words.iter().all(|w| title_low.contains(w)) {
                 60
+            // mercadolivre.com.br calls itself "Mercado Livre".
+            } else if q.len() >= 7 && words.len() == 1 && title_low.replace(' ', "").contains(&q) {
+                58
             } else {
                 0
             }

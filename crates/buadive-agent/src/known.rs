@@ -160,8 +160,8 @@ pub(crate) fn plan(whole: &str, windows: &[WindowInfo], front: Option<&UiSnapsho
     let called = |w: &WindowInfo| {
         let by = |q: &str| mine.iter().find(|o| o.title.to_ascii_lowercase().contains(q) || o.process_name.to_ascii_lowercase().contains(q)).is_some_and(|o| o.hwnd == w.hwnd);
         let (program, title) = (w.process_name.to_ascii_lowercase(), w.title.to_ascii_lowercase());
-        // The host of all apps from the store says nothing.
-        let both = if program == "applicationframehost.exe" { [title, program] } else { [program, title] };
+        // The host of all apps from the store says nothing, and neither does the one of all folders.
+        let both = if matches!(program.as_str(), "applicationframehost.exe" | "explorer.exe") { [title, program] } else { [program, title] };
         both.into_iter().find(|q| by(q))
     };
     if let Some(text) = front.filter(|_| asked.len() == 1).and_then(|s| to_write(ask, s)) {
@@ -181,7 +181,7 @@ pub(crate) fn plan(whole: &str, windows: &[WindowInfo], front: Option<&UiSnapsho
     }
     // "Fecha a janela": the one in front, unless it is the browser, where it may mean the tab.
     if speaks_of_closing(ask) && matches!(words(ask).iter().map(String::as_str).filter(|w| !matches!(*w, "pode" | "agora" | "por" | "favor" | "ai" | "e")).collect::<Vec<_>>()[..], [_, "a" | "essa" | "esta" | "o" | "esse" | "este", "janela" | "programa" | "aplicativo"]) {
-        let w = mine.iter().find(|w| w.is_foreground).filter(|w| !is_browser_process(&w.process_name) && !w.process_name.eq_ignore_ascii_case("explorer.exe"))?;
+        let w = mine.iter().find(|w| w.is_foreground).filter(|w| !is_browser_process(&w.process_name) && w.title != "Program Manager")?;
         return Some(write(vec![step("window_control", json!({"action": "close", "title": called(w)?}))], "Fechei a janela."));
     }
     if asked.len() != 1 || !may_know(ask) {
