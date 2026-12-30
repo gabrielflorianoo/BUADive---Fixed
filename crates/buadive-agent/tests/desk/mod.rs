@@ -135,6 +135,11 @@ pub async fn desk_on(page: &str, name: &str, script: Script) -> Desk {
                 if ready == 3 { break; }
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
+            // An old computer: so many threads that never rest.
+            static BUSY: std::sync::Once = std::sync::Once::new();
+            BUSY.call_once(|| for _ in 0..std::env::var("BUA_TEST_BUSY").ok().and_then(|n| n.parse().ok()).unwrap_or(0) {
+                std::thread::spawn(|| loop { std::hint::black_box((0..1_000_000u64).fold(0, |a, b| a ^ b)); });
+            });
             return Desk { harness, hub, traces, cfg, hwnd: w.hwnd, dir, looks, asked };
         }
     }
