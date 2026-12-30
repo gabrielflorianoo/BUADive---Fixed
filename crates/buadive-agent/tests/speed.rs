@@ -107,18 +107,24 @@ async fn what_is_clear_needs_no_model() {
 async fn a_long_text_is_written_at_once() {
     fn long() -> String { (1..=9).map(|i| format!("{i}. Atenção: coração, maçã e “aspas” — linha {i} com um pouco mais de texto para ficar comprida. 🙂\n")).collect::<String>() + "Fim." }
     let desk = desk_on("note", "note", |_, prompt| {
-        let into = if prompt.contains("Note") && !prompt.contains("Notepad") { json!({"name": "Note", "text": long()}) } else { json!({"text": long()}) };
-        plan(&[step("type_text", into), step("done", json!({"summary": "Escrevi."}))])
+        // In the page the user's own text is pasted right behind it.
+        if prompt.contains("Note") && !prompt.contains("Notepad") {
+            plan(&[step("type_text", json!({"name": "Note", "text": long()})), step("hotkey", json!({"keys": "ctrl+v"})), step("done", json!({"summary": "Escrevi."}))])
+        } else {
+            plan(&[step("type_text", json!({"text": long()})), step("done", json!({"summary": "Escrevi."}))])
+        }
     }).await;
     let took = |out: &buadive_agent::AgentRunOutcome| desk.traces.get_run(&out.run_id).unwrap().events.iter().rev().find(|e| e.title.starts_with("Typing")).and_then(|e| e.duration_ms).unwrap_or(9999);
     buadive_cursor::clipboard_write_text("copied before").unwrap();
     let out = desk.ask("Escreva o texto combinado na nota", None).await;
-    let sum = long().encode_utf16().fold(0u32, |s, c| (s * 31 + u32::from(c)) % 99_991);
+    let whole = long() + "copied before";
+    let sum = whole.encode_utf16().fold(0u32, |s, c| (s * 31 + u32::from(c)) % 99_991);
+    // The browser changes the title of its window a moment later.
+    tokio::time::sleep(Duration::from_millis(900)).await;
     let title = desk.hit();
     eprintln!("[MEASURED] {} letters into a page in {} ms, {title}", long().encode_utf16().count(), took(&out));
-    assert_eq!(title, format!("{}-{sum}", long().encode_utf16().count()));
+    assert_eq!(title, format!("{}-{sum}", whole.encode_utf16().count()));
     assert!(took(&out) < 900, "letter by letter");
-    tokio::time::sleep(Duration::from_millis(900)).await;
     assert!(buadive_cursor::clipboard_holds_text("copied before"), "the clipboard is as it was");
 
     let mut notepad = std::process::Command::new("notepad").spawn().unwrap();

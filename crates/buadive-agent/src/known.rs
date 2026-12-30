@@ -122,7 +122,9 @@ pub(crate) fn plan(whole: &str, windows: &[WindowInfo], front: Option<&UiSnapsho
         all.next().copied().filter(|_| all.next().is_none())
     };
     // The browser by its program is fine for moving it, never for closing it.
-    let program = |name: &[String]| only(&|w| is_program(&name.join(" "), &w.process_name));
+    // Apps from the store share one host program, so there the title has to be the name.
+    let program = |name: &[String]| only(&|w| is_program(&name.join(" "), &w.process_name))
+        .or_else(|| only(&|w| w.process_name.eq_ignore_ascii_case("ApplicationFrameHost.exe") && words(&w.title) == *name));
     // The executor looks for this in the titles and program names, in this order of windows.
     let called = |w: &WindowInfo| {
         let by = |q: &str| mine.iter().find(|o| o.title.to_ascii_lowercase().contains(q) || o.process_name.to_ascii_lowercase().contains(q)).is_some_and(|o| o.hwnd == w.hwnd);
@@ -241,6 +243,11 @@ mod tests {
         front[1].is_foreground = false;
         front[0].is_foreground = true;
         assert_eq!(plan("Fecha essa janela", &front, None), None);
+        let mut store = open();
+        store.push(window(5, "Calculadora", "ApplicationFrameHost.exe"));
+        store.push(window(6, "Configurações", "ApplicationFrameHost.exe"));
+        assert!(plan("Feche a calculadora", &store, None).unwrap().contains("calculadora"));
+        assert!(plan("Fecha as configurações", &store, None).unwrap().contains("configurações"));
         // Two of them, not open, the browser, or something to look at first.
         let mut two = open();
         two.push(window(4, "outro.txt - Notepad", "Notepad.exe"));

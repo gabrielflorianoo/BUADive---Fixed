@@ -410,14 +410,18 @@ impl AgentHarness {
                 tokio::time::sleep(Duration::from_millis(wait)).await;
                 if self.hub.is_cancelled() { return Proved::Stopped; }
                 let Ok(windows) = self.executor.uia.list_windows().await else { break };
-                if proof.before.as_ref().and_then(|b| crate::proof::from_windows(request, &b.windows, &windows)) == Some(Known::Yes) {
+                let closed = proof.before.as_ref().and_then(|b| crate::proof::from_windows(request, &b.windows, &windows));
+                let placed = crate::known::placed(request, &windows, buadive_cursor::work_area_of);
+                if closed == Some(Known::Yes) {
                     log("Checked: the window is closed", claim, begun.elapsed().as_millis() as u64);
                     return Proved::Yes(claim.into());
                 }
-                if crate::known::placed(request, &windows, buadive_cursor::work_area_of) == Some(true) {
+                if placed == Some(true) {
                     log("Checked: the window is where it should be", claim, begun.elapsed().as_millis() as u64);
                     return Proved::Yes(claim.into());
                 }
+                // Windows knows nothing about this request.
+                if closed.is_none() && placed.is_none() { break; }
             }
         }
         // A page that is still white would only be judged "not done", and then the model has to be
@@ -2704,7 +2708,7 @@ impl AgentHarness {
             let asked_at = (last_snap.as_ref().map_or_else(front_title, |s| page_title(&s.window.title)), pictures.last().cloned());
             let mut newer = 0u8;
             let mut asks_again = false;
-            let mut looks = tokio::time::interval(Duration::from_millis(120));
+            let mut looks = tokio::time::interval(Duration::from_millis(65));
             looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             look_again &= !ready_made && !drafting && asked_at.1.is_some();
             let turn_res = loop {

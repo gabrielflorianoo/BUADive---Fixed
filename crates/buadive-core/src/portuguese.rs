@@ -444,14 +444,14 @@ pub fn paused_steps(text: &str, started: bool) -> Vec<String> {
 /// lost, so they run while the sentence goes on, without the model.
 pub fn is_instant(text: &str) -> bool {
     canonical(text).is_some_and(|c| {
-        c.starts_with("scroll ") || c.starts_with("go to tab ") || matches!(c.as_str(),
-            "go back" | "go forward" | "refresh page" | "new tab" | "next tab" | "previous tab" | "reopen tab" | "zoom in" | "zoom out"
+        c.starts_with("scroll ") || c.starts_with("go to tab ") || c.starts_with("volume to ") || matches!(c.as_str(),
+            "raise the volume a bit" | "lower the volume a bit" | "reset zoom" | "go back" | "go forward" | "refresh page" | "new tab" | "next tab" | "previous tab" | "reopen tab" | "zoom in" | "zoom out"
                 | "raise the volume" | "lower the volume" | "next song" | "previous song" | "minimize window" | "maximize window" | "show desktop")
     })
 }
 
 fn is_volume(text: &str) -> bool {
-    canonical(text).is_some_and(|c| matches!(c.as_str(), "raise the volume" | "lower the volume"))
+    canonical(text).is_some_and(|c| c.starts_with("raise the volume") || c.starts_with("lower the volume") || c.starts_with("volume to "))
 }
 
 /// Like [`is_instant`], for the words being said right now. "Desce" may become "desce o

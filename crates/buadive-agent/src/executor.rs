@@ -46,6 +46,8 @@ pub struct ToolExecutor {
     /// "Color 2" of Paint was chosen on purpose, so the next color is meant for it.
     second_color: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(crate) preparer: crate::prepare::SessionPreparer,
+    /// Gives the clipboard back after a long text went through it.
+    giving_back: std::sync::Arc<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>>,
 }
 
 /// Short verbs for the notch and overlay. Never expose clipboard or typed content here.
@@ -147,13 +149,14 @@ fn switch_wait(tool: &str, args: &Value, on_shell: bool, from_start: bool, in_br
 }
 
 /// Texts from this length on are put in as a whole. Letter by letter took up to 2.8 seconds in a
-/// real session, and in a page that was busy three letters of 877 got lost.
-const AT_ONCE: usize = 80;
+/// real session.
+const AT_ONCE: usize = 40;
 
 impl ToolExecutor {
     /// Writes a long text with one paste and gives the clipboard back. False if nothing arrived,
     /// or if it could not be seen whether it did.
     async fn type_at_once(&self, window: isize, text: &str) -> bool {
+        self.own_clipboard().await;
         // Of a very long text only the beginning is read, and where the same words are there already
         // nothing would seem to change.
         // A field in a page that was only just clicked needs a moment to be the one with the focus.
@@ -181,10 +184,11 @@ impl ToolExecutor {
             }
         }
         // Some programs read the clipboard a second time for other formats.
-        std::thread::spawn(move || {
+        let giving = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(350));
             buadive_cursor::clipboard_give_back(kept, Some(lent));
         });
+        *self.giving_back.lock().unwrap_or_else(|e| e.into_inner()) = Some(giving);
         arrived
     }
 
@@ -201,6 +205,15 @@ impl ToolExecutor {
             browser: Default::default(),
             second_color: Default::default(),
             preparer: Default::default(),
+            giving_back: Default::default(),
+        }
+    }
+
+    /// Waits until the clipboard has again what the user or an earlier step put there.
+    async fn own_clipboard(&self) {
+        let giving = self.giving_back.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(giving) = giving {
+            let _ = tokio::task::spawn_blocking(move || giving.join()).await;
         }
     }
 
@@ -351,6 +364,10 @@ impl ToolExecutor {
         // Subscribe BEFORE dispatch so event-driven DOM waits wake immediately on real WinEvents!
         let mut uia_rev_rx = self.uia_signal.as_ref().map(|s| s.subscribe());
 
+        // The next step may want to paste or copy something itself.
+        if !matches!(tool, "type_text" | "click" | "done" | "scroll" | "wait") {
+            self.own_clipboard().await;
+        }
         let window = last_snap.map_or(0, |s| s.window.hwnd);
         // The text on the screen steps aside before the agent works there.
         if let Some(area) = working_area(tool, args, last_snap) {
@@ -1050,7 +1067,10 @@ impl ToolExecutor {
                 let press_enter = args.get("press_enter").and_then(|v| v.as_bool()).unwrap_or(false);
 
                 summary = format!("Typing \"{}\"", short_label(text, 18));
-                let matched_node = last_snap.and_then(|s| s.find_node(id, name));
+                // The label beside a field has the same name, and it comes first.
+                let is_field = |n: &&UiNode| matches!(n.role.as_str(), "edit" | "combo" | "doc");
+                let called = |n: &&UiNode| name.is_some_and(|name| n.name.trim().eq_ignore_ascii_case(name.trim()));
+                let matched_node = last_snap.and_then(|s| s.nodes.iter().find(|n| id.is_none() && is_field(n) && called(n)).or_else(|| s.find_node(id, name)));
 
                 let mut value_set = false;
                 if let Some(node) = matched_node {
@@ -1095,10 +1115,11 @@ impl ToolExecutor {
                         if text.is_empty() { send_hotkey("backspace")?; }
                     }
                     if !value_set && !text.is_empty() {
-                        let into = matched_node.or_else(|| last_snap?.nodes.iter().find(|n| n.has_focus));
+                        // A cell takes a text of several lines apart.
+                        let in_cell = matched_node.or_else(|| last_snap?.nodes.iter().find(|n| n.has_focus)).is_some_and(|n| matches!(n.role.as_str(), "item" | "cell"));
                         // A console asks before it takes several lines, and runs them one by one.
                         let console = last_snap.is_some_and(|s| ["windowsterminal", "cmd", "powershell", "pwsh", "conhost", "mintty"].iter().any(|p| s.window.process_name.to_ascii_lowercase().starts_with(p)));
-                        let at_once = text.chars().count() >= AT_ONCE && !console && into.is_some_and(|n| matches!(n.role.as_str(), "edit" | "doc" | "combo"));
+                        let at_once = text.chars().count() >= AT_ONCE && !console && !in_cell;
                         if !at_once || !self.type_at_once(window, text).await {
                             type_unicode_text(text)?;
                         }
