@@ -488,6 +488,7 @@ fn run_continuous_listening(
     // Every frame of the phrase, pauses included, for the precise pass.
     let mut phrase: Vec<f32> = Vec::with_capacity(64_000);
     let mut opening = Opening::default();
+    let mut pieces = Pieces::default();
     let mut voiced_frames = 0usize;
     let session_clock = Instant::now();
     let session = crate::steerer::next_session();
@@ -559,6 +560,7 @@ fn run_continuous_listening(
                     phrase.clear();
                     voiced_frames = 0;
                     opening = Opening::default();
+                    pieces = Pieces::default();
                     sent_partial.clear();
                     speech_epoch = hub.cancel_epoch();
                     steerer.reset();
@@ -587,6 +589,7 @@ fn run_continuous_listening(
             }
 
             speech_frames += 1;
+            let gap = quiet_frames;
             if voiced {
                 quiet_frames = 0;
             } else {
@@ -614,14 +617,14 @@ fn run_continuous_listening(
             if let Some(worker) = precise.as_deref_mut().filter(|w| w.available()) {
                 if opening.checking {
                     // The precise model is reading the part of the sentence said so far.
-                    if let Some(text) = worker.peek().map(buadive_core::speech::fix_names) {
+                    if let Some(text) = worker.peek().map(|t| buadive_core::speech::fix_names(&pieces.with(t))) {
                         tracing::info!("Heard so far: {text:?}");
                         opening.answer(&text, phrase.len());
                         worker.cancel();
                     }
                 } else if quiet_frames >= COMMAND_PAUSE_FRAMES {
                     // "Abra a calculadora" needs no more words. Longer requests get the full pause.
-                    if let Some(text) = worker.peek().map(buadive_core::speech::fix_names) {
+                    if let Some(text) = worker.peek().map(|t| buadive_core::speech::fix_names(&pieces.with(t))) {
                         command_done = buadive_core::portuguese::is_complete_command(&text);
                         if !command_done {
                             // Probably the end. Begin now, and let the full pause confirm it.
@@ -630,11 +633,19 @@ fn run_continuous_listening(
                     }
                 }
                 if voiced && !opening.checking {
-                    // Still talking: the early attempt is missing words.
-                    worker.cancel();
+                    // Still talking: the early attempt is missing words. After a real pause what
+                    // was said before it stands, and is not read again with what follows.
+                    if gap > 0 { pieces.reading &= gap >= PIECE_PAUSE_FRAMES; }
+                    if !pieces.reading {
+                        worker.cancel();
+                    } else if let Some(text) = worker.peek().map(str::to_owned) {
+                        if pieces.keep(&text) { tracing::info!("Read up to the pause: {:?}", pieces.text); }
+                        worker.cancel();
+                    }
                 } else if quiet_frames == EARLY_PASS_FRAMES && voiced_frames >= MIN_VOICED_FRAMES {
                     opening.checking = false;
-                    worker.submit(&phrase, corrector.vocabulary())?;
+                    pieces.read_to(phrase.len());
+                    worker.submit(&phrase[pieces.from..], corrector.vocabulary())?;
                 }
             }
             if voiced && utterance_pcm.len() < 48_000 {
@@ -737,7 +748,7 @@ fn run_continuous_listening(
                 if voiced {
                     if let Some(worker) = precise.as_deref_mut().filter(|w| w.available() && !w.pending()) {
                         if opening.should_check(&last_partial, phrase.len()) {
-                            worker.submit(&phrase, corrector.vocabulary())?;
+                            worker.submit(&phrase[pieces.from..], corrector.vocabulary())?;
                         }
                     }
                 }
@@ -765,7 +776,7 @@ fn run_continuous_listening(
             let mut vad_done = ended || quiet_frames >= silence_limit;
             if vad_done && quiet_frames < UNFINISHED_PAUSE_FRAMES {
                 // "Não tire print da" … the rest is about to come.
-                let heard = precise.as_deref_mut().and_then(|w| w.peek().map(str::to_owned));
+                let heard = precise.as_deref_mut().and_then(|w| w.peek().map(|t| pieces.with(t)));
                 vad_done = !buadive_core::portuguese::is_unfinished(heard.as_deref().unwrap_or(&last_partial));
             }
             let max_len = speech_frames >= 900;
@@ -775,9 +786,9 @@ fn run_continuous_listening(
                     Some(_) if voiced_frames < MIN_VOICED_FRAMES => Some(String::new()),
                     Some(worker) => {
                         if !worker.pending() || std::mem::take(&mut opening.checking) {
-                            worker.submit(&phrase, corrector.vocabulary())?;
+                            worker.submit(&phrase[pieces.from..], corrector.vocabulary())?;
                         }
-                        worker.finish(|| listening_flag.load(Ordering::SeqCst))
+                        worker.finish(|| listening_flag.load(Ordering::SeqCst)).map(|t| pieces.with(&t))
                     }
                     None => None,
                 };
@@ -874,6 +885,49 @@ const COMMAND_PAUSE_FRAMES: usize = 12;
 const UNFINISHED_PAUSE_FRAMES: usize = 50;
 /// 128 ms of voice, shorter than any spoken command.
 const MIN_VOICED_FRAMES: usize = 4;
+
+/// 288 ms of quiet in the middle of a sentence: between two clauses, not inside a word.
+const PIECE_PAUSE_FRAMES: usize = 9;
+
+/// The sentence up to its last pause, which is read only once. Without this, the last word of a
+/// long sentence was waited for as long as it takes to read all of it, and on an old processor
+/// that is longer than the answer of the model.
+#[derive(Default)]
+struct Pieces {
+    text: String,
+    /// Where the part that still has to be read begins, in samples.
+    from: usize,
+    /// Where the reading that began at the last pause ends.
+    to: usize,
+    /// That reading goes on although the user speaks again.
+    reading: bool,
+}
+
+impl Pieces {
+    fn read_to(&mut self, end: usize) {
+        (self.to, self.reading) = (end, true);
+    }
+
+    /// All of the sentence, given what the rest of it says.
+    fn with(&self, rest: &str) -> String {
+        crate::precise::join(&self.text, rest)
+    }
+
+    /// Takes over what was read up to the pause. Not if it is too short to be read well on its
+    /// own, or if the speaker only stopped to think: "manda para o … João".
+    fn keep(&mut self, text: &str) -> bool {
+        const LEAST: usize = 19_200;
+        // A bit of the pause goes with the next part.
+        const QUIET: usize = 2_400;
+        self.reading = false;
+        if self.to < self.from + LEAST || text.split_whitespace().count() < 2 || buadive_core::portuguese::is_unfinished(text) {
+            return false;
+        }
+        self.text = self.with(text);
+        self.from = self.to - QUIET;
+        true
+    }
+}
 
 /// Parts of the current sentence that run before it ends.
 #[derive(Default)]
@@ -1043,6 +1097,24 @@ impl Opening {
         let so_far = speech::join_parts(parts.iter().map(|p| p.text.as_str()));
         Some(SteerEvent::draft(open.text.clone(), so_far, index))
     }
+}
+
+#[test]
+fn a_sentence_is_read_only_from_its_last_pause() {
+    let second = 16_000;
+    let mut p = Pieces::default();
+    p.read_to(2 * second);
+    assert!(p.keep("Abra o bloco de notas."));
+    assert_eq!((p.from, p.with("E escreva oi.").as_str()), (2 * second - 2_400, "Abra o bloco de notas e escreva oi."));
+    // Too short to be read well, and a pause to think.
+    p.read_to(3 * second);
+    assert!(!p.keep("E escreva."));
+    p.read_to(4 * second);
+    assert!(!p.keep("E escreva para o"));
+    assert_eq!(p.from, 2 * second - 2_400);
+    p.read_to(5 * second);
+    assert!(p.keep("E escreva para o João."));
+    assert_eq!(p.with(""), "Abra o bloco de notas e escreva para o João.");
 }
 
 #[test]

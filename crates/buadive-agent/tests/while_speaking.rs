@@ -303,9 +303,10 @@ async fn the_second_time_needs_no_model() {
     let (first, ..) = desk.hear(1, &[], (0, ask), None).await;
     let begun = Instant::now();
     let (again, ..) = desk.hear(2, &[], (0, "Escreva lista de compras no bloco de notas, por favor."), None).await;
-    eprintln!("[MEMORY BENCH] first time with the model: {} ms, second time from memory: {} ms", first.total_ms, begun.elapsed().as_millis());
+    let second = begun.elapsed();
+    eprintln!("[MEMORY BENCH] first time with the model: {} ms, second time from memory: {} ms", first.total_ms, second.as_millis());
     assert!(first.success && again.success);
     assert_eq!(asked.lock().unwrap().len(), 1, "the model was asked again");
     assert_eq!(desk.text().await.matches("lista de compras").count(), 2);
-    assert!(begun.elapsed() < THINKS);
+    assert!(second < THINKS);
 }

@@ -140,6 +140,30 @@ fn exact<'a>(snap: &'a UiSnapshot, name: &str) -> Option<&'a UiNode> {
     snap.nodes.iter().find(|n| n.is_interactive() && plain(&n.name) == name)
 }
 
+/// Whether the next step can follow at once, without looking at the screen in between: this one
+/// presses a plain button or fills a field, and the target of the next is another thing that is
+/// there already. Where it is by then is asked before it is clicked in any case.
+pub(crate) fn runs_on(snap: &UiSnapshot, now: &PlannedStep, next: &PlannedStep) -> bool {
+    let acts = |s: &PlannedStep| matches!(s.tool.as_str(), "click" | "toggle" | "select" | "type_text") && s.args["press_enter"] != true
+        && ["one_of", "of", "right", "double", "x", "at", "look"].iter().all(|k| s.args[*k].is_null() || s.args[*k] == false);
+    let target = |s: &PlannedStep| match s.args["id"].as_str() {
+        Some(id) => snap.nodes.iter().find(|n| n.id == id),
+        None => {
+            let name = plain(s.args["name"].as_str()?);
+            let mut same = snap.nodes.iter().filter(|n| n.is_interactive() && plain(&n.name) == name);
+            same.next().filter(|_| same.next().is_none())
+        }
+    };
+    if !acts(now) || !acts(next) || expected(&now.args).is_some() {
+        return false;
+    }
+    let (Some(a), Some(b)) = (target(now), target(next)) else { return false };
+    // A link, a tab or a menu shows something else, and the next step is meant for that.
+    let stays = matches!(a.role.as_str(), "btn" | "chk" | "rad" | "edit" | "slider") && !a.actions.contains(&buadive_uia::UiAction::Expand);
+    let harmless = |n: &UiNode| !crate::guard::is_risky(&n.name) && !crate::guard::clicks_close(&json!({"name": n.name}));
+    stays && a.id != b.id && plain(&a.name) != plain(&b.name) && b.is_enabled && harmless(a) && harmless(b)
+}
+
 /// Whether the element is there. `sure`: a similar name is not enough yet.
 pub(crate) fn is_there(snap: &UiSnapshot, name: &str, sure: bool) -> bool {
     name.split('|').map(str::trim).filter(|n| !n.is_empty()).any(|n| if sure { exact(snap, n).is_some() } else { snap.find_node(None, Some(n)).is_some() })
@@ -270,6 +294,22 @@ pub(crate) fn may_start(step: &PlannedStep, label: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_clear_chain_runs_without_looking() {
+        let node = |id: &str, role: &str, name: &str| UiNode { id: id.into(), role: role.into(), name: name.into(), is_enabled: true, actions: vec![buadive_uia::UiAction::Invoke], ..Default::default() };
+        let mut snap = UiSnapshot { nodes: vec![node("e1", "btn", "7"), node("e2", "btn", "Plus"), node("e3", "link", "More"), node("e4", "btn", "Send"), node("e5", "btn", "OK"), node("e6", "btn", "OK"), node("e7", "btn", "Options")], ..Default::default() };
+        snap.nodes[6].actions.push(buadive_uia::UiAction::Expand);
+        let click = |key: &str, value: &str| step("click", json!({ key: value }));
+        assert!(runs_on(&snap, &click("id", "e1"), &click("name", "plus")));
+        assert!(!runs_on(&snap, &click("id", "e1"), &click("id", "e1")), "twice the same");
+        assert!(!runs_on(&snap, &click("name", "More"), &click("name", "7")), "a link leads somewhere else");
+        assert!(!runs_on(&snap, &click("name", "Options"), &click("name", "7")), "it opens something");
+        assert!(!runs_on(&snap, &click("name", "7"), &click("name", "Send")), "look before that");
+        assert!(!runs_on(&snap, &click("name", "7"), &click("name", "OK")), "two of them");
+        assert!(!runs_on(&snap, &click("name", "7"), &click("name", "Minus")), "not there yet");
+        assert!(!runs_on(&snap, &step("click", json!({"id": "e1", "expect": "7"})), &click("name", "Plus")), "it promised something");
+    }
 
     #[test]
     fn a_promise_counts_only_if_it_came_with_the_step() {

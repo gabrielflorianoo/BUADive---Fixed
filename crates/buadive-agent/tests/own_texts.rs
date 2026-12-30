@@ -41,6 +41,14 @@ async fn its_own_words_are_not_in_the_pictures_of_the_agent() {
     let _ = buadive_cursor::manage_window_hwnd(hwnd, WindowAction::Maximize);
     let _ = buadive_cursor::manage_window_hwnd(hwnd, WindowAction::Focus);
     wait(2000);
+    // A window that has just opened is still painting its frame.
+    let mut last = ScreenPrint::capture(hwnd).unwrap();
+    for _ in 0..20 {
+        wait(500);
+        let now = ScreenPrint::capture(hwnd).unwrap();
+        if now.changed_tiles(&last) == 0 { break; }
+        last = now;
+    }
     let shot = || capture_screenshot(ScreenResolution::P480, ScreenshotScope::Window, &[]).unwrap();
     let (clean, before) = (pixels(&shot()), ScreenPrint::capture(hwnd).unwrap());
     buadive_cursor::reply::say("Vou clicar no botão verde e depois conferir se a página mudou, porque esta frase é longa o bastante para cobrir uma parte dela.");

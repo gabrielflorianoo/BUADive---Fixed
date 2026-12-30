@@ -328,6 +328,25 @@ impl ScreenPrint {
         Self { hwnd, bounds, luma }
     }
 
+    /// Whether this part of the screen is one plain color, as a page that has not loaded.
+    pub fn is_plain(&self, (l, t, r, b): (i32, i32, i32, i32)) -> bool {
+        let (left, top, width, height) = self.bounds;
+        if width <= 0 || height <= 0 {
+            return false;
+        }
+        let at = |v: i32, from: i32, size: i32, print: usize| ((v - from).clamp(0, size) as usize * print / size as usize).min(print);
+        // The edges belong to the window around it.
+        let (x0, x1) = (at(l, left, width, PRINT_W) + 3, at(r, left, width, PRINT_W).saturating_sub(6));
+        let (y0, y1) = (at(t, top, height, PRINT_H) + 3, at(b, top, height, PRINT_H).saturating_sub(3));
+        if x1 <= x0 + 8 || y1 <= y0 + 8 {
+            return false;
+        }
+        let first = self.luma[(y0 + y1) / 2 * PRINT_W + (x0 + x1) / 2];
+        let other = (y0..y1).map(|y| self.luma[y * PRINT_W + x0..y * PRINT_W + x1].iter().filter(|p| p.abs_diff(first) > 6).count()).sum::<usize>();
+        // The program's own bar or a small spinner may be there.
+        other * 50 <= (x1 - x0) * (y1 - y0)
+    }
+
     /// One bit for each of the 48 tiles that differs. A blinking text cursor is too narrow to
     /// count, but two typed letters do.
     pub fn changed_tiles(&self, other: &Self) -> u64 {
@@ -348,6 +367,20 @@ impl ScreenPrint {
             }
             bits | u64::from(pixels >= 6 && columns.count_ones() >= 4) << tile
         })
+    }
+
+    /// How many pixels of this reduced picture differ in these tiles.
+    pub fn changed_pixels(&self, other: &Self, tiles: u64) -> usize {
+        if self.bounds != other.bounds {
+            return PRINT_W * PRINT_H;
+        }
+        (0..TOTAL_TILES).filter(|t| tiles >> t & 1 == 1).map(|tile| {
+            let (x0, y0) = (tile % TILE_COLS * PRINT_TILE_W, tile / TILE_COLS * PRINT_TILE_H);
+            (y0..y0 + PRINT_TILE_H).map(|y| {
+                let row = y * PRINT_W + x0;
+                self.luma[row..row + PRINT_TILE_W].iter().zip(&other.luma[row..row + PRINT_TILE_W]).filter(|(a, b)| a.abs_diff(**b) > 20).count()
+            }).sum::<usize>()
+        }).sum()
     }
 
     /// The part of the screen (left, top, right, bottom) where the largest change shows, exact

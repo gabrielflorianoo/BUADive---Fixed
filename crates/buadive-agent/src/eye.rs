@@ -220,7 +220,8 @@ pub(crate) enum Reaction {
 }
 
 /// Whether anything changes within `limit`: another window, another title, or the picture away
-/// from the button that was clicked.
+/// from the button that was clicked. The frame around the button that had the focus goes away
+/// with every click, so a few pixels elsewhere say nothing.
 pub(crate) async fn reacts(before: &ScreenPrint, title: &str, button: Option<(i32, i32, i32, i32)>, limit: Duration) -> Reaction {
     let begun = Instant::now();
     loop {
@@ -231,7 +232,7 @@ pub(crate) async fn reacts(before: &ScreenPrint, title: &str, button: Option<(i3
         let Some(now) = ScreenPrint::capture(front) else { return Reaction::Yes };
         let changed = now.changed_tiles(before) & !under_bar(&now);
         let own = button.map_or(0, |area| now.tiles_under(area));
-        if changed & !own != 0 {
+        if now.changed_pixels(before, !(own | under_bar(&now))) >= 240 {
             return Reaction::Yes;
         }
         if begun.elapsed() >= limit {
@@ -785,6 +786,16 @@ mod tests {
             self.0 += TICK;
             self.0
         }
+    }
+
+    #[test]
+    fn a_page_without_anything_is_plain() {
+        let mut white = vec![250u8; PRINT_W * PRINT_H];
+        white[..PRINT_W * 40].fill(90);
+        let page = (0, 80, 960, 540);
+        assert!(window(7, white.clone()).is_plain(page), "under the bar of the browser nothing is there");
+        for y in 100..140 { white[y * PRINT_W + 60..y * PRINT_W + 200].iter_mut().step_by(2).for_each(|p| *p = 30); }
+        assert!(!window(7, white).is_plain(page), "some lines of text");
     }
 
     #[test]

@@ -374,7 +374,10 @@ impl AgentHarness {
         // asked once more. Four of five wrong verdicts in a real session were pages that loaded.
         while begun.elapsed() < Duration::from_millis(3500) && !self.hub.is_cancelled() {
             let Ok(now) = self.executor.uia.snapshot_foreground(40).await else { break };
-            if !buadive_uia::is_browser_process(&now.window.process_name) || !buadive_uia::view::is_blank(&now) { break; }
+            // A game has no names either, but it is not one plain color.
+            let plain = buadive_uia::view::page(&now).zip(buadive_cursor::ScreenPrint::capture(now.window.hwnd))
+                .is_some_and(|(p, print)| buadive_uia::view::is_blank(&now) && print.is_plain((p.left, p.top, p.right, p.bottom)));
+            if !plain { break; }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
         // Let the screen come to rest, and give a program the time to close.
@@ -881,6 +884,8 @@ impl AgentHarness {
         let mut held_back = false;
         // The page text that went along last, so that it is not sent twice.
         let mut read_last = String::new();
+        // The last step was watched until the screen stood still.
+        let mut rested = false;
         // How often a question was asked again because the screen changed right after it.
         let mut relooks = 0usize;
         let mut picture_text_last = String::new();
@@ -2075,7 +2080,8 @@ impl AgentHarness {
                 // moves before the answer starts. A row and a menu button have their own second try.
                 let waits = row_clicked.is_some() || pressed.is_some() || !cfg.provider.is_byok() || relooks >= RELOOKS;
                 look_again = !waits;
-                if crate::eye::settle(hwnd, pictures.last(), if waits { crate::eye::REACTS } else { crate::eye::REACTS_SOON }).await {
+                // The last step was watched until it came to rest. What comes later is asked about again.
+                if (waits || !std::mem::take(&mut rested)) && crate::eye::settle(hwnd, pictures.last(), if waits { crate::eye::REACTS } else { crate::eye::REACTS_SOON }).await {
                     if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await { last_snap = Some(fresh); }
                 }
                 quiet = pictures.last().zip(buadive_cursor::ScreenPrint::capture(hwnd).as_ref())
@@ -2568,7 +2574,8 @@ impl AgentHarness {
             tokio::pin!(slow_turn);
             let mut slow_shown = false;
             draft_asked = drafting;
-            let asked_at = (front_title(), pictures.last().cloned());
+            // The title of the page in the list, not the one that is up by now.
+            let asked_at = (last_snap.as_ref().map_or_else(front_title, |s| page_title(&s.window.title)), pictures.last().cloned());
             let mut newer = 0u8;
             let mut asks_again = false;
             let mut looks = tokio::time::interval(Duration::from_millis(120));
@@ -2761,7 +2768,7 @@ impl AgentHarness {
                                 }
                                 progress.observe(&s_act.step, false);
                                 proof.add(&s_act.step.tool, &s_act.step.args);
-                                acted = true;
+                                (acted, rested) = (true, false);
                                 pressed = button.or(pressed.take());
                                 if s_act.step.tool == "click" {
                                     row_clicked = last_snap.as_ref().and_then(|s| row_of(s, &s_act.step.args));
@@ -2893,6 +2900,7 @@ impl AgentHarness {
                     "The screen changed after the question, asking again", &front_title()).with_duration(provider_started.elapsed().as_millis() as u64));
                 relooks += 1;
                 (recovery_note, needs_session, last_snap, acted) = (sent_note, needs_session || req_was_new, None, true);
+                rested = false;
                 (guided, seen) = (sent_guides, sent_seen);
                 model_calls_count = model_calls_count.saturating_sub(1);
                 round = round.saturating_sub(1);
@@ -3406,6 +3414,9 @@ impl AgentHarness {
                     let selects_all: Vec<bool> = (0..batch_len).map(|i| in_paint && batch_steps[i].tool == "click"
                         && matches!(batch_steps[i].args["name"].as_str(), Some("Select" | "Selecionar"))
                         && batch_steps.get(i + 1).is_some_and(|n| n.args["keys"].as_str().is_some_and(|k| k.eq_ignore_ascii_case("ctrl+a")))).collect();
+                    let coming = batch_steps.clone();
+                    // The step before ran on without a look at the screen.
+                    let mut ran_on = false;
                     'steps: for (idx, mut planned) in batch_steps.into_iter().enumerate() {
                         if selects_all[idx] { continue; }
                         // Never replay an action that already executed incrementally during streaming!
@@ -3460,6 +3471,22 @@ impl AgentHarness {
                         if unseen && aim.is_none() && planned.args["id"].is_string() {
                             if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await { last_snap = Some(fresh); }
                             unseen = false;
+                        }
+                        if std::mem::take(&mut ran_on) {
+                            // Nobody looked since the last click. If it took this target away or put
+                            // something on it, look now, and wait for it like for anything new.
+                            let node = last_snap.as_ref().and_then(|s| s.find_node(planned.args["id"].as_str(), planned.args["name"].as_str())).cloned();
+                            let ready = match &node {
+                                Some(node) => matches!(self.executor.uia.aim(node, Vec::new()).await, Ok(buadive_uia::Aim::Ready { .. })),
+                                None => false,
+                            };
+                            if !ready {
+                                if let (Some(node), Some(args)) = (&node, planned.args.as_object_mut()) {
+                                    args.remove("id");
+                                    args.insert("name".into(), serde_json::json!(node.name));
+                                }
+                                if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await { last_snap = Some(fresh); }
+                            }
                         }
                         let promise = owed.take();
                         while promise.is_some() || aim.is_some() {
@@ -3710,7 +3737,7 @@ impl AgentHarness {
                                 self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision,
                                     "Not clicked, that place changed while the model was deciding", &said).with_tool(&planned.tool, planned.args.clone()));
                                 batch_reports.push("- click not run: the screen at that place changed while you were deciding. Look at the new picture.".into());
-                                acted = true;
+                                (acted, rested) = (true, false);
                                 break;
                             }
                             held_back = false;
@@ -4030,7 +4057,9 @@ impl AgentHarness {
                         };
                         let clicked = last_snap.as_ref().filter(|_| planned.tool == "click" && place.is_none()).and_then(|s| Clicked::of(s, &planned.args));
                         let place_name = place.zip(last_snap.as_ref()).and_then(|((x, y), s)| name_at(s, x, y));
-                        let observe_after = step_needs_observe[idx];
+                        let runs_on = pinned_hwnd.is_none() && !continuous_mode && input.is_final
+                            && last_snap.as_ref().zip(coming.get(idx + 1)).is_some_and(|(s, next)| crate::pace::runs_on(s, &planned, next));
+                        let observe_after = step_needs_observe[idx] && !runs_on;
                         let button = matches!(planned.tool.as_str(), "click" | "expand").then(|| last_snap.as_ref()).flatten()
                             .and_then(|s| Pressed::new(s, s.find_node(planned.args["id"].as_str(), planned.args["name"].as_str())?));
                         let is_watch_tool = matches!(planned.tool.as_str(), "wait" | "watch_dom");
@@ -4112,7 +4141,7 @@ impl AgentHarness {
                                 }
                                 owed = crate::pace::expected(&planned.args);
                                 owed_from = last_snap.clone().filter(|_| owed.is_some()).map(|s| (s, planned.args["text"].as_str().unwrap_or("").to_string()));
-                                acted = true;
+                                (acted, rested) = (true, false);
                                 pressed = button.or(pressed.take());
                                 if planned.tool == "click" {
                                     row_clicked = last_snap.as_ref().filter(|_| place.is_none()).and_then(|s| row_of(s, &planned.args));
@@ -4126,7 +4155,9 @@ impl AgentHarness {
                                     }
                                 }
                                 // Toolbars of canvas programs stay where they are.
-                                unseen = !observe_after && !in_static_canvas;
+                                unseen = !observe_after && !in_static_canvas && !runs_on;
+                                ran_on = runs_on;
+                                if runs_on { pressed = None; }
                                 let opened = crate::pace::opens(&planned.tool);
                                 opened_here |= opened;
                                 just_opened = opened.then(|| (planned.tool.clone(), planned.args.clone(), front_before));
@@ -4267,6 +4298,7 @@ impl AgentHarness {
                                 if let Some(img) = exec.attached_image {
                                     pending_images.push(img);
                                 }
+                                let calm = ["settled in", "no visual screen change"].iter().any(|w| exec.output.contains(w));
                                 let observed = match (pinned_hwnd, exec.new_snapshot) {
                                     (Some(hwnd), Some(ref snap)) if snap.window.hwnd != hwnd => {
                                         match self.executor.uia.snapshot_window(hwnd, 90).await {
@@ -4299,6 +4331,7 @@ impl AgentHarness {
                                         }
                                     }
                                     last_snap = Some(new_snap);
+                                    rested = calm;
                                 }
                                 if exec.aborted_by_user {
                                     aborted = true;
@@ -4679,8 +4712,12 @@ enum Watched {
 }
 
 fn front_title() -> String {
-    let title = buadive_cursor::front_app_window().map(buadive_cursor::window_title).unwrap_or_default();
-    title.rsplit_once(" - ").map_or(title.as_str(), |(page, _)| page).to_string()
+    page_title(&buadive_cursor::front_app_window().map(buadive_cursor::window_title).unwrap_or_default())
+}
+
+/// Without the name of the program at its end.
+fn page_title(title: &str) -> String {
+    title.rsplit_once(" - ").map_or(title, |(page, _)| page).trim().to_string()
 }
 
 /// The button that a click by name or id goes to, as it can be found again.
