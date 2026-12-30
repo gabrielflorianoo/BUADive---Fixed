@@ -603,6 +603,11 @@ fn power(ask: &str) -> Option<(&'static str, bool)> {
     Some((action, sure))
 }
 
+/// Whether what was said to the user waits for a "sim".
+pub(crate) fn is_question_to_confirm(said: &str) -> bool {
+    said.starts_with(ASKS_ABOUT_POWER) || said.starts_with(ASKS_ABOUT_NO)
+}
+
 /// The order that a "sim" stands for, if the last thing said was the question above.
 pub(crate) fn settles_no(asked: &str, answered: &str, reply: &str) -> Option<String> {
     let fresh = || ASKED_TO_TURN_OFF.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(90));

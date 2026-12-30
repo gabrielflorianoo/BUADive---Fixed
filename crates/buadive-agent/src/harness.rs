@@ -774,6 +774,15 @@ impl AgentHarness {
         input.text = input.text.trim().to_string();
         // "Sim" to whether "não fecha o Discord" was meant as "não, fecha o Discord".
         *self.before.write() = resume.and_then(|p| p.history.last()).map(|t| (t.goal.clone(), t.summary.clone()));
+        // The answer to a question is only known once it is over: "sim" or "sim, mas depois".
+        if !input.is_final && self.before.read().as_ref().is_some_and(|(_, said)| crate::known::is_question_to_confirm(said)) {
+            let begun = Instant::now();
+            while !input.is_final && begun.elapsed() < Duration::from_millis(2500) {
+                let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_millis(100), steer_rx.recv()).await else { continue };
+                if ev.is_user_intent() { apply_cumulative_voice_update(&mut input, &mut String::new(), &ev); }
+            }
+            input.text = input.text.trim().to_string();
+        }
         self.settle_question(&mut input);
         settle_no(&mut input);
         let (mut ears, mut live) = (Ears::new(steer_rx, input.utterance), Live::default());
