@@ -5393,6 +5393,9 @@ fn is_explicit_correction(text: &str) -> bool {
     let lower = text.trim().to_ascii_lowercase();
     // "No Discord" is Portuguese for "on Discord".
     if lower.starts_with("no ") && buadive_core::portuguese::is_fragment(text) { return false; }
+    // "Quer dizer, abre o Paint". "Aliás, também…" only adds to it.
+    let said = buadive_core::portuguese::fold(&lower);
+    if ["quer dizer, ", "alias, ", "em vez disso", "nao, espera", "nao, pera", "esquece isso"].iter().any(|p| said.strip_prefix(p).is_some_and(|rest| !rest.trim_start().starts_with("tambem"))) { return true; }
     [
         "actually ",
         "instead ",
@@ -6199,6 +6202,7 @@ mod tests {
         assert!(is_explicit_correction("Actually open Spotify instead"));
         assert!(!is_explicit_correction("And play his most popular video"));
         assert!(is_explicit_correction("No, open Spotify") && !is_explicit_correction("No Discord"));
+        assert!(is_explicit_correction("Quer dizer, abre o Paint") && is_explicit_correction("Aliás, abre o Paint") && !is_explicit_correction("Aliás, também abre o Paint"));
         let mut said = SteerEvent::voice_final("Não abre o YouTube", 4);
         settle_no(&mut said);
         assert_eq!((said.text.as_str(), said.word_count), ("Abre o YouTube", 3));

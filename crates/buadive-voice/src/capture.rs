@@ -398,7 +398,7 @@ fn build_resampled_input_stream(
                 move |data: &[f32], _| {
                     let mono16 = resampler.push_interleaved(data);
                     if !mono16.is_empty() {
-                        let _ = pcm_tx.try_send(mono16);
+                        if pcm_tx.try_send(mono16).is_err() { sound_was_lost(); }
                     }
                 },
                 err_fn,
@@ -413,7 +413,7 @@ fn build_resampled_input_stream(
                     let f32s: Vec<f32> = data.iter().map(|&s| s as f32 / 32768.0).collect();
                     let mono16 = resampler.push_interleaved(&f32s);
                     if !mono16.is_empty() {
-                        let _ = pcm_tx.try_send(mono16);
+                        if pcm_tx.try_send(mono16).is_err() { sound_was_lost(); }
                     }
                 },
                 err_fn,
@@ -431,7 +431,7 @@ fn build_resampled_input_stream(
                         .collect();
                     let mono16 = resampler.push_interleaved(&f32s);
                     if !mono16.is_empty() {
-                        let _ = pcm_tx.try_send(mono16);
+                        if pcm_tx.try_send(mono16).is_err() { sound_was_lost(); }
                     }
                 },
                 err_fn,
@@ -1252,6 +1252,13 @@ fn names_run_as_soon_as_the_precise_model_hears_them() {
         }
     }
     assert_eq!(checks, 3);
+}
+
+/// The computer fell behind and a piece of sound was thrown away, which looks like bad hearing.
+fn sound_was_lost() {
+    static LOST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = LOST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if n % 100 == 0 { tracing::warn!("The computer is too slow: {} pieces of sound were lost", n + 1); }
 }
 
 fn bare_words(text: &str) -> String {

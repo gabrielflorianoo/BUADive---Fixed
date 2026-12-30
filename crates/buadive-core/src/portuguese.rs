@@ -715,6 +715,8 @@ fn tabs(words: &Words) -> Option<String> {
             "uma" => None,
             _ => number(which).map(|n| format!("go to tab {n}")),
         },
+        // "Vai para a aba três".
+        [page, which] if is(&["aba", "guia"], page) => number(which).map(|n| format!("go to tab {n}")),
         _ => None,
     }
 }

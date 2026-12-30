@@ -137,7 +137,9 @@ pub fn join_parts<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
 
 fn order(words: &Words) -> bool {
     let words = words.clone().trimmed();
-    let word = |i: usize| words.plain.get(i).map(String::as_str).unwrap_or_default();
+    // "Primeiro abre o Discord".
+    let skip = usize::from(words.plain.first().is_some_and(|w| w == "primeiro") && words.plain.len() > 1);
+    let word = |i: usize| words.plain.get(i + skip).map(String::as_str).unwrap_or_default();
     let first = word(0);
     // "Me" before a verb: "me mostra".
     (NEXT_STEP.contains(&first) && !matches!(first, "me" | "depois" | "ve" | "entre")) || ORDERS.contains(&first)

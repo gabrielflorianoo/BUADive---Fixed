@@ -121,6 +121,39 @@ pub(crate) fn passage(ask: &str) -> Option<String> {
 }
 
 /// "Quanto é 15 vezes 8": the sum itself. More than two numbers, or words for them, go to the model.
+/// "Duzentos e cinquenta e três" as 253, the way the recognizer writes what was said.
+fn spelled(words: &[&str]) -> Vec<String> {
+    const ONES: &[&str] = &["zero", "um", "dois", "tres", "quatro", "cinco", "seis", "sete", "oito", "nove", "dez", "onze", "doze", "treze", "quatorze", "quinze", "dezesseis", "dezessete", "dezoito", "dezenove"];
+    const TENS: &[&str] = &["vinte", "trinta", "quarenta", "cinquenta", "sessenta", "setenta", "oitenta", "noventa"];
+    const HUNDREDS: &[&str] = &["cento", "duzentos", "trezentos", "quatrocentos", "quinhentos", "seiscentos", "setecentos", "oitocentos", "novecentos"];
+    let small = |w: &str| match w {
+        "uma" => Some(1), "duas" => Some(2), "catorze" => Some(14), "cem" => Some(100),
+        _ => ONES.iter().position(|o| *o == w).map(|n| n as u64)
+            .or_else(|| TENS.iter().position(|t| *t == w).map(|n| 20 + 10 * n as u64))
+            .or_else(|| HUNDREDS.iter().position(|h| *h == w).map(|n| 100 * (n as u64 + 1))),
+    };
+    let (mut out, mut i) = (Vec::new(), 0);
+    while i < words.len() {
+        let (mut total, mut group, mut at, mut found) = (0u64, 0u64, i, false);
+        loop {
+            let Some(w) = words.get(at).copied() else { break };
+            // "Por cento" is no hundred.
+            if w == "cento" && at > 0 && words[at - 1] == "por" { break; }
+            if w == "mil" { total += group.max(1) * 1000; group = 0; }
+            else if let Some(n) = small(w) {
+                // "Dois três" are two numbers, and so are "vinte trinta".
+                if found && group != 0 && !(n < 100 && group % 100 == 0 || n < 10 && group % 10 == 0 && group % 100 >= 20) { break; }
+                group += n;
+            } else { break; }
+            found = true;
+            at += 1;
+            if words.get(at) == Some(&"e") && words.get(at + 1).is_some_and(|w| small(w).is_some()) { at += 1; }
+        }
+        if found { out.push((total + group).to_string()); i = at; } else { out.push(words[i].to_string()); i += 1; }
+    }
+    out
+}
+
 fn sum(ask: &str) -> Option<String> {
     let text = fold(&ask.to_lowercase());
     let text = text.trim().trim_end_matches(['?', '.', '!']);
@@ -133,7 +166,8 @@ fn sum(ask: &str) -> Option<String> {
         plain.parse().ok().filter(|n: &f64| n.is_finite() && !plain.starts_with(['+', 'i', 'n']))
     };
     let spaced = rest.replace('×', " x ").replace('*', " x ").replace('+', " + ").replace('÷', " / ").replace('%', " % ");
-    let w: Vec<&str> = spaced.split_whitespace().collect();
+    let said = spelled(&spaced.split_whitespace().collect::<Vec<_>>());
+    let w: Vec<&str> = said.iter().map(String::as_str).collect();
     let (a, b, n) = match w[..] {
         [a, "mais" | "+", b] => (number(a)?, number(b)?, number(a)? + number(b)?),
         [a, "menos" | "-", b] => (number(a)?, number(b)?, number(a)? - number(b)?),
@@ -727,6 +761,15 @@ mod tests {
             ("Coloca em negrito", &front("WINWORD.EXE", Some("doc"))), ("Apaga a linha 3", &notes), ("Limpa o histórico", &notes), ("Apaga a palavra banana", &notes)] {
             assert_eq!(keys(ask, s), None, "{ask}");
         }
+    }
+
+    #[test]
+    fn numbers_said_in_words_are_counted() {
+        let now = chrono::Local::now();
+        for (ask, is) in [("Quanto é quinze vezes oito?", "É 120."), ("Quanto é duzentos e cinquenta e três mais sete", "É 260."), ("Calcula mil e quinhentos dividido por três", "É 500."), ("Quanto é vinte por cento de trezentos", "É 60.")] {
+            assert!(answer(ask, now).unwrap_or_else(|| panic!("{ask}")).contains(is), "{ask}");
+        }
+        assert_eq!(spelled(&["dois", "tres"]), ["2", "3"]);
     }
 
     #[test]
