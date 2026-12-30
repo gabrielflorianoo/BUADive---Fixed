@@ -537,6 +537,9 @@ fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
     if let Some(n) = cmd.strip_prefix("volume to ").and_then(|n| n.parse::<u32>().ok()).filter(|n| *n <= 100) {
         return Some(("set_volume", json!({"to": n})));
     }
+    if let Some(n) = cmd.strip_prefix("brightness to ").and_then(|n| n.parse::<u32>().ok()).filter(|n| *n <= 100) {
+        return Some(("set_brightness", json!({"to": n})));
+    }
     if let Some(key) = cmd.strip_prefix("press ").filter(|k| matches!(*k, "space" | "tab" | "down" | "up" | "left" | "right") || k.strip_prefix('f').is_some_and(|n| n.parse::<u8>().is_ok_and(|n| (1..=12).contains(&n)))) {
         return Some(("hotkey", json!({"keys": key})));
     }
@@ -577,6 +580,11 @@ fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
         "take a screenshot" => Some(("hotkey", json!({"keys": "win+printscreen"}))),
         "print page" => Some(("hotkey", json!({"keys": "ctrl+p"}))),
         "open task manager" => Some(("hotkey", json!({"keys": "ctrl+shift+escape"}))),
+        "raise the brightness" => Some(("set_brightness", json!({"by": 20}))),
+        "raise the brightness a bit" => Some(("set_brightness", json!({"by": 10}))),
+        "lower the brightness" => Some(("set_brightness", json!({"by": -20}))),
+        "lower the brightness a bit" => Some(("set_brightness", json!({"by": -10}))),
+        "lock the computer" => Some(("lock_screen", json!({}))),
         "open start menu" => Some(("hotkey", json!({"keys": "win"}))),
         // Windows knows what plays in any program, so the page need not be read or be in front.
         "pause" | "pause it" | "pause video" | "pause the video" | "pause this video" | "pause music" | "pause the music" | "play it" | "play video" | "play the video" | "play music" | "play the music"
@@ -1489,6 +1497,20 @@ mod tests {
         ] {
             let (tool, args) = playback(say, on).unwrap();
             assert_eq!((tool, args["id"].as_str()), (if button.is_some() { "click" } else { "wait" }, button), "{say}");
+        }
+    }
+
+    #[test]
+    fn the_brightness_and_the_lock_need_no_model() {
+        for (say, tool, args) in [
+            ("Aumenta o brilho", "set_brightness", json!({"by": 20})), ("Abaixa um pouco o brilho da tela", "set_brightness", json!({"by": -10})), ("Coloca o brilho em 40%", "set_brightness", json!({"to": 40})),
+            ("Brilho no máximo", "set_brightness", json!({"to": 100})), ("Bloqueia a tela", "lock_screen", json!({})),
+        ] {
+            let l = early_launch(&buadive_core::SteerEvent::voice_final(say, 4), None).unwrap();
+            assert_eq!((l.tool, &l.args), (tool, &args), "{say}");
+        }
+        for say in ["Aumenta o brilho da foto", "Bloqueia esse contato", "Aumenta o brilho do vídeo em 20", "Não bloqueia a tela"] {
+            assert!(early_launch(&buadive_core::SteerEvent::voice_final(say, 4), None).is_none(), "{say}");
         }
     }
 

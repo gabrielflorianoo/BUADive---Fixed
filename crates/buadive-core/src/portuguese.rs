@@ -463,7 +463,7 @@ pub fn is_instant(text: &str) -> bool {
 }
 
 fn is_volume(text: &str) -> bool {
-    canonical(text).is_some_and(|c| c.starts_with("raise the volume") || c.starts_with("lower the volume") || c.starts_with("volume to "))
+    canonical(text).is_some_and(|c| c.contains("brightness") || c.starts_with("raise the volume") || c.starts_with("lower the volume") || c.starts_with("volume to "))
 }
 
 /// Like [`is_instant`], for the words being said right now. "Desce" may become "desce o
@@ -907,6 +907,7 @@ fn shortcut(plain: &str) -> Option<&'static str> {
         "aperta enter" | "aperte enter" | "da enter" | "de enter" | "da um enter" | "de um enter" | "aperta o enter" | "enter" => "press enter",
         "aperta esc" | "aperte esc" | "aperta escape" | "aperta o esc" | "da esc" | "da um esc" => "press escape",
         "da f5" | "da um f5" => "refresh page",
+        "bloqueia a tela" | "bloqueie a tela" | "bloqueia o computador" | "bloqueie o computador" | "bloqueia o pc" | "bloqueia o notebook" | "trava a tela" | "trava o computador" => "lock the computer",
         // "Iniciar" is read as the verb.
         "abre o menu inicia" | "abra o menu inicia" | "abre o inicia" | "menu inicia" | "aperta o botao do windows" | "aperta a tecla windows" | "aperta a tecla do windows" | "aperta o windows" => "open start menu",
         "copia tudo" | "copie tudo" | "seleciona e copia tudo" | "copia o texto todo" | "copia todo o texto" => "copy all",
@@ -974,6 +975,29 @@ fn with_number(words: &Words) -> Option<String> {
             return number(&plain[at + 1..]).map(|n| format!("volume to {n}"));
         }
         return None;
+    }
+    // [coloca] [o] brilho [da tela] em 50 [por cento], "aumenta um pouco o brilho"
+    if let Some(at) = plain.iter().position(|w| w == "brilho") {
+        let mut after = &plain[at + 1..];
+        for screen in [&["da", "tela"][..], &["do", "monitor"], &["do", "notebook"], &["do", "computador"]] {
+            if after.len() >= 2 && after[0] == screen[0] && after[1] == screen[1] { after = &after[2..]; }
+        }
+        let before: Vec<&str> = plain[..at].iter().map(String::as_str).filter(|w| *w != "o").collect();
+        let little = |rest: &[&str]| rest == ["um", "pouco"] || rest == ["um", "pouquinho"];
+        let tail: Vec<&str> = after.iter().map(String::as_str).collect();
+        let sets = before.is_empty() || matches!(before[..], ["coloca" | "coloque" | "bota" | "bote" | "deixa" | "deixe" | "poe" | "ponha" | "muda" | "mude" | "aumenta" | "aumente" | "diminui" | "diminua" | "abaixa" | "abaixe" | "sobe" | "reduz" | "reduza"]);
+        if sets && matches!(tail.first(), Some(&("em" | "no" | "na" | "para" | "pra" | "pro" | "a" | "ate"))) {
+            return number(&after[1..]).map(|n| format!("brightness to {n}"));
+        }
+        if before.is_empty() && !tail.is_empty() { return number(after).map(|n| format!("brightness to {n}")); }
+        let (verb, rest) = before.split_first()?;
+        let way = match *verb {
+            "aumenta" | "aumente" | "sobe" | "suba" => "raise",
+            "diminui" | "diminua" | "abaixa" | "abaixe" | "reduz" | "reduza" | "baixa" => "lower",
+            _ => return None,
+        };
+        let bit = little(rest) || little(&tail);
+        return (rest.is_empty() && tail.is_empty() || bit && (rest.is_empty() || tail.is_empty())).then(|| format!("{way} the brightness{}", if bit { " a bit" } else { "" }));
     }
     if let (true, Some(last)) = (is(0, &["avanca", "avance", "pula", "pule", "volta", "volte", "retrocede", "adianta"]), plain.last().filter(|w| w.starts_with("segundo"))) {
         let end = plain.len() - usize::from(!last.is_empty());

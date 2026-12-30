@@ -89,6 +89,8 @@ pub(crate) fn action_label(tool: &str) -> &'static str {
         "move_notch" => "Moving my bar",
         "set_volume" => "Setting the volume",
         "media" => "Music and video",
+        "set_brightness" => "Setting the brightness",
+        "lock_screen" => "Locking the computer",
         "move_reply" => "Moving my text",
         "listen" => "Listening",
         "inspect" => "Reading controls",
@@ -1979,6 +1981,21 @@ impl ToolExecutor {
                     }
                     _ => return Err(anyhow!("set_volume needs 'to' (0 to 100) or 'mute'")),
                 }
+            }
+
+            "set_brightness" => {
+                let to = args["to"].as_u64().or_else(|| args["to"].as_str()?.trim_end_matches('%').trim().parse().ok()).map(|t| t.min(100) as u32);
+                let by = args["by"].as_i64().unwrap_or(0).clamp(-100, 100) as i32;
+                if to.is_none() && by == 0 { return Err(anyhow!("set_brightness needs 'to' (0 to 100) or 'by'")); }
+                let (was, is) = tokio::task::spawn_blocking(move || buadive_cursor::brightness::set(to, by)).await??;
+                summary = format!("Brightness {is}%");
+                output = format!("The brightness of the screen is {is}% now. It was {was}%.");
+            }
+
+            "lock_screen" => {
+                buadive_cursor::brightness::lock()?;
+                summary = "Locked".into();
+                output = "The computer is locked.".into();
             }
 
             "media" => {

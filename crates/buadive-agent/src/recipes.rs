@@ -19,7 +19,7 @@ const MAX_TEXT: usize = 300;
 /// Tools that mean the same on any screen: no numbers of elements, no positions.
 const ANYWHERE: &[&str] = &[
     "open_url", "open_app", "open_path", "switch_tab", "window_control", "focus_window", "hotkey", "scroll", "type_text", "click",
-    "clipboard_write", "fill_drawing", "wait", "move_notch", "move_reply", "set_volume", "media",
+    "clipboard_write", "fill_drawing", "wait", "move_notch", "move_reply", "set_volume", "media", "set_brightness",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
