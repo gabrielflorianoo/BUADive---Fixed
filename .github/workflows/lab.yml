@@ -27,4 +27,8 @@ jobs:
           [profile.dev.package.buadive-uia]
           opt-level = 2
           "@ | Out-File -Encoding ascii "$env:USERPROFILE/.cargo/config.toml"
-          cargo test --locked -p buadive-uia --test reading_speed -- --ignored --nocapture --test-threads=1
+          $env:BUA_TEST_BUSY = "8"
+          cargo test --locked -p buadive-agent --test menus -- --ignored --nocapture --test-threads=1
+          cargo test --locked -p buadive-agent --test speed -- --ignored --nocapture --test-threads=1
+          cargo test --locked -p buadive-agent --test fewer_questions -- --ignored --nocapture --test-threads=1
+          cargo test --locked -p buadive-agent --test while_speaking -- --ignored --nocapture --test-threads=1

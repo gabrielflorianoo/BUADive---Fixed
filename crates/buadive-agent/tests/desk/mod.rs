@@ -125,7 +125,21 @@ pub async fn desk_on(page: &str, name: &str, script: Script) -> Desk {
         if i == 120 { start(); }
         if let Some(w) = uia().list_windows().await.unwrap_or_default().into_iter().find(|w| w.process_name.eq_ignore_ascii_case("msedge.exe") && w.title.starts_with("HIT 0")) {
             let _ = buadive_cursor::manage_window_hwnd(w.hwnd, WindowAction::Focus);
-            tokio::time::sleep(Duration::from_millis(1800)).await;
+            tokio::time::sleep(Duration::from_millis(1000)).await;
+            // The first start of the browser keeps the whole computer busy for a while.
+            let mut ready = 0;
+            for _ in 0..40 {
+                let begun = std::time::Instant::now();
+                let there = uia().snapshot_window(w.hwnd, 90).await.is_ok_and(|s| s.nodes.iter().any(|n| n.role == "doc"));
+                ready = if there && begun.elapsed() < Duration::from_millis(350) { ready + 1 } else { 0 };
+                if ready == 3 { break; }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            // An old computer: so many threads that never rest.
+            static BUSY: std::sync::Once = std::sync::Once::new();
+            BUSY.call_once(|| for _ in 0..std::env::var("BUA_TEST_BUSY").ok().and_then(|n| n.parse().ok()).unwrap_or(0) {
+                std::thread::spawn(|| loop { std::hint::black_box((0..1_000_000u64).fold(0, |a, b| a ^ b)); });
+            });
             return Desk { harness, hub, traces, cfg, hwnd: w.hwnd, dir, looks, asked };
         }
     }
