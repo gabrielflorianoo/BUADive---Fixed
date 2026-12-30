@@ -369,6 +369,23 @@ impl ScreenPrint {
         })
     }
 
+    /// Whether nothing at all changed outside of the `ignore`d tiles. Much stricter than
+    /// [`Self::changed_tiles`]: a tick in a box counts, and so does a text cursor, which also
+    /// tells that another field has the focus now. With `caret` that one does not count.
+    pub fn is_same(&self, other: &Self, ignore: u64, caret: bool) -> bool {
+        if self.hwnd != other.hwnd || self.bounds != other.bounds {
+            return false;
+        }
+        let (mut left, mut right) = (PRINT_W, 0);
+        for (i, _) in self.luma.iter().zip(&other.luma).enumerate().filter(|(_, (a, b))| a.abs_diff(**b) > 6) {
+            let (x, y) = (i % PRINT_W, i / PRINT_W);
+            if ignore >> (y / PRINT_TILE_H * TILE_COLS + x / PRINT_TILE_W) & 1 == 1 { continue; }
+            (left, right) = (left.min(x), right.max(x));
+            if !caret || right > left + 1 { return false; }
+        }
+        true
+    }
+
     /// How many pixels of this reduced picture differ in these tiles.
     pub fn changed_pixels(&self, other: &Self, tiles: u64) -> usize {
         if self.bounds != other.bounds {
@@ -602,6 +619,12 @@ mod tests {
         let after = paint(&[(200, 100, 90, 80), (10, 5, 10, 8)]);
         assert_eq!(paint(&[]).changed_area(&after), Some((500, 250, 680, 410)));
         assert_eq!(after.changed_area(&after), None);
+        // A small tick, a text cursor and the program's own bar.
+        let (tick, cursor, bar) = (paint(&[(300, 200, 4, 4)]), paint(&[(300, 200, 1, 7)]), paint(&[(200, 2, 60, 12)]));
+        let blank = paint(&[]);
+        assert!(blank.is_same(&blank, 0, false) && !blank.is_same(&tick, 0, true));
+        assert!(!blank.is_same(&cursor, 0, false) && blank.is_same(&cursor, 0, true));
+        assert!(!blank.is_same(&bar, 0, true) && blank.is_same(&bar, blank.changed_tiles(&bar), false));
     }
 
     #[test]

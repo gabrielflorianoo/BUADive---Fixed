@@ -165,12 +165,12 @@ impl AgentHarness {
             recipes,
             behind,
             providers,
+            preparer: executor.preparer.clone(),
             executor,
             traces,
             hub,
             live_status: Arc::new(RwLock::new(LiveStatus::default())),
             dom_watch_flag: None,
-            preparer: SessionPreparer::new(),
             verifier: VerificationTracker::new(),
             lens: DiveLensStore::new(),
             context_sync: None,
@@ -286,10 +286,10 @@ impl AgentHarness {
                 } => {}
             }
             looked = buadive_cursor::front_app_window().and_then(buadive_cursor::ScreenPrint::capture);
-            match self.executor.uia.snapshot_foreground(90).await {
-                Ok(now) => fresh = Some(Box::new(now)),
-                Err(_) if begun.elapsed() >= patience => return Watched::Missing(promise.or(aim).unwrap_or_default().to_string(), None),
-                Err(_) => {}
+            match self.executor.read().await {
+                Some(now) => fresh = Some(Box::new(now)),
+                None if begun.elapsed() >= patience => return Watched::Missing(promise.or(aim).unwrap_or_default().to_string(), None),
+                None => {}
             }
         }
     }
@@ -300,7 +300,7 @@ impl AgentHarness {
         const WAITS: Duration = Duration::from_millis(900);
         let begun = Instant::now();
         loop {
-            if let Ok(snap) = self.executor.uia.snapshot_foreground(90).await {
+            if let Some(snap) = self.executor.read().await {
                 // The same button of another program is not meant.
                 let asks = program.is_empty() || snap.window.process_name.eq_ignore_ascii_case(program);
                 if let Some(name) = names.split('|').map(str::trim).filter(|n| asks && !n.is_empty()).find(|n| crate::pace::is_there(&snap, n, true)) {
@@ -404,10 +404,33 @@ impl AgentHarness {
             log("Checked: what the step promised is there", what, begun.elapsed().as_millis() as u64);
             return Proved::Yes(claim.into());
         }
+        // Windows knows at once whether a program was closed and where a window is.
+        if drawn.is_none() && (closes || crate::known::may_know(request)) {
+            for wait in [0, 40, 60, 80] {
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+                if self.hub.is_cancelled() { return Proved::Stopped; }
+                let Ok(windows) = self.executor.uia.list_windows().await else { break };
+                if proof.before.as_ref().and_then(|b| crate::proof::from_windows(request, &b.windows, &windows)) == Some(Known::Yes) {
+                    log("Checked: the window is closed", claim, begun.elapsed().as_millis() as u64);
+                    return Proved::Yes(claim.into());
+                }
+                if crate::known::placed(request, &windows, buadive_cursor::work_area_of) == Some(true) {
+                    log("Checked: the window is where it should be", claim, begun.elapsed().as_millis() as u64);
+                    return Proved::Yes(claim.into());
+                }
+            }
+        }
         // A page that is still white would only be judged "not done", and then the model has to be
         // asked once more. Four of five wrong verdicts in a real session were pages that loaded.
         while begun.elapsed() < Duration::from_millis(3500) && !self.hub.is_cancelled() {
-            let Ok(now) = self.executor.uia.snapshot_foreground(40).await else { break };
+            // Where the page is did not change since the last reading, and the picture is enough to
+            // see that it is not white.
+            let front = buadive_cursor::front_app_window().unwrap_or(0);
+            let read = self.preparer.fresh_snapshot(Duration::from_secs(8)).filter(|s| s.window.hwnd == front);
+            if read.as_ref().is_some_and(|s| !buadive_uia::is_browser_process(&s.window.process_name)) { break; }
+            let area = read.and_then(|s| buadive_uia::view::page(&s));
+            if area.zip(buadive_cursor::ScreenPrint::capture(front)).is_some_and(|(p, print)| !print.is_plain((p.left, p.top, p.right, p.bottom))) { break; }
+            let Some(now) = self.preparer.glance(&self.executor.uia).await else { break };
             // A game has no names either, but it is not one plain color.
             let plain = buadive_uia::view::page(&now).zip(buadive_cursor::ScreenPrint::capture(now.window.hwnd))
                 .is_some_and(|(p, print)| buadive_uia::view::is_blank(&now) && print.is_plain((p.left, p.top, p.right, p.bottom)));
@@ -416,8 +439,10 @@ impl AgentHarness {
         }
         // Let the screen come to rest, and give a program the time to close.
         let mut last: Option<buadive_cursor::ScreenPrint> = None;
+        // It was looked at a moment ago already and is as it was then.
+        let mut calm = self.preparer.calm() >= Duration::from_millis(220);
         let (front, windows, known) = loop {
-            tokio::time::sleep(Duration::from_millis(120)).await;
+            if !calm { tokio::time::sleep(Duration::from_millis(120)).await; }
             if self.hub.is_cancelled() { return Proved::Stopped; }
             let front = buadive_cursor::front_app_window().unwrap_or(0);
             let listed = self.executor.uia.list_windows().await;
@@ -426,7 +451,7 @@ impl AgentHarness {
             let windows = listed.unwrap_or_default();
             let known = proof.before.as_ref().filter(|_| certain).and_then(|b| crate::proof::from_windows(request, &b.windows, &windows));
             let print = buadive_cursor::ScreenPrint::capture(front);
-            let still = print.as_ref().zip(last.as_ref()).is_some_and(|(a, b)| a.hwnd == b.hwnd && a.changed_tiles(b) & !crate::eye::under_bar(a) == 0);
+            let still = std::mem::take(&mut calm) || print.as_ref().zip(last.as_ref()).is_some_and(|(a, b)| a.hwnd == b.hwnd && a.changed_tiles(b) & !crate::eye::under_bar(a) == 0);
             last = print;
             let waited = begun.elapsed();
             if known == Some(Known::Yes) || waited > Duration::from_millis(1400) || still && !matches!(known, Some(Known::No(..))) {
@@ -709,6 +734,10 @@ impl AgentHarness {
                 format!("Started ({} · {}){}", cfg.provider.short_name(), cfg.model, input.quiet_ms.map(|ms| format!(", {ms} ms after the last word")).unwrap_or_default()), format!("Goal: {}", input.text))
         };
         self.traces.push_event(&run_id, event);
+        // A provider that keeps its own session needs to be told what changed. With an own key every
+        // question has the new list, and the program notices by itself when the page moves.
+        self.executor.uia.read_alone(cfg.provider.is_byok());
+        let _ = self.executor.uia.effort();
 
         // Capture initial foreground (or pinned sandbox) UIA DOM (reusing fresh SessionPreparer cache!)
         // Race against `hub.cancelled()` so pressing Stop during a heavy browser UIA scan aborts in <1ms!
@@ -996,6 +1025,7 @@ impl AgentHarness {
         'planning: loop {
             // From here until the question goes out, only this program is slow.
             let round_began = Instant::now();
+            let mut laps = Laps::new();
             steer_rx.work_on(&input);
             if cfg.model.trim().is_empty() {
                 final_summary = "No model selected. Choose a model in Settings.".into();
@@ -1663,7 +1693,7 @@ impl AgentHarness {
                             }
                             if !cached && (last_snap.is_some() || !steer_rx.is_empty()) {
                                 if last_snap.is_some() {
-                                    last_snap = self.executor.uia.snapshot_foreground(90).await.ok();
+                                    last_snap = self.executor.look().await;
                                     exec_gate.note_dom_refreshed();
                                 }
                                 round = round.saturating_sub(1);
@@ -1937,7 +1967,7 @@ impl AgentHarness {
                             }
                             if redirected {
                                 if last_snap.is_none() && !speaking {
-                                    last_snap = self.executor.uia.snapshot_foreground(90).await.ok();
+                                    last_snap = self.executor.look().await;
                                     if last_snap.is_some() { exec_gate.note_dom_refreshed(); }
                                 }
                                 continue;
@@ -1960,7 +1990,7 @@ impl AgentHarness {
                             self.live_status.write().action_flash = None;
                             self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::Error,
                                 "Local action failed", e.to_string()));
-                            last_snap = self.executor.uia.snapshot_foreground(90).await.ok();
+                            last_snap = self.executor.look().await;
                             if last_snap.is_some() { exec_gate.note_dom_refreshed(); }
                         }
                     }
@@ -1975,7 +2005,7 @@ impl AgentHarness {
                 }
             }
             if last_snap.is_none() && pinned_hwnd.is_none() {
-                last_snap = self.executor.uia.snapshot_foreground(90).await.ok();
+                last_snap = self.executor.look().await;
                 if last_snap.is_some() { exec_gate.note_dom_refreshed(); }
             }
 
@@ -2100,6 +2130,7 @@ impl AgentHarness {
                     prepared = crate::known::answer(ask, chrono::Local::now()).or_else(|| crate::known::plan(ask, &open, last_snap.as_ref()));
                     known = Some(ask.clone());
                     if prepared.is_some() {
+                        trail.only_now();
                         self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision, "Clear enough without the model", ask));
                     }
                 }
@@ -2118,6 +2149,7 @@ impl AgentHarness {
             } else if let Some(advice) = ahead.advice(wanted.as_deref().unwrap_or(WHAT_IS_LEFT)) {
                 auto_shot_note.push_str(&advice);
             }
+            laps.lap("plan");
             let ready_made = prepared.is_some();
             // The watcher supplies the pictures. Canvas apps have their own below.
             let mut watched = ready_made;
@@ -2137,7 +2169,7 @@ impl AgentHarness {
                 look_again = !waits;
                 // The last step was watched until it came to rest. What comes later is asked about again.
                 if (waits || !std::mem::take(&mut rested)) && crate::eye::settle(hwnd, pictures.last(), if waits { crate::eye::REACTS } else { crate::eye::REACTS_SOON }).await {
-                    if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await { last_snap = Some(fresh); }
+                    if let Some(fresh) = self.executor.look().await { last_snap = Some(fresh); }
                 }
                 quiet = pictures.last().zip(buadive_cursor::ScreenPrint::capture(hwnd).as_ref())
                     .is_some_and(|(a, b)| a.hwnd == b.hwnd && a.changed_tiles(b) & !crate::eye::under_bar(b) == 0);
@@ -2152,7 +2184,7 @@ impl AgentHarness {
                         if let Ok(done) = self.executor.execute_observed("click", &args, Some(snap), &cfg, true, Some(self.hub.clone())).await {
                             last_action_report.push_str(&format!("\n- The row did nothing, so its title \"{name}\" was clicked: {}", done.output));
                             crate::eye::settle(hwnd, pictures.last(), crate::eye::REACTS).await;
-                            if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await { last_snap = Some(fresh); }
+                            if let Some(fresh) = self.executor.look().await { last_snap = Some(fresh); }
                         }
                     }
                 }
@@ -2160,11 +2192,12 @@ impl AgentHarness {
                 if let Some((button, snap)) = pressed.take().zip(last_snap.as_ref()) {
                     if self.open_another_way(&button, snap).await {
                         crate::eye::settle(hwnd, pictures.last(), crate::eye::REACTS).await;
-                        if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await { last_snap = Some(fresh); }
+                        if let Some(fresh) = self.executor.look().await { last_snap = Some(fresh); }
                         self.note_behind(&mut Some(button), last_snap.as_ref());
                     }
                 }
             }
+            laps.lap("rest");
             if recall.is_some() {
                 pictures.forget();
             }
@@ -2213,6 +2246,7 @@ impl AgentHarness {
                 }
             }
 
+            laps.lap("picture");
             // A question about a page is answered from its text, also from what is below the edge.
             if let Some(snap) = last_snap.as_ref().filter(|s| !ready_made && pinned_hwnd.is_none() && !drafting && !is_canvas_app_snap(s)
                 && buadive_uia::view::page(s).is_some() && crate::read::wants_reading(&input.text))
@@ -2505,6 +2539,7 @@ impl AgentHarness {
                         && !["open ", "launch ", "switch ", "draw ", "paste ", "file ", "search "]
                             .iter().any(|v|goal.contains(v))
                 });
+            laps.lap("words");
             // What the screen looked like when the request came, to compare the result with.
             if proof.before.is_none() && pinned_hwnd.is_none() {
                 let hwnd = buadive_cursor::front_app_window().unwrap_or(0);
@@ -2521,6 +2556,7 @@ impl AgentHarness {
                     windows,
                 });
             }
+            laps.lap("before");
             let req = TurnRequest {
                 system_prompt: if native_form { crate::prompt::CONTROLS }
                     else if paint_plan { crate::prompt::PAINT_PLAN } else { SYSTEM_PROMPT }.to_string(),
@@ -2659,7 +2695,7 @@ impl AgentHarness {
             let whole_request = input.is_final && thinking.is_none() && !continuous_mode && closing(&input.text).is_none()
                 && last_snap.as_ref().is_some_and(|s| !is_canvas_app_snap(s) && !is_chess_snap(s));
             let provider_started = Instant::now();
-            let prepared_in = round_began.elapsed().as_millis();
+            let prepared_in = format!("{} ms{}", round_began.elapsed().as_millis(), laps.told());
             let slow_turn = tokio::time::sleep(std::time::Duration::from_secs(6));
             tokio::pin!(slow_turn);
             let mut slow_shown = false;
@@ -2744,7 +2780,7 @@ impl AgentHarness {
                         if !going {
                             // The screen may have changed since the question, so look again before aiming.
                             if unseen && label.is_some() {
-                                if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await { last_snap = Some(fresh); }
+                                if let Some(fresh) = self.executor.look().await { last_snap = Some(fresh); }
                                 unseen = false;
                             }
                             if streamed_actions_in_turn > 0 {
@@ -3107,7 +3143,7 @@ impl AgentHarness {
             }
 
             if !ready_made { self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::StatusUpdate,
-                format!("Model turn: first token {} ms, total {} ms, prompt {} chars, {} picture(s), asked after {prepared_in} ms{}",
+                format!("Model turn: first token {} ms, total {} ms, prompt {} chars, {} picture(s), asked after {prepared_in}{}",
                     first_token.load(std::sync::atomic::Ordering::Relaxed), resp.elapsed_ms, sent_chars, sent_pictures,
                     tokens_read.read().map_or(String::new(), |(all, known)| format!(", {all} tokens, {known} known before"))), "")); }
 
@@ -3583,7 +3619,7 @@ impl AgentHarness {
                                 break;
                             }
                             // What closes is the page in front now, not the one from before.
-                            if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await { last_snap = Some(fresh); }
+                            if let Some(fresh) = self.executor.look().await { last_snap = Some(fresh); }
                             unseen = false;
                             if let Some(args) = planned.args.as_object_mut() { args.remove("in_title"); }
                         }
@@ -3596,7 +3632,7 @@ impl AgentHarness {
                         let aim = crate::pace::aims_at(&planned).map(str::to_owned).or(by_id)
                             .filter(|_| pinned_hwnd.is_none() && planned.args.get("one_of").is_none() && !is_color);
                         if unseen && aim.is_none() && planned.args["id"].is_string() {
-                            if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await { last_snap = Some(fresh); }
+                            if let Some(fresh) = self.executor.look().await { last_snap = Some(fresh); }
                             unseen = false;
                         }
                         if std::mem::take(&mut ran_on) {
@@ -3612,7 +3648,7 @@ impl AgentHarness {
                                     args.remove("id");
                                     args.insert("name".into(), serde_json::json!(node.name));
                                 }
-                                if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await { last_snap = Some(fresh); }
+                                if let Some(fresh) = self.executor.read().await { last_snap = Some(fresh); }
                             }
                         }
                         let promise = owed.take();
@@ -3704,7 +3740,7 @@ impl AgentHarness {
                             if let Some((tool, args, before)) = just_opened.take() {
                                 if !self.wait_until_landed(&tool, &args, before).await {
                                     batch_reports.push(format!("- done not accepted: after {tool} the window in front is \"{}\".", front_title()));
-                                    last_snap = self.executor.uia.snapshot_foreground(90).await.ok();
+                                    last_snap = self.executor.look().await;
                                     batch_failed = true;
                                     trouble = true;
                                     if from_memory { self.recipes.forget(asked_for.as_deref()); }
@@ -3759,7 +3795,7 @@ impl AgentHarness {
                             batch_reports.push(format!(
                                 "- Not sent yet. The pasted picture shows {from}. Look at it in the attached picture of the window. If it is what the user asked for, send it now. If not, remove it, go back to the page and copy the right one."
                             ));
-                            if let Ok(fresh) = self.executor.uia.snapshot_foreground(90).await {
+                            if let Some(fresh) = self.executor.look().await {
                                 last_snap = Some(fresh);
                             }
                             break;
@@ -4632,7 +4668,7 @@ impl AgentHarness {
         // Publish only after both status and total duration are committed, so a
         // local task shorter than a UI frame cannot leave the UI showing Running.
         self.traces.push_event(&run_id, TraceEvent::new(offset + steps_taken,
-            TraceEventKind::StatusUpdate, "Ready", "").with_duration(total_ms));
+            TraceEventKind::StatusUpdate, "Ready", self.executor.uia.effort()).with_duration(total_ms));
 
         if provider_blocked {
             used_provider = false;
@@ -4848,6 +4884,22 @@ enum Watched {
 
 fn front_title() -> String {
     page_title(&buadive_cursor::front_app_window().map(buadive_cursor::window_title).unwrap_or_default())
+}
+
+/// What the time before a question was spent on, for the log.
+struct Laps(Instant, Vec<(&'static str, u128)>);
+
+impl Laps {
+    fn new() -> Self { Self(Instant::now(), Vec::new()) }
+
+    fn lap(&mut self, what: &'static str) {
+        self.1.push((what, std::mem::replace(&mut self.0, Instant::now()).elapsed().as_millis()));
+    }
+
+    fn told(&self) -> String {
+        let long: Vec<String> = self.1.iter().filter(|(_, ms)| *ms >= 15).map(|(what, ms)| format!("{what} {ms}")).collect();
+        if long.is_empty() { String::new() } else { format!(" ({})", long.join(", ")) }
+    }
 }
 
 /// Without the name of the program at its end.

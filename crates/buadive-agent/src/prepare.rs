@@ -16,8 +16,31 @@ pub(crate) const SNAPSHOT_FRESH_MS: u64 = 350;
 /// A screen read started while the user was finishing the phrase.
 pub(crate) const SPEECH_SNAPSHOT_FRESH_MS: u64 = 700;
 /// So long the last reading counts if the window still looks exactly the same. Reading a page
-/// takes 0.2 s on an old computer, and comparing the picture a tenth of that.
-const SAME_LOOKS: Duration = Duration::from_secs(4);
+/// takes 0.3 s on an old computer, and comparing the picture a tenth of that.
+const SAME_LOOKS: Duration = Duration::from_secs(8);
+/// A browser shows a change first and tells about it a moment later. Only what was read this long
+/// after the last change is sure to have it.
+const CALM: Duration = Duration::from_millis(180);
+
+/// How the window looked right before a reading.
+struct Look {
+    print: ScreenPrint,
+    /// Which reading that was. The numbers of the elements belong to the newest one.
+    reading: u64,
+    /// Since when it looks like this, and when it was read.
+    since: Instant,
+    read: Instant,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Trust {
+    /// Read in any case.
+    Nothing,
+    /// The last reading will do if nothing changed since and it was made after things had calmed down.
+    Calm,
+    /// The last reading will do if nothing changed since.
+    SameLooks,
+}
 
 #[derive(Debug, Clone)]
 pub struct PreparedContext {
@@ -31,8 +54,7 @@ pub struct PreparedContext {
 #[derive(Clone, Default)]
 pub struct SessionPreparer {
     cached_snapshot: Arc<Mutex<Option<(Instant, UiSnapshot)>>>,
-    /// How the window looked right before that reading, and which reading it was.
-    looks: Arc<Mutex<Option<(ScreenPrint, u64)>>>,
+    looks: Arc<Mutex<Option<Look>>>,
     /// Held while reading the screen, so a second reader waits for that result
     /// instead of walking the same window again.
     capture: Arc<tokio::sync::Mutex<()>>,
@@ -52,35 +74,63 @@ impl SessionPreparer {
             .map(|(_, s)| s.clone())
     }
 
-    /// Returns a recent snapshot, joins one already in progress, or captures a new one.
-    pub async fn snapshot(&self, uia: &UiaEngine, max_age: Duration) -> Option<UiSnapshot> {
-        if let Some(snap) = self.fresh_snapshot(max_age) {
+    /// Returns a recent snapshot, one that still holds, joins one in progress, or captures a new one.
+    #[track_caller]
+    pub fn snapshot<'a>(&'a self, uia: &'a UiaEngine, max_age: Duration) -> impl Future<Output = Option<UiSnapshot>> + Send + 'a {
+        self.get(uia, max_age, Trust::Calm, std::panic::Location::caller())
+    }
+
+    /// The same for something that a moment's delay in the list can't spoil.
+    #[track_caller]
+    pub fn glance<'a>(&'a self, uia: &'a UiaEngine) -> impl Future<Output = Option<UiSnapshot>> + Send + 'a {
+        self.get(uia, Duration::ZERO, Trust::SameLooks, std::panic::Location::caller())
+    }
+
+    /// Reads now, whatever is known, for example while waiting for something to appear.
+    #[track_caller]
+    pub fn read<'a>(&'a self, uia: &'a UiaEngine) -> impl Future<Output = Option<UiSnapshot>> + Send + 'a {
+        self.get(uia, Duration::ZERO, Trust::Nothing, std::panic::Location::caller())
+    }
+
+    async fn get(&self, uia: &UiaEngine, max_age: Duration, trust: Trust, from: &'static std::panic::Location<'static>) -> Option<UiSnapshot> {
+        let recent = || (max_age > Duration::ZERO).then(|| self.fresh_snapshot(max_age)).flatten();
+        if let Some(snap) = recent() {
             return Some(snap);
         }
-        if let Some(mut snap) = self.unchanged_snapshot(uia) {
-            // Something may have been opened behind it.
-            if let Ok(windows) = uia.list_windows().await { snap.open_windows = windows; }
-            return Some(snap);
+        let print = buadive_cursor::foreground_window_rect().and_then(|w| ScreenPrint::capture(w.0));
+        let (since, holds) = self.compare(uia, print.as_ref(), trust == Trust::SameLooks);
+        if holds.is_some_and(|calm| trust == Trust::SameLooks || trust == Trust::Calm && calm) {
+            if let Some(mut snap) = self.fresh_snapshot(SAME_LOOKS) {
+                // Something may have been opened behind it.
+                if let Ok(windows) = uia.list_windows().await { snap.open_windows = windows; }
+                return Some(snap);
+            }
         }
         let _reading = self.capture.lock().await;
-        if let Some(snap) = self.fresh_snapshot(max_age) {
+        if let Some(snap) = recent() {
             return Some(snap);
         }
-        let before = buadive_cursor::foreground_window_rect().and_then(|w| ScreenPrint::capture(w.0));
-        let snap = uia.snapshot_foreground(90).await.ok()?;
+        let read = Instant::now();
+        let snap = uia.snapshot_for(90, from).await.ok()?;
         self.store_snapshot(snap.clone());
-        *self.looks.lock() = before.filter(|p| p.hwnd == snap.window.hwnd).map(|p| (p, uia.readings()));
+        *self.looks.lock() = print.filter(|p| p.hwnd == snap.window.hwnd).map(|print| Look { print, reading: uia.readings(), since, read });
         Some(snap)
     }
 
-    /// The last reading, if the same window is in front and nothing on it changed since.
-    /// Nor was another list read, because its elements have other numbers.
-    fn unchanged_snapshot(&self, uia: &UiaEngine) -> Option<UiSnapshot> {
-        let snap = self.fresh_snapshot(SAME_LOOKS)?;
+    /// How long the window in front has not changed, as far as the readings tell.
+    pub(crate) fn calm(&self) -> Duration {
+        let Some(now) = buadive_cursor::foreground_window_rect().and_then(|w| ScreenPrint::capture(w.0)) else { return Duration::ZERO };
+        self.looks.lock().as_ref().filter(|then| then.print.is_same(&now, crate::eye::under_bar(&now), true)).map_or(Duration::ZERO, |then| then.since.elapsed())
+    }
+
+    /// Since when the window looks as it does in `now`, and whether the last reading is still about
+    /// that: `Some(true)` if it was made when everything had calmed down.
+    fn compare(&self, uia: &UiaEngine, now: Option<&ScreenPrint>, caret: bool) -> (Instant, Option<bool>) {
         let looks = self.looks.lock();
-        let (then, _) = looks.as_ref().filter(|(p, reading)| *reading == uia.readings() && p.hwnd == snap.window.hwnd && buadive_cursor::window_title(p.hwnd) == snap.window.title)?;
-        let now = ScreenPrint::capture(then.hwnd)?;
-        (now.changed_tiles(then) & !crate::eye::under_bar(&now) == 0).then_some(snap)
+        let Some((then, now)) = looks.as_ref().zip(now).filter(|(then, now)| then.print.is_same(now, crate::eye::under_bar(now), caret)) else { return (Instant::now(), None) };
+        let same_page = self.cached_snapshot.lock().as_ref().is_some_and(|(_, s)| s.window.hwnd == now.hwnd && buadive_cursor::window_title(now.hwnd) == s.window.title);
+        let holds = same_page && then.reading == uia.readings();
+        (then.since, holds.then(|| then.read.duration_since(then.since) >= CALM))
     }
 
     pub fn store_snapshot(&self, snap: UiSnapshot) {

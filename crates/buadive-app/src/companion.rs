@@ -3181,13 +3181,27 @@ fn build_byok_config_section(s: &CompanionState, k: &Kit) -> El {
         .child(speed_card(s, k))
 }
 
+/// How long the model in use took to its first word in the last requests, and how many questions
+/// that is about. The time is in the title that the agent gives each turn.
+fn usual_wait(runs: &[RunTrace], model: &str) -> Option<(f64, usize)> {
+    let mut waits: Vec<u64> = runs.iter().rev()
+        .filter(|r| r.model.eq_ignore_ascii_case(model))
+        .flat_map(|r| r.events.iter().rev())
+        .filter_map(|e| e.title.strip_prefix("Model turn: first token ")?.split_once(' ')?.0.parse::<u64>().ok())
+        .filter(|ms| *ms > 0).take(40).collect();
+    if waits.len() < 3 { return None; }
+    waits.sort_unstable();
+    Some((waits[waits.len() / 2] as f64 / 1000.0, waits.len()))
+}
+
 /// Which model answers first, measured with one small request each.
 fn speed_card(s: &CompanionState, k: &Kit) -> El {
     let seconds = |ms: u64| format!("{:.1} s", ms as f64 / 1000.0);
     let note = if s.comparing {
         format!("Asking each quick model the same small thing… {} so far", s.speeds.len())
     } else if s.speeds.is_empty() {
-        "Most of the wait is the model. This asks up to 8 quick models one small question each, on your plan.".to_string()
+        let usual = usual_wait(&s.runs, &s.cfg_snapshot.model).map(|(wait, n)| format!("{wait:.1} s to the first word of this model in your last {n} questions. ")).unwrap_or_default();
+        format!("{usual}Most of the wait is the model. This asks up to 8 quick models one small question each, on your plan.")
     } else {
         "First word · whole answer. The time can differ at another hour of the day.".to_string()
     };
@@ -3650,4 +3664,22 @@ pub fn render_headless_snap(out_path: &str, tab: ActiveTab, screen: &str) -> any
         .ok_or_else(|| anyhow::anyhow!("FramePixels::to_png returned None"))?;
     std::fs::write(out_path, png)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod speed_tests {
+    use super::*;
+
+    #[test]
+    fn the_usual_wait_comes_from_real_requests() {
+        let store = buadive_core::TraceStore::new();
+        for (model, waits) in [("quick", vec![800, 1200, 2600]), ("other", vec![90, 90, 90, 90])] {
+            let id = store.start_run(RunTrace::new("goal", "OpenCode Go", model, "none"));
+            for ms in waits {
+                store.push_event(&id, buadive_core::TraceEvent::new(1, TraceEventKind::StatusUpdate, format!("Model turn: first token {ms} ms, total 3000 ms"), ""));
+            }
+        }
+        assert_eq!(usual_wait(&store.runs(), "quick"), Some((1.2, 3)));
+        assert_eq!(usual_wait(&store.runs(), "new"), None);
+    }
 }

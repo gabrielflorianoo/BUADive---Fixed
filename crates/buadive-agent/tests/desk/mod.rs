@@ -142,7 +142,7 @@ impl Desk {
         let ev = SteerEvent::voice_final(text, text.split_whitespace().count()).in_session(9);
         let out = self.harness.run_with_events(ev, self.cfg.clone(), None, before, &mut self.hub.subscribe()).await.unwrap();
         for e in self.traces.get_run(&out.run_id).unwrap().events {
-            eprintln!("  {} | {} {:?}", e.title, e.content.lines().next().unwrap_or("").chars().take(150).collect::<String>(), e.duration_ms);
+            eprintln!("  {} | {} {:?}", e.title, e.content.lines().next().unwrap_or("").chars().take(230).collect::<String>(), e.duration_ms);
         }
         eprintln!("[MEASURED] \"{text}\": {} questions and {} looks so far, {} ms, pressed {}", self.asked.lock().unwrap().len(), self.looks.load(Ordering::SeqCst), out.total_ms, self.hit());
         out

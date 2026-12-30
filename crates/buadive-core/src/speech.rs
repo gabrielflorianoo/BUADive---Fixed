@@ -203,6 +203,9 @@ fn heard_as(compact: &str, count: usize, before: &str) -> Option<&'static str> {
         (1, "cp" | "cepeu" | "cpeu") if after(HERS) => "CPU",
         (1, "mode" | "modi") if after(HIS) => "mod",
         (1, "cloud" | "claud" | "clod" | "claudi") if after(&["o", "no", "do", "pelo", "ao"]) => "Claude",
+        // "Feche a sa aba", "colhe a página para baixo".
+        (2, "asa" | "esa") => "essa",
+        (3, "colheapagina" | "rolheapagina" | "holeapagina") => "role a página",
         (2, "doctorver" | "drver" | "draiver") => "driver",
         (2, "vescode" | "viscode" | "vecode" | "vessecode" | "vscode") | (1, "vescode" | "viscode") | (3, "vscode" | "veescode") => "VS Code",
         (1 | 2, "depsique" | "dipsique" | "dipsic" | "dipsik" | "deepsic" | "deepsique" | "deepseek" | "dipesique" | "depsic" | "dipsick") => "DeepSeek",
@@ -637,7 +640,7 @@ mod tests {
             ("Copia essa o Rl e abre o site.", "Copia essa URL e abre o site."), ("Copia a rl do site", "Copia a URL do site"), ("copia essa rreel e abra", "copia essa URL e abra"),
             ("Abrir o Pd que eu baixei.", "Abrir o PDF que eu baixei."), ("Abre o ves code", "Abre o VS Code"), ("Abre o chet de Pet", "Abre o ChatGPT"), ("Abre o cloud", "Abre o Claude"),
             ("Pergunta para o de psique", "Pergunta para o DeepSeek"), ("Atualize o Doctor ver da Gp.", "Atualize o driver da GPU."), ("Desinstala o mode", "Desinstala o mod"), ("Feche o o Dive.", "Feche BUA Dive."),
-            ("Ligue o Wi Fi.", "Ligue o Wi-Fi."), ("Ative o dark mode", "Ative o dark mode"), ("Mande para o meu chat de casa", "Mande para o meu chat de casa"), ("Use o Google Cloud", "Use o Google Cloud"), ("Abre tim", "Abre Steam"), ("Abre o site da tim", "Abre o site da tim"), ("Aperta controux C", "Aperta Ctrl C")] {
+            ("Ligue o Wi Fi.", "Ligue o Wi-Fi."), ("Ative o dark mode", "Ative o dark mode"), ("Mande para o meu chat de casa", "Mande para o meu chat de casa"), ("Use o Google Cloud", "Use o Google Cloud"), ("Abre tim", "Abre Steam"), ("Feche a sa aba e volte", "Feche essa aba e volte"), ("Colhe a página para baixo", "role a página para baixo"), ("Quebrou a asa do avião", "Quebrou a asa do avião"), ("Abre o site da tim", "Abre o site da tim"), ("Aperta controux C", "Aperta Ctrl C")] {
             assert_eq!(fix_names(said), meant);
             assert!(!is_unfinished(meant), "{meant}");
         }

@@ -216,6 +216,11 @@ impl UiaEventWatcher {
                         continue;
                     }
 
+                    if uia.is_read_alone() {
+                        last_snap = None;
+                        continue;
+                    }
+
                     // Take a bounded foreground UIA snapshot and emit only meaningful structural diffs
                     // (ignore our own `buadive.exe` Companion UI updates so we never self-steer!)
                     if let Ok(curr) = runtime.block_on(uia.capture_foreground(55, true)) {

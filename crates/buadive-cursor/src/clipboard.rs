@@ -23,6 +23,12 @@ unsafe extern "system" {
     fn EmptyClipboard() -> i32;
     fn SetClipboardData(u_format: u32, h_mem: *mut c_void) -> *mut c_void;
     fn CloseClipboard() -> i32;
+    fn GetClipboardData(u_format: u32) -> *mut c_void;
+    fn EnumClipboardFormats(u_format: u32) -> u32;
+    fn GetClipboardSequenceNumber() -> u32;
+    fn GetClipboardOwner() -> *mut c_void;
+    fn IsHungAppWindow(hwnd: *mut c_void) -> i32;
+    fn RegisterClipboardFormatW(name: *const u16) -> u32;
 }
 
 #[link(name = "kernel32")]
@@ -31,6 +37,107 @@ unsafe extern "system" {
     fn GlobalLock(h_mem: *mut c_void) -> *mut c_void;
     fn GlobalUnlock(h_mem: *mut c_void) -> i32;
     fn GlobalFree(h_mem: *mut c_void) -> *mut c_void;
+    fn GlobalSize(h_mem: *mut c_void) -> usize;
+}
+
+/// Everything on the clipboard, to be put back later.
+pub struct Kept(Vec<(u32, Vec<u8>)>);
+
+/// Closes the clipboard however the function ends.
+struct Opened;
+
+impl Opened {
+    fn new() -> Option<Self> {
+        for _ in 0..5 {
+            if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 { return Some(Self); }
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+        None
+    }
+
+    fn put(&self, format: u32, data: &[u8]) -> bool {
+        unsafe {
+            let mem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, data.len().max(1));
+            if mem.is_null() { return false; }
+            let to = GlobalLock(mem);
+            if to.is_null() { GlobalFree(mem); return false; }
+            std::ptr::copy_nonoverlapping(data.as_ptr(), to.cast(), data.len());
+            GlobalUnlock(mem);
+            let done = !SetClipboardData(format, mem).is_null();
+            if !done { GlobalFree(mem); }
+            done
+        }
+    }
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) { unsafe { CloseClipboard(); } }
+}
+
+/// Reads all that is on the clipboard. `None` if some of it could not be put back as it was, such
+/// as a drawing, or if it is very large.
+pub fn clipboard_keep() -> Option<Kept> {
+    const TEXT_ANSI: u32 = 1;
+    const BITMAP: u32 = 2;
+    const TEXT_OEM: u32 = 7;
+    const DIB: u32 = 8;
+    const PALETTE: u32 = 9;
+    const DIB_V5: u32 = 17;
+    let owner = unsafe { GetClipboardOwner() };
+    // Its owner may still have to write the data, and one that hangs would hold us up.
+    if !owner.is_null() && unsafe { IsHungAppWindow(owner) } != 0 { return None; }
+    let _open = Opened::new()?;
+    let (mut kept, mut all, mut size) = (Vec::new(), Vec::new(), 0);
+    let mut format = 0;
+    loop {
+        format = unsafe { EnumClipboardFormats(format) };
+        if format == 0 { break; }
+        all.push(format);
+    }
+    for &format in &all {
+        // Windows makes these from the others again.
+        if matches!(format, TEXT_ANSI | TEXT_OEM | PALETTE) || format == BITMAP && all.iter().any(|f| matches!(*f, DIB | DIB_V5)) { continue; }
+        // Handles of the graphics system and data that only its owner understands.
+        if matches!(format, BITMAP | 3 | 14 | 0x80..=0x8E | 0x200..=0x3FF) { return None; }
+        unsafe {
+            let mem = GetClipboardData(format);
+            // Promised, but not there: nothing that could be put back.
+            if mem.is_null() { continue; }
+            let len = GlobalSize(mem);
+            size += len;
+            if size > 8 << 20 { return None; }
+            let from = GlobalLock(mem);
+            if from.is_null() { return None; }
+            kept.push((format, std::slice::from_raw_parts(from.cast::<u8>(), len).to_vec()));
+            GlobalUnlock(mem);
+        }
+    }
+    Some(Kept(kept))
+}
+
+/// Puts text on the clipboard for one paste, without a trace in the clipboard history. Returns
+/// the number by which [`clipboard_give_back`] sees that nobody changed it since.
+pub fn clipboard_lend_text(text: &str) -> Result<u32> {
+    const UNICODE: u32 = 13;
+    let wide = |t: &str| -> Vec<u8> { t.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect() };
+    let named = |name: &str| { let w: Vec<u16> = name.encode_utf16().chain([0]).collect(); unsafe { RegisterClipboardFormatW(w.as_ptr()) } };
+    {
+        let open = Opened::new().ok_or_else(|| anyhow!("the clipboard is in use"))?;
+        unsafe { EmptyClipboard(); }
+        anyhow::ensure!(open.put(UNICODE, &wide(&text.replace("\r\n", "\n").replace('\n', "\r\n"))), "the clipboard took no text");
+        for secret in ["ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"] {
+            open.put(named(secret), &0u32.to_le_bytes());
+        }
+    }
+    Ok(unsafe { GetClipboardSequenceNumber() })
+}
+
+/// Puts back what was there before, unless something else was copied since `lent`.
+pub fn clipboard_give_back(kept: Kept, lent: Option<u32>) {
+    if lent.is_some_and(|lent| unsafe { GetClipboardSequenceNumber() } != lent) { return; }
+    let Some(open) = Opened::new() else { return };
+    unsafe { EmptyClipboard(); }
+    for (format, data) in &kept.0 { open.put(*format, data); }
 }
 
 #[derive(Debug, Clone)]
@@ -239,5 +346,33 @@ mod tests {
         assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), 20);
         assert_eq!(i32::from_le_bytes(bytes[16..20].try_into().unwrap()), 1);
         assert_eq!(&bytes[46..50], &[0, 0, 0, 0]);
+    }
+}
+
+#[cfg(test)]
+mod lending {
+    use super::*;
+
+    /// Needs a desktop, and nobody else who copies at the same time.
+    #[test]
+    #[ignore = "Uses the clipboard"]
+    fn what_was_copied_comes_back() {
+        let mut cb = Clipboard::new().unwrap();
+        cb.set_html("<b>copied</b> before", Some("copied before")).unwrap();
+        drop(cb);
+        let kept = clipboard_keep().unwrap();
+        let lent = clipboard_lend_text("one\ntwo").unwrap();
+        assert!(clipboard_holds_text("one\ntwo"));
+        clipboard_give_back(kept, Some(lent));
+        let mut cb = Clipboard::new().unwrap();
+        assert_eq!(cb.get_text().unwrap(), "copied before");
+        assert!(cb.get().html().unwrap().contains("<b>copied</b>"));
+        // Something newer stays.
+        drop(cb);
+        let kept = clipboard_keep().unwrap();
+        let lent = clipboard_lend_text("lent").unwrap();
+        clipboard_write_text("newer").unwrap();
+        clipboard_give_back(kept, Some(lent));
+        assert!(clipboard_holds_text("newer"));
     }
 }

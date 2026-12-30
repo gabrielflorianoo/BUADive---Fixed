@@ -45,6 +45,7 @@ pub struct ToolExecutor {
     browser: std::sync::Arc<std::sync::Mutex<Option<LastBrowser>>>,
     /// "Color 2" of Paint was chosen on purpose, so the next color is meant for it.
     second_color: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) preparer: crate::prepare::SessionPreparer,
 }
 
 /// Short verbs for the notch and overlay. Never expose clipboard or typed content here.
@@ -145,7 +146,48 @@ fn switch_wait(tool: &str, args: &Value, on_shell: bool, from_start: bool, in_br
     Some(Duration::from_millis(ms))
 }
 
+/// Texts from this length on are put in as a whole. Letter by letter took up to 2.8 seconds in a
+/// real session, and in a page that was busy three letters of 877 got lost.
+const AT_ONCE: usize = 80;
+
 impl ToolExecutor {
+    /// Writes a long text with one paste and gives the clipboard back. False if nothing arrived,
+    /// or if it could not be seen whether it did.
+    async fn type_at_once(&self, window: isize, text: &str) -> bool {
+        // Of a very long text only the beginning is read, and where the same words are there already
+        // nothing would seem to change.
+        // A field in a page that was only just clicked needs a moment to be the one with the focus.
+        let mut before = None;
+        for wait in [0, 30, 60, 90] {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            before = self.uia.focused_text().await;
+            if before.is_some() { break; }
+        }
+        let Some(before) = before.filter(|b| b.len() < 50_000 && !crate::proof::holds(b, text)) else { return false };
+        let Some(kept) = buadive_cursor::clipboard_keep() else { return false };
+        let Ok(lent) = buadive_cursor::clipboard_lend_text(text) else {
+            buadive_cursor::clipboard_give_back(kept, None);
+            return false;
+        };
+        let front = window == 0 || foreground_window_rect().is_some_and(|(front, ..)| front == window);
+        let mut arrived = false;
+        if front && send_hotkey("ctrl+v").is_ok() {
+            for wait in [15, 25, 40, 60, 100, 160, 250, 400] {
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+                if self.uia.focused_text().await.is_some_and(|now| now != before) {
+                    arrived = true;
+                    break;
+                }
+            }
+        }
+        // Some programs read the clipboard a second time for other formats.
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(350));
+            buadive_cursor::clipboard_give_back(kept, Some(lent));
+        });
+        arrived
+    }
+
     pub fn new(uia: UiaEngine, cursor: Option<CursorAnimator>, apps: AppCatalog) -> Self {
         Self {
             uia,
@@ -158,7 +200,20 @@ impl ToolExecutor {
             made: Default::default(),
             browser: Default::default(),
             second_color: Default::default(),
+            preparer: Default::default(),
         }
+    }
+
+    /// The screen as it is now. Not read again if nothing changed since the last time.
+    #[track_caller]
+    pub(crate) fn look(&self) -> impl Future<Output = Option<UiSnapshot>> + Send + '_ {
+        self.preparer.snapshot(&self.uia, Duration::ZERO)
+    }
+
+    /// The screen read anew in any case.
+    #[track_caller]
+    pub(crate) fn read(&self) -> impl Future<Output = Option<UiSnapshot>> + Send + '_ {
+        self.preparer.read(&self.uia)
     }
 
     fn remember_browser(&self, exe: &str, hwnd: isize, site: Option<String>) {
@@ -255,7 +310,7 @@ impl ToolExecutor {
             }
         }
         let front = front_app_window().filter(|&w| w != observed)?;
-        let fresh = self.uia.snapshot_foreground(90).await.ok()?;
+        let fresh = self.look().await?;
         if fresh.window.hwnd != front {
             return None;
         }
@@ -1040,7 +1095,13 @@ impl ToolExecutor {
                         if text.is_empty() { send_hotkey("backspace")?; }
                     }
                     if !value_set && !text.is_empty() {
-                        type_unicode_text(text)?;
+                        let into = matched_node.or_else(|| last_snap?.nodes.iter().find(|n| n.has_focus));
+                        // A console asks before it takes several lines, and runs them one by one.
+                        let console = last_snap.is_some_and(|s| ["windowsterminal", "cmd", "powershell", "pwsh", "conhost", "mintty"].iter().any(|p| s.window.process_name.to_ascii_lowercase().starts_with(p)));
+                        let at_once = text.chars().count() >= AT_ONCE && !console && into.is_some_and(|n| matches!(n.role.as_str(), "edit" | "doc" | "combo"));
+                        if !at_once || !self.type_at_once(window, text).await {
+                            type_unicode_text(text)?;
+                        }
                     }
                     if press_enter {
                         send_hotkey("enter")?;
@@ -2106,7 +2167,7 @@ impl ToolExecutor {
                     aborted_by_user = true;
                     break;
                 }
-                if let Ok(snap) = self.uia.snapshot_foreground(90).await {
+                if let Some(snap) = self.read().await {
                     if let Some(hit) = eval_dom_watch_predicate(&spec, &snap, last_snap) {
                         triggered_msg = Some(hit);
                         latest = Some(snap);
@@ -2230,7 +2291,7 @@ impl ToolExecutor {
             let mut fresh = if same_sparse_gpu_window {
                 last_snap.cloned()
             } else {
-                self.uia.snapshot_foreground(90).await.ok()
+                self.look().await
             };
             // Browser navigation and sorting can briefly expose the old results.
             // Recheck locally only when needed (CV already settled normal clicks & waits!).
@@ -2342,7 +2403,7 @@ impl ToolExecutor {
                 };
                 if !pending { break; }
                 tokio::time::sleep(Duration::from_millis(65)).await;
-                fresh = self.uia.snapshot_foreground(90).await.ok();
+                fresh = self.read().await;
             }
             fresh
         } else {

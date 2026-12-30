@@ -1660,6 +1660,14 @@ pub fn same_app_window(a: isize, b: isize) -> bool {
     a == b || (same_process_hwnd(ha, hb) && window_class(ha) != "ApplicationFrameWindow")
 }
 
+/// The part of its monitor that a window can fill, without the taskbar: left, top, right, bottom.
+pub fn work_area_of(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe { GetMonitorInfoW(MonitorFromWindow(HWND(hwnd as *mut core::ffi::c_void), MONITOR_DEFAULTTONEAREST), &mut info).as_bool() }
+        .then_some((info.rcWork.left, info.rcWork.top, info.rcWork.right, info.rcWork.bottom))
+}
+
 /// Top left corner of a window that is still open.
 pub fn window_origin(hwnd: isize) -> Option<(i32, i32)> {
     let mut r = RECT::default();
