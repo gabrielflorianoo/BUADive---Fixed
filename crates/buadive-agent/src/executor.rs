@@ -2188,18 +2188,19 @@ impl ToolExecutor {
                     // Mid-batch mechanical settle sleep (e.g. menu open -> submenu hotkey):
                     // sleep exact requested duration without burning 350ms on an unused UIA DOM scan!
                     let sleep_ms = ms.min(2500);
+                    let begun = Instant::now();
                     if let Some(ref hub) = cancel_hub {
                         tokio::select! {
                             biased;
                             _ = hub.cancelled() => { aborted_by_user = true; }
-                            _ = tokio::time::sleep(Duration::from_millis(sleep_ms)) => {}
+                            _ = wait_for_rest(sleep_ms) => {}
                         }
                     } else {
-                        tokio::time::sleep(Duration::from_millis(sleep_ms)).await;
+                        wait_for_rest(sleep_ms).await;
                     }
                     need_dom_refresh = false;
                     settle_ms = 0;
-                    output = format!("Slept {sleep_ms}ms for UI settle");
+                    output = format!("Waited {}ms for the screen to settle", begun.elapsed().as_millis());
                 } else {
                     need_dom_refresh = true;
                     settle_ms = ms.min(60);
@@ -4233,6 +4234,36 @@ pub(crate) fn enabled_button<'a>(snap: &'a UiSnapshot, alternatives: &str) -> Op
 
 /// Evaluates a semantic parsed-DOM watch condition against a live `UiSnapshot`.
 /// Returns `Some(reason)` the exact instant the condition triggers, or `None` to keep polling.
+/// A wait that the model asked for between two steps. It names a time to be safe, often three
+/// seconds for a page that is there after one. A short one is for a menu and is kept as it is. A
+/// long one ends as soon as the screen has been still for a moment, unless it is still one plain
+/// color or the window has only an address to show.
+async fn wait_for_rest(longest: u64) {
+    const LEAST: u64 = 900;
+    const STILL: Duration = Duration::from_millis(600);
+    let begun = Instant::now();
+    tokio::time::sleep(Duration::from_millis(longest.min(LEAST))).await;
+    let mut rest: Option<(isize, crate::still::Rest)> = None;
+    let mut since = Instant::now();
+    while begun.elapsed() < Duration::from_millis(longest) {
+        let shown = foreground_window_rect().and_then(|(hwnd, left, top, right, bottom)| {
+            let print = buadive_cursor::ScreenPrint::capture(hwnd)?;
+            let ready = !print.is_plain((left, top, right, bottom)) && !title_is_address(&window_title(hwnd));
+            Some((hwnd, print, ready))
+        });
+        let still = match (shown, &mut rest) {
+            (Some((hwnd, print, ready)), Some((before, rest))) if hwnd == *before => rest.moved(print) == 0 && ready,
+            (shown, rest) => {
+                *rest = shown.map(|(hwnd, print, _)| (hwnd, crate::still::Rest::new(print)));
+                false
+            }
+        };
+        if !still { since = Instant::now(); }
+        if since.elapsed() >= STILL { break; }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+}
+
 /// The longest that a page is waited for before the model sees it as it is.
 const PAGE_LOAD: Duration = Duration::from_secs(12);
 
