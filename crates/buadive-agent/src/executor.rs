@@ -226,7 +226,13 @@ impl ToolExecutor {
     /// The screen read anew in any case.
     #[track_caller]
     pub(crate) fn read(&self) -> impl Future<Output = Option<UiSnapshot>> + Send + '_ {
-        self.preparer.read(&self.uia)
+        self.preparer.read(&self.uia, None)
+    }
+
+    /// The same if how the window looks was taken just now.
+    #[track_caller]
+    pub(crate) fn read_after(&self, print: Option<ScreenPrint>) -> impl Future<Output = Option<UiSnapshot>> + Send + '_ {
+        self.preparer.read(&self.uia, print)
     }
 
     fn remember_browser(&self, exe: &str, hwnd: isize, site: Option<String>) {

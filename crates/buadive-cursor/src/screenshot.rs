@@ -6,9 +6,9 @@ use std::io::Cursor;
 use std::path::PathBuf;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
+    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetDC, GetDIBits,
     GetMonitorInfoW, MonitorFromWindow, ReleaseDC, SelectObject, SetBrushOrgEx, SetStretchBltMode,
-    StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, COLORONCOLOR, DIB_RGB_COLORS, HALFTONE, HDC,
+    StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, COLORONCOLOR, DIB_RGB_COLORS, HALFTONE, HBITMAP, HDC, HGDIOBJ,
     MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -225,8 +225,14 @@ pub fn capture_screenshot(
         out_w as i32,
         out_h as i32,
     )?;
+    encode(bgra, target_hwnd, (left, top, width, height), (out_w, out_h), resolution, annotate_rects)
+}
 
-    let mut bgra = bgra;
+/// The picture for the model from pixels that already have its size.
+fn encode(
+    mut bgra: Vec<u8>, target_hwnd: Option<HWND>, (left, top, width, height): (i32, i32, i32, i32), (out_w, out_h): (u32, u32),
+    resolution: ScreenResolution, annotate_rects: &[(i32, i32, i32, i32)],
+) -> Result<ScreenshotResult> {
     clear_own(&mut bgra, target_hwnd, (left, top, width, height), (out_w as i32, out_h as i32));
 
     // Single-pass BGRA -> tight RGB conversion on ONLY the tiny downscaled buffer (e.g. 256x144 = 110KB!)
@@ -284,6 +290,133 @@ pub fn capture_screenshot(
         orig_height: height,
         size_bytes,
     })
+}
+
+/// The window in front, copied pixel for pixel. The screen can be read once per frame only, so
+/// every further look at it costs 16 ms, however small it is. From one copy come both the picture
+/// for the model and the one to compare with.
+pub(crate) struct Copied {
+    window: HWND,
+    pub(crate) bounds: (i32, i32, i32, i32),
+    dc: HDC,
+    bitmap: HBITMAP,
+    before: HGDIOBJ,
+    bits: *const u8,
+}
+
+impl Drop for Copied {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.before);
+            let _ = DeleteObject(self.bitmap);
+            let _ = DeleteDC(self.dc);
+        }
+    }
+}
+
+impl Copied {
+    /// `None` when `hwnd` is not in front or too small to show anything.
+    pub(crate) fn of(hwnd: isize) -> Option<Self> {
+        let window = HWND(hwnd as *mut core::ffi::c_void);
+        let mut r = RECT::default();
+        if hwnd == 0 || unsafe { GetForegroundWindow() } != window || unsafe { GetWindowRect(window, &mut r) }.is_err() {
+            return None;
+        }
+        let (width, height) = (r.right - r.left, r.bottom - r.top);
+        if width <= 40 || height <= 40 || unsafe { IsIconic(window).as_bool() } {
+            return None;
+        }
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: width, biHeight: -height, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        unsafe {
+            let screen = GetDC(None);
+            let dc = CreateCompatibleDC(screen);
+            let mut bits = std::ptr::null_mut();
+            let copied = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, None, 0).ok().filter(|_| !bits.is_null()).map(|bitmap| {
+                let copied = Self { window, bounds: (r.left, r.top, width, height), dc, bitmap, before: SelectObject(dc, bitmap), bits: bits as *const u8 };
+                let done = BitBlt(dc, 0, 0, width, height, screen, r.left, r.top, SRCCOPY).is_ok();
+                let _ = GdiFlush();
+                (copied, done)
+            });
+            ReleaseDC(None, screen);
+            match copied {
+                Some((copied, true)) => Some(copied),
+                Some(_) => None,
+                None => {
+                    let _ = DeleteDC(dc);
+                    None
+                }
+            }
+        }
+    }
+
+    fn pixels(&self) -> &[u8] {
+        let (_, _, width, height) = self.bounds;
+        // The bitmap lives as long as `self` and has four bytes for each pixel.
+        unsafe { std::slice::from_raw_parts(self.bits, width as usize * height as usize * 4) }
+    }
+
+    /// The brightness in `w` x `h` places.
+    pub(crate) fn luma(&self, w: usize, h: usize) -> Vec<u8> {
+        shrink_luma(self.pixels(), (self.bounds.2 as usize, self.bounds.3 as usize), (w, h))
+    }
+
+    pub(crate) fn shot(&self, resolution: ScreenResolution) -> Result<ScreenshotResult> {
+        let (_, _, width, height) = self.bounds;
+        let (max_w, max_h) = resolution.max_dims();
+        let (w, h) = fit_dimensions(width as u32, height as u32, max_w, max_h);
+        let small = shrink(self.pixels(), (width as usize, height as usize), (w as usize, h as usize));
+        encode(small, Some(self.window), self.bounds, (w, h), resolution, &[])
+    }
+}
+
+/// Where each of `parts` equal parts of `all` begins and ends. None is empty.
+fn split(all: usize, parts: usize) -> Vec<(usize, usize)> {
+    (0..parts).map(|i| { let from = i * all / parts; (from, ((i + 1) * all / parts).max(from + 1)) }).collect()
+}
+
+fn shrink_luma(bgra: &[u8], (w, h): (usize, usize), (out_w, out_h): (usize, usize)) -> Vec<u8> {
+    let (columns, mut line, mut sums) = (split(w, out_w), vec![0u8; w], vec![0u32; out_w]);
+    let mut out = Vec::with_capacity(out_w * out_h);
+    for (y0, y1) in split(h, out_h) {
+        sums.fill(0);
+        for y in y0..y1 {
+            for (to, px) in line.iter_mut().zip(bgra[y * w * 4..(y + 1) * w * 4].chunks_exact(4)) {
+                *to = ((77 * u32::from(px[2]) + 150 * u32::from(px[1]) + 29 * u32::from(px[0])) >> 8) as u8;
+            }
+            for (sum, (x0, x1)) in sums.iter_mut().zip(&columns) {
+                *sum += line[*x0..*x1].iter().map(|p| u32::from(*p)).sum::<u32>();
+            }
+        }
+        out.extend(sums.iter().zip(&columns).map(|(sum, (x0, x1))| (sum / ((x1 - x0) * (y1 - y0)) as u32) as u8));
+    }
+    out
+}
+
+fn shrink(bgra: &[u8], (w, h): (usize, usize), (out_w, out_h): (usize, usize)) -> Vec<u8> {
+    let (columns, mut sums) = (split(w, out_w), vec![[0u32; 3]; out_w]);
+    let mut out = Vec::with_capacity(out_w * out_h * 4);
+    for (y0, y1) in split(h, out_h) {
+        sums.fill([0; 3]);
+        for y in y0..y1 {
+            let line = &bgra[y * w * 4..(y + 1) * w * 4];
+            for (sum, (x0, x1)) in sums.iter_mut().zip(&columns) {
+                for px in line[x0 * 4..x1 * 4].chunks_exact(4) {
+                    for (to, from) in sum.iter_mut().zip(px) { *to += u32::from(*from); }
+                }
+            }
+        }
+        for (sum, (x0, x1)) in sums.iter().zip(&columns) {
+            let n = ((x1 - x0) * (y1 - y0)) as u32;
+            out.extend([(sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8, 255]);
+        }
+    }
+    out
 }
 
 /// Captures a cropped region / window / screen snippet: returns a compact JPEG `ScreenshotResult`
@@ -591,6 +724,22 @@ pub(crate) fn capture_scaled_bgra(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_made_smaller_keeps_its_brightness() {
+        // Left half red, right half white, and a dark line of one pixel at the bottom.
+        let (w, h) = (100, 41);
+        let picture: Vec<u8> = (0..w * h).flat_map(|i| if i / w == 40 { [0, 0, 0, 255] } else if i % w < 50 { [0, 0, 255, 255] } else { [255; 4] }).collect();
+        let small = shrink(&picture, (w, h), (10, 4));
+        assert_eq!((small.len(), &small[..4], &small[20..24]), (160, &[0, 0, 255, 255][..], &[255; 4][..]));
+        assert_eq!(small[3 * 40 + 20], (255 * 10 / 11) as u8, "eleven rows, one of them dark");
+        let luma = shrink_luma(&picture, (w, h), (10, 4));
+        assert_eq!((luma.len(), luma[0], luma[9]), (40, 76, 255));
+        assert!(luma[39] < 255 && luma[39] > 220);
+        // A small dialog is made larger.
+        assert_eq!(shrink_luma(&picture, (w, h), (480, 270)).len(), 480 * 270);
+        assert_eq!(shrink(&picture, (w, h), (w, h)), picture);
+    }
 
     #[test]
     fn parses_sub_480p_resolutions_and_preserves_aspect_ratio() {

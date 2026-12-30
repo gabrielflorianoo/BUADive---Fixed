@@ -300,7 +300,7 @@ impl AgentHarness {
                 } => {}
             }
             looked = buadive_cursor::front_app_window().and_then(buadive_cursor::ScreenPrint::capture);
-            match self.executor.read().await {
+            match self.executor.read_after(looked.clone()).await {
                 Some(now) => fresh = Some(Box::new(now)),
                 None if begun.elapsed() >= patience => return Watched::Missing(promise.or(aim).unwrap_or_default().to_string(), None),
                 None => {}
