@@ -26,6 +26,20 @@ pub(crate) fn about_a_picture(request: &str) -> bool {
     words(request).iter().any(|w| ["imagem", "imagen", "foto", "print", "screenshot", "captura", "figura", "desenho", "image", "picture", "photo", "meme", "qr", "legenda"].iter().any(|p| w.starts_with(p)))
 }
 
+/// The answer depends on how the screen looks: a color, an icon, a place on it, a game, or the
+/// question what is there. For everything else the list of elements says it better, and a picture
+/// takes the model 0.4 seconds to read, as measured in a real session of 66 questions.
+pub(crate) fn needs_eyes(request: &str) -> bool {
+    const LOOKS: &[&str] = &[
+        "vermelh", "azul", "azuis", "verde", "amarel", "laranja", "rox", "marrom", "cinza", "branc", "preto", "preta", "colorid", "icone", "desenh", "pint", "grafic", "mapa", "layout", "alinh", "emoji", "figur",
+        "seta", "circul", "quadrad", "enxerg", "parec", "embaixo", "abaixo", "acima", "canto", "direit", "esquerd", "lado", "meio", "primeir", "segund", "terceir", "ultim", "jog", "xadrez", "miniatur", "thumb", "capa", "rosto",
+        "red", "blue", "green", "yellow", "orange", "purple", "white", "black", "icon", "color", "look", "see", "above", "below", "corner", "left", "right", "first", "second", "last", "game", "chess", "map", "chart",
+    ];
+    // "Vê", "olha", "tela": the request is about what can be seen.
+    const SEEN: &[&str] = &["ve", "viu", "ver", "veja", "vendo", "olha", "olhe", "olhar", "tela", "cor", "cores", "screen", "isso", "isto", "esse", "essa", "este", "esta", "aquele", "aquela", "ali", "aqui", "this", "that"];
+    about_a_picture(request) || words(request).iter().any(|w| LOOKS.iter().any(|p| w.starts_with(p)) || SEEN.contains(&w.as_str()))
+}
+
 /// What Windows read in the picture of the screen and nothing else on the list says, with places.
 pub(crate) fn only_in_pictures(lines: &[buadive_cursor::ocr::Line], snap: &buadive_uia::UiSnapshot, most: usize) -> String {
     let known: Vec<String> = snap.nodes.iter().flat_map(|n| [Some(n.name.as_str()), n.value.as_deref()]).flatten()
@@ -178,6 +192,16 @@ mod tests {
         assert_eq!(relevant(&short, "o que diz aqui?", "", 500), "Título | Só isto.");
         let said = relevant(&page(), "xadrez medieval", "", 400);
         assert!(said.starts_with("Skip to main content | Sign in") || said.starts_with("Result number"), "{said}");
+    }
+
+    #[test]
+    fn a_picture_goes_along_if_the_looks_matter() {
+        for ask in ["Clica no botão verde", "Abra o primeiro resultado", "O que você está vendo?", "Clica nesse ícone", "Fecha essa janela aí", "Qual a cor do carro?", "Pinta a flor", "Clica na foto dele", "Joga xadrez"] {
+            assert!(needs_eyes(ask), "{ask}");
+        }
+        for ask in ["Cancele a execução 31", "Pesquisa notebook barato no Google", "Volta para o Discord", "Responde oi para o João", "Abra as configurações do repositório", "Feche a aba do YouTube", "Escreva um resumo no bloco de notas"] {
+            assert!(!needs_eyes(ask), "{ask}");
+        }
     }
 
     #[test]

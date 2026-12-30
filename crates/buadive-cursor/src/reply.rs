@@ -47,6 +47,8 @@ type Area = (i32, i32, i32, i32);
 enum Message {
     Thought(String),
     Say(String),
+    /// The beginning of an answer that is still being written.
+    Writing(String),
 }
 
 struct Placing {
@@ -133,8 +135,13 @@ pub fn say(text: &str) {
     send(Message::Say(tidy(text)));
 }
 
+/// Writes what there is of an answer so far. `say` with all of it goes on from there.
+pub fn writing(text: &str) {
+    send(Message::Writing(tidy(text)));
+}
+
 fn send(message: Message) {
-    if matches!(&message, Message::Thought(t) | Message::Say(t) if t.is_empty()) {
+    if matches!(&message, Message::Thought(t) | Message::Say(t) | Message::Writing(t) if t.is_empty()) {
         return;
     }
     let mut sender = SENDER.lock().unwrap_or_else(|e| e.into_inner());
@@ -208,23 +215,28 @@ fn run(rx: mpsc::Receiver<Message>) -> Result<()> {
     let hwnd = create_window()?;
     let mut next = rx.recv().ok();
     let mut thought = String::new();
+    // What stands there of a text that goes on.
+    let mut there = String::new();
     // Whether the answer of Windows was true, seen once on the screen.
     let mut checked = false;
     while let Some(message) = next.take() {
-        let text = match message {
+        let (text, goes_on) = match message {
             Message::Thought(t) => {
                 thought = t;
-                String::new()
+                (String::new(), false)
             }
-            Message::Say(t) => t,
+            Message::Say(t) => (t, false),
+            Message::Writing(t) => (t, true),
         };
         let scale = (unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) } as f32 / 96.0).clamp(1.0, 3.0);
         let bubble = Bubble::new(&thought, &text, scale)?;
         // A thought is there at once. The result is written word by word.
         let ends = if text.is_empty() { vec![0] } else { word_ends(&text) };
-        let begin = Instant::now();
+        // Words that are there already are not written again.
+        let ready = if text.is_empty() || !text.starts_with(there.as_str()) { 0 } else { ends.iter().take_while(|e| **e <= there.len()).count() as u32 };
+        let begin = Instant::now().checked_sub(PER_WORD * ready).unwrap_or_else(Instant::now);
         let written = if text.is_empty() { Duration::ZERO } else { PER_WORD * ends.len() as u32 };
-        let end = written + if text.is_empty() { Duration::from_secs(12) } else { reading_time(&text) };
+        let end = written + if text.is_empty() || goes_on { Duration::from_secs(12) } else { reading_time(&text) };
         let (mut shown, mut at) = (0, None);
         let mut picture = None;
         while begin.elapsed() < end + FADE {
@@ -233,6 +245,7 @@ fn run(rx: mpsc::Receiver<Message>) -> Result<()> {
             if words != shown || picture.is_none() {
                 shown = words;
                 picture = Some(bubble.paint(&thought, &text[..ends[words - 1]])?);
+                there = text[..ends[words - 1]].to_string();
                 at = None;
             }
             if let Some(picture) = &picture {
@@ -263,7 +276,11 @@ fn run(rx: mpsc::Receiver<Message>) -> Result<()> {
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
             }
         }
-        if !text.is_empty() || next.is_none() {
+        // Only a text that is still being written goes on in the next message.
+        if !goes_on || next.is_none() {
+            there.clear();
+        }
+        if !text.is_empty() && !goes_on || next.is_none() {
             thought.clear();
         }
         if next.is_none() {

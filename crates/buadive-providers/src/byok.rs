@@ -509,6 +509,13 @@ fn consume_sse_event(
 ) {
     match vendor {
         SseVendor::OpenAi => {
+            // OpenAI's and DeepSeek's names for the same number.
+            if let Some(tokens) = evt.pointer("/usage/prompt_tokens").and_then(Value::as_u64) {
+                let known = ["/usage/prompt_tokens_details/cached_tokens", "/usage/prompt_cache_hit_tokens"].iter().find_map(|p| evt.pointer(p)?.as_u64()).unwrap_or(0);
+                if let Some(tx) = delta_tx {
+                    let _ = tx.send(TurnDelta::Read { tokens, known });
+                }
+            }
             if let Some(delta) = evt.pointer("/choices/0/delta") {
                 if let Some(th) = delta
                     .get("reasoning_content")
@@ -836,6 +843,17 @@ mod tests {
         let begun = Instant::now();
         assert_eq!(WarmByokClient::new().send_chat(&base, "k", None, &ask, &[], None).await.unwrap().0, "não");
         assert!(begun.elapsed() < Duration::from_secs(2), "{:?}", begun.elapsed());
+    }
+
+    #[test]
+    fn what_the_server_still_knew_is_told() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        for usage in [r#"{"prompt_tokens":9000,"prompt_tokens_details":{"cached_tokens":8192}}"#, r#"{"prompt_tokens":9000,"prompt_cache_hit_tokens":8192}"#, r#"{"prompt_tokens":9000}"#] {
+            let evt = serde_json::from_str(&format!(r#"{{"choices":[],"usage":{usage}}}"#)).unwrap();
+            consume_sse_event(&evt, SseVendor::OpenAi, &mut String::new(), &mut String::new(), Some(&tx));
+        }
+        let told: Vec<u64> = std::iter::from_fn(|| rx.try_recv().ok()).map(|d| match d { TurnDelta::Read { tokens: 9000, known } => known, d => panic!("{d:?}") }).collect();
+        assert_eq!(told, [8192, 8192, 0]);
     }
 
     #[tokio::test]

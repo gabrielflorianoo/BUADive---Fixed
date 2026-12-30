@@ -73,8 +73,7 @@ impl Page {
 
     /// How many clicks the page got, and what the last one reached.
     async fn hits(&self) -> (usize, String) {
-        let windows = self.uia.list_windows().await.unwrap_or_default();
-        let title = windows.into_iter().find(|w| w.hwnd == self.hwnd).map(|w| w.title).unwrap_or_default();
+        let title = buadive_cursor::window_title(self.hwnd);
         let mut words = title.split_whitespace().skip(1);
         let count = words.next().and_then(|n| n.parse().ok()).unwrap_or(0);
         (count, words.next().unwrap_or("").to_string())

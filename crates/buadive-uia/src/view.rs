@@ -63,6 +63,29 @@ pub fn fresh<'a>(snap: &'a UiSnapshot, before: &Seen) -> Vec<&'a UiNode> {
     if new.len() > 24 && new.len() * 10 > all.len() * 6 { Vec::new() } else { new }
 }
 
+/// Whether the request is about something that the list names: "cancele o run 31", with a row
+/// "Run 31". A picture would tell the model nothing about it, and reading one takes it 0.4 s.
+pub fn names_what_is_asked(snap: &UiSnapshot, request: &str) -> bool {
+    /// What is done, and what kind of thing it is done to. Neither tells which one is meant.
+    const PLAIN: &[&str] = &[
+        "abr", "fech", "cliq", "clic", "aper", "seleci", "escolh", "marq", "cancel", "volt", "entr", "acess", "coloq", "coloc", "troq", "troc", "mud", "ative", "ativ", "desativ", "pule", "pula", "paus", "toq", "toca",
+        "aba", "botao", "link", "janela", "pagina", "site", "item", "linha", "opcao", "menu", "conversa", "chat", "programa", "aplicativo", "app", "favor", "jarvis", "dive", "agora", "quero", "queria", "pode", "voce",
+        "open", "close", "click", "press", "select", "choose", "switch", "please", "tab", "button", "page", "window",
+    ];
+    let words: Vec<String> = fold(&request.to_lowercase()).split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 3 || w.chars().any(|c| c.is_ascii_digit())).filter(|w| !SMALL.contains(w) && !PLAIN.iter().any(|p| w.starts_with(p))).map(str::to_owned).collect();
+    let names = |n: &UiNode| {
+        let has: Vec<String> = fold(&n.name.to_lowercase()).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect();
+        words.iter().all(|w| has.contains(w))
+    };
+    (1..=5).contains(&words.len()) && snap.nodes.iter().any(|n| tells(n) && n.name.chars().count() <= 120 && names(n))
+}
+
+/// The list tells enough about the window to go by it alone.
+pub fn is_rich(snap: &UiSnapshot) -> bool {
+    !is_mute(snap) && snap.nodes.iter().filter(|n| tells(n)).count() >= 12
+}
+
 /// A web page with nothing on it yet: no text and nothing to press. A game or a picture has a
 /// canvas or an image there.
 pub fn is_blank(snap: &UiSnapshot) -> bool {
@@ -93,11 +116,12 @@ pub struct Focus<'a> {
     pub opens: HashMap<String, Vec<String>>,
 }
 
+const SMALL: &[&str] = &[
+    "que", "com", "para", "por", "favor", "uma", "uns", "das", "dos", "nas", "nos", "mais", "isso", "esse", "essa", "este", "esta", "aqui", "agora", "voce", "pode", "quero",
+    "clique", "clica", "abra", "abre", "feche", "fecha", "the", "and", "for", "this", "that", "please", "you", "click", "open",
+];
+
 fn words(text: &str) -> Vec<String> {
-    const SMALL: &[&str] = &[
-        "que", "com", "para", "por", "favor", "uma", "uns", "das", "dos", "nas", "nos", "mais", "isso", "esse", "essa", "este", "esta", "aqui", "agora", "voce", "pode", "quero",
-        "clique", "clica", "abra", "abre", "feche", "fecha", "the", "and", "for", "this", "that", "please", "you", "click", "open",
-    ];
     fold(&text.to_lowercase()).split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 3 && !SMALL.contains(w)).map(str::to_owned).collect()
 }
 
@@ -310,6 +334,17 @@ mod tests {
             id: format!("e{id}"), role: role.into(), name: name.into(), is_enabled: true,
             rect: Rect { left: x - w / 2, top: y - h / 2, right: x + w / 2, bottom: y + h / 2 },
             actions: if matches!(role, "btn" | "link" | "menu") { vec![UiAction::Invoke] } else { vec![] }, ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_named_row_needs_no_picture() {
+        let snap = runs(false);
+        for (request, named) in [
+            ("Cancele o run 21", true), ("Abra o run 21, por favor", true), ("Clica em workflow 7", true), ("Cancele o run 99", false), ("Feche a aba", false),
+            ("Qual run está vermelho?", false), ("Clica no botão azul", false), ("Abra o primeiro run", false),
+        ] {
+            assert_eq!(names_what_is_asked(&snap, request), named, "{request}");
         }
     }
 

@@ -72,6 +72,8 @@ pub struct TurnRequest {
 pub enum TurnDelta {
     Thought(String),
     Text(String),
+    /// Tokens of the question, and how many of them the server still had from the last one.
+    Read { tokens: u64, known: u64 },
 }
 
 #[derive(Debug, Clone)]

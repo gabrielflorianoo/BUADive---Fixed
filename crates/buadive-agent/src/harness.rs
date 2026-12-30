@@ -888,6 +888,8 @@ impl AgentHarness {
         let mut rested = false;
         // How often a question was asked again because the screen changed right after it.
         let mut relooks = 0usize;
+        // This request needs pictures.
+        let mut wants_eyes = false;
         let mut picture_text_last = String::new();
         // This request has a picture that a later one can be compared with.
         let mut looked = false;
@@ -1045,6 +1047,7 @@ impl AgentHarness {
                 closed = 0;
                 drawn = None;
                 proof = Proof::default();
+                wants_eyes = false;
                 gave_up = false;
                 trouble = buadive_core::speech::denies(&input.text);
                 asked_to_close = false;
@@ -1751,7 +1754,14 @@ impl AgentHarness {
                         let button = node.as_ref().map(|n| (n.rect.left, n.rect.top, n.rect.right, n.rect.bottom)).or(place);
                         // These show by themselves that they were switched.
                         let switches = node.is_some_and(|n| matches!(n.role.as_str(), "chk" | "rad" | "tab" | "combo" | "edit") || n.actions.contains(&buadive_uia::UiAction::Toggle));
-                        (buadive_cursor::window_title(print.hwnd), print, button, switches)
+                        // A browser tells the address of a link in its lower left corner, and stops
+                        // telling it a moment after something else was clicked.
+                        let corner = last_snap.as_ref().filter(|s| buadive_uia::is_browser_process(&s.window.process_name)).map(|s| {
+                            let r = s.window.rect;
+                            (r.left, r.bottom - 40, r.left + r.width() / 2, r.bottom)
+                        });
+                        let ignore: Vec<_> = button.into_iter().chain(corner).collect();
+                        (buadive_cursor::window_title(print.hwnd), print, ignore, switches)
                     });
                     closed += closes;
                     // While this opens, the second AI plans what comes after it.
@@ -1862,8 +1872,8 @@ impl AgentHarness {
                                 final_summary = "Cancelled by user.".into();
                                 break;
                             }
-                            if let Some((title, before, button, switches)) = &before_click {
-                                let reaction = crate::eye::reacts(before, title, *button, crate::eye::REACTS).await;
+                            if let Some((title, before, ignore, switches)) = &before_click {
+                                let reaction = crate::eye::reacts(before, title, ignore, crate::eye::REACTS).await;
                                 if reaction == crate::eye::Reaction::No || reaction == crate::eye::Reaction::Itself && !switches {
                                     self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision, "The click changed nothing else, asking the model", &last_action_report));
                                     last_action_report.push_str(if reaction == crate::eye::Reaction::No {
@@ -2078,7 +2088,8 @@ impl AgentHarness {
             if let Some(hwnd) = shows.filter(|_| std::mem::take(&mut acted)) {
                 // Nothing moved yet: the question goes out anyway, and is asked again if something
                 // moves before the answer starts. A row and a menu button have their own second try.
-                let waits = row_clicked.is_some() || pressed.is_some() || !cfg.provider.is_byok() || relooks >= RELOOKS;
+                let menu = pressed.as_ref().is_some_and(|p| p.node.actions.contains(&buadive_uia::UiAction::Expand));
+                let waits = row_clicked.is_some() || menu || !cfg.provider.is_byok() || relooks >= RELOOKS;
                 look_again = !waits;
                 // The last step was watched until it came to rest. What comes later is asked about again.
                 if (waits || !std::mem::take(&mut rested)) && crate::eye::settle(hwnd, pictures.last(), if waits { crate::eye::REACTS } else { crate::eye::REACTS_SOON }).await {
@@ -2116,8 +2127,18 @@ impl AgentHarness {
             if let Some(snap) = last_snap.as_ref().filter(|_| shows.is_some()) {
                 match pictures.view(snap.window.hwnd) {
                     crate::eye::View::New(shot, print) => {
-                        auto_shot_note.push_str(&crate::eye::picture_note(&shot));
-                        sight = Some([shot.orig_left, shot.orig_top, shot.orig_width, shot.orig_height]);
+                        // Most questions are answered from the list, and reading a picture takes the
+                        // model 0.4 s. If anything goes wrong or it asks for one, it gets it from
+                        // then on. The second AI looks at the result with pictures in any case.
+                        wants_eyes |= trouble || quiet || recall.is_some() || proof.misses > 0;
+                        let by_list = !wants_eyes && cfg.provider.is_byok() && input.is_final && buadive_uia::view::is_rich(snap)
+                            && (!crate::read::needs_eyes(&input.text) || round == 1 && buadive_uia::view::names_what_is_asked(snap, &input.text) && !crate::read::about_a_picture(&input.text));
+                        if by_list {
+                            auto_shot_note.push_str(crate::eye::BY_LIST);
+                        } else {
+                            auto_shot_note.push_str(&crate::eye::picture_note(&shot));
+                            sight = Some([shot.orig_left, shot.orig_top, shot.orig_width, shot.orig_height]);
+                        }
                         let time_matters = crate::changes::asks_about_time(&input.text);
                         let added = self.eye.album().add(shot.clone(), print, Some(snap), clicked_at, time_matters);
                         if !added.note.is_empty() {
@@ -2134,8 +2155,10 @@ impl AgentHarness {
                             pending_images.push(ChatImage { mime_type: old.mime_type, base64_data: old.base64_data });
                         }
                         looked = true;
-                        screenshot_bytes_total += shot.base64_data.len() as u64;
-                        pending_images.push(ChatImage { mime_type: shot.mime_type, base64_data: shot.base64_data });
+                        if !by_list {
+                            screenshot_bytes_total += shot.base64_data.len() as u64;
+                            pending_images.push(ChatImage { mime_type: shot.mime_type, base64_data: shot.base64_data });
+                        }
                         watched = true;
                     }
                     crate::eye::View::Unchanged => {
@@ -2487,13 +2510,25 @@ impl AgentHarness {
             let (sent_chars, sent_pictures) = (req.prompt.chars().count(), req.images.len());
             let first_token = Arc::new(std::sync::atomic::AtomicU64::new(0));
             let (token_at, turn_at) = (Arc::clone(&first_token), Instant::now());
+            // Tokens read by the server, and those it still had.
+            let tokens_read = Arc::new(RwLock::new(None::<(u64, u64)>));
+            let read_slot = Arc::clone(&tokens_read);
+            // An answer to a question is read while it is written. What claims that something was
+            // done waits for the proof.
+            let show_answer = cfg.reply_bubble && pinned_hwnd.is_none() && !ready_made && !drafting && input.is_final && !proof.is_needed(&input.text, "");
+            if show_answer { crate::executor::clear_for_reply(last_snap.as_ref()); }
             let show_thoughts = cfg.reply_bubble && cfg.reply_thoughts && pinned_hwnd.is_none() && !ready_made;
-            let stream_watcher = tokio::spawn(async move {
+            let mut stream_watcher = tokio::spawn(async move {
                 let mut json = String::new();
                 let mut parser = StreamingActionParser::new();
                 let mut first_out = false;
                 let mut first_cmd = false;
+                let mut words_shown = 0;
                 while let Some(d) = delta_rx.recv().await {
+                    if let TurnDelta::Read { tokens, known } = d {
+                        *read_slot.write() = Some((tokens, known));
+                        continue;
+                    }
                     let _ = token_at.compare_exchange(0, turn_at.elapsed().as_millis() as u64,
                         std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed);
                     if status_arc.read().activity == Activity::StartingCli {
@@ -2509,6 +2544,17 @@ impl AgentHarness {
                         }
                         if json.len() <= 4096 {
                             json.push_str(&t);
+                            if show_answer {
+                                if let Some(answer) = open_answer(&json).filter(|a| !crate::proof::claims(a)) {
+                                    let words = answer.split_whitespace().count();
+                                    // The bubble holds 600 letters.
+                                    if words >= words_shown + 3 && answer.chars().count() < 560 {
+                                        words_shown = words;
+                                        buadive_cursor::reply::writing(&answer);
+                                        status_arc.write().thinking_text = answer;
+                                    }
+                                }
+                            }
                             if let Some(plan) = public_plan(&json) {
                                 status_arc.write().thinking_text = plan;
                             }
@@ -2893,7 +2939,8 @@ impl AgentHarness {
                     }
                 }
             };
-            stream_watcher.abort();
+            // Its last lines are about how much was read.
+            if tokio::time::timeout(Duration::from_millis(15), &mut stream_watcher).await.is_err() { stream_watcher.abort(); }
             if transition.is_some() { continue; }
             if asks_again && !self.hub.is_cancelled() {
                 self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision,
@@ -3016,8 +3063,9 @@ impl AgentHarness {
             }
 
             if !ready_made { self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::StatusUpdate,
-                format!("Model turn: first token {} ms, total {} ms, prompt {} chars, {} picture(s), asked after {prepared_in} ms",
-                    first_token.load(std::sync::atomic::Ordering::Relaxed), resp.elapsed_ms, sent_chars, sent_pictures), "")); }
+                format!("Model turn: first token {} ms, total {} ms, prompt {} chars, {} picture(s), asked after {prepared_in} ms{}",
+                    first_token.load(std::sync::atomic::Ordering::Relaxed), resp.elapsed_ms, sent_chars, sent_pictures,
+                    tokens_read.read().map_or(String::new(), |(all, known)| format!(", {all} tokens, {known} known before"))), "")); }
 
             let decision = match extract_decision(&resp.raw_text) {
                 Ok(d) if ready_made => d,
@@ -4063,6 +4111,8 @@ impl AgentHarness {
                         let button = matches!(planned.tool.as_str(), "click" | "expand").then(|| last_snap.as_ref()).flatten()
                             .and_then(|s| Pressed::new(s, s.find_node(planned.args["id"].as_str(), planned.args["name"].as_str())?));
                         let is_watch_tool = matches!(planned.tool.as_str(), "wait" | "watch_dom");
+                        // The model asks to see it.
+                        wants_eyes |= matches!(planned.tool.as_str(), "inspect" | "screenshot" | "recall");
                         let exec_res = {
                             let exec_fut = self.executor.execute_observed(
                                 &planned.tool,
@@ -5517,6 +5567,45 @@ fn productive_tasks_continue_beyond_24_but_idle_plans_stop() {
 }
 
 // Display only the short user-facing action plan in the response envelope.
+/// The words that there are so far of `{"done":"…`. A word that is still being written is left out.
+fn open_answer(raw: &str) -> Option<String> {
+    let rest = raw.trim_start().strip_prefix('{')?.trim_start().strip_prefix("\"done\"")?;
+    let mut letters = rest.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?.chars();
+    let mut said = String::new();
+    let over = loop {
+        match letters.next() {
+            None => break false,
+            Some('"') => break true,
+            Some('\\') => match letters.next() {
+                None => break false,
+                Some('n') => said.push('\n'),
+                Some('r' | 't') => said.push(' '),
+                Some('u') => {
+                    let code: String = letters.by_ref().take(4).collect();
+                    if code.len() < 4 { break false; }
+                    // Half of a pair, as in an emoji, is not worth waiting for here.
+                    said.extend(u32::from_str_radix(&code, 16).ok().and_then(char::from_u32));
+                }
+                Some(c) => said.push(c),
+            },
+            Some(c) => said.push(c),
+        }
+    };
+    if !over {
+        said.truncate(said.rfind(char::is_whitespace)?);
+    }
+    (!said.trim().is_empty()).then_some(said)
+}
+
+#[test]
+fn an_answer_is_read_while_it_is_written() {
+    assert_eq!(open_answer("{\"done\": \"O porto tem 42 met").as_deref(), Some("O porto tem 42"));
+    assert_eq!(open_answer("{\"done\":\"Ele disse \\\"oi\\\" e s\\u00e3o 3.\"}").as_deref(), Some("Ele disse \"oi\" e são 3."));
+    assert_eq!(open_answer("{\"done\":\"Ele disse \\"), Some("Ele disse".into()));
+    assert_eq!(open_answer("{\"done\":\"Oi"), None, "the first word is not complete");
+    assert_eq!(open_answer("{\"thought\":\"Vou clicar\""), None);
+}
+
 fn public_plan(raw: &str) -> Option<String> {
     let fields = raw.trim_start().strip_prefix('{')?.trim_start().strip_prefix("\"thought\"")?;
     let value = fields.trim_start().strip_prefix(':')?.trim_start();

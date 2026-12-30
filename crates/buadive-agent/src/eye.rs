@@ -220,9 +220,9 @@ pub(crate) enum Reaction {
 }
 
 /// Whether anything changes within `limit`: another window, another title, or the picture away
-/// from the button that was clicked. The frame around the button that had the focus goes away
+/// from the button that was clicked and from what else is to be ignored. The frame around the button that had the focus goes away
 /// with every click, so a few pixels elsewhere say nothing.
-pub(crate) async fn reacts(before: &ScreenPrint, title: &str, button: Option<(i32, i32, i32, i32)>, limit: Duration) -> Reaction {
+pub(crate) async fn reacts(before: &ScreenPrint, title: &str, ignore: &[(i32, i32, i32, i32)], limit: Duration) -> Reaction {
     let begun = Instant::now();
     loop {
         let front = buadive_cursor::front_app_window().unwrap_or(0);
@@ -231,7 +231,7 @@ pub(crate) async fn reacts(before: &ScreenPrint, title: &str, button: Option<(i3
         }
         let Some(now) = ScreenPrint::capture(front) else { return Reaction::Yes };
         let changed = now.changed_tiles(before) & !under_bar(&now);
-        let own = button.map_or(0, |area| now.tiles_under(area));
+        let own = ignore.iter().fold(0, |tiles, area| tiles | now.tiles_under(*area));
         if now.changed_pixels(before, !(own | under_bar(&now))) >= 240 {
             return Reaction::Yes;
         }
@@ -366,6 +366,7 @@ impl Album {
     }
 }
 
+pub(crate) const BY_LIST: &str = "[NO PICTURE this time: go by the list of elements below, by id. If it is not enough to be sure, reply {\"steps\":[{\"tool\":\"inspect\",\"args\":{}}]} and you get one.]\n";
 pub(crate) const UNCHANGED: &str = "[WATCHER]: this window still looks exactly like the last picture you got.\n";
 
 pub(crate) fn picture_note(shot: &ScreenshotResult) -> String {

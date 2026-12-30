@@ -45,6 +45,9 @@ async fn twenty_clicks_in_a_row() {
     let clicks: Vec<u64> = run.events.iter().filter(|e| e.title.starts_with("Clicking")).filter_map(|e| e.duration_ms).collect();
     let times: Vec<_> = run.events.iter().filter(|e| e.title.starts_with("Clicking")).map(|e| e.timestamp).collect();
     let whole = (times[times.len() - 1] - times[0]).num_milliseconds() as f64 / (times.len() - 1) as f64;
+    for e in run.events.iter().filter(|e| e.title.starts_with("Clicking") || e.title.starts_with("Tool")).take(8) {
+        eprintln!("[STEP] {} {}", e.timestamp.format("%S%.3f"), e.title);
+    }
     eprintln!("[MEASURED] {} clicks, {whole:.0} ms from one to the next, {:.0} a minute, the click itself {clicks:?} ms", clicks.len(), 60_000.0 / whole);
     assert!(whole < 400.0, "{whole}");
 }
