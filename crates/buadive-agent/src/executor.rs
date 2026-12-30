@@ -1166,16 +1166,6 @@ impl ToolExecutor {
                 let called = |n: &&UiNode| name.is_some_and(|name| n.name.trim().eq_ignore_ascii_case(name.trim()));
                 let matched_node = last_snap.and_then(|s| s.nodes.iter().find(|n| id.is_none() && is_field(n) && called(n)).or_else(|| s.find_node(id, name)));
 
-                // An address goes straight into the browser's bar. Clicking the field, pasting
-                // and reading it back took 5 seconds on a busy PC.
-                let address = press_enter && (text.starts_with("https://") || text.starts_with("http://")) && !text.contains(char::is_whitespace)
-                    && last_snap.is_some_and(|s| s.window.hwnd == window && buadive_uia::is_browser_process(&s.window.process_name))
-                    && matched_node.is_none_or(|n| n.role == "edit" && last_snap.is_some_and(|s| buadive_uia::view::page(s).is_some_and(|p| n.center().1 < p.top)));
-                if address && self.type_address(window, text).await.is_some() {
-                    output = format!("Typed {} chars + Enter", text.chars().count());
-                    need_dom_refresh = true;
-                    settle_ms = 50;
-                } else {
                 let mut value_set = false;
                 if let Some(node) = matched_node {
                     let (cx, cy) = node.center();
@@ -1239,7 +1229,6 @@ impl ToolExecutor {
                 }
                 need_dom_refresh = !aborted_by_user;
                 settle_ms = if press_enter { 50 } else { 16 };
-                }
             }
 
             "toggle" => {
