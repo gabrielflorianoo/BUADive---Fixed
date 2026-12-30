@@ -58,10 +58,8 @@ if ($what -match "words|all") {
   Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
   Start-Process $edge -ArgumentList "https://example.com", "--no-first-run", "--window-position=0,0", "--window-size=1000,720"
   Start-Sleep 14
-  foreach ($g in "Toca lofi hip hop no YouTube", "Pausa o vídeo", "Que música é essa?", "Continua o vídeo", "Tira o som", "Tira o som", "Volta o som", "Abre a Wikipédia", "Procura a palavra livre na página", "Vai para o final da página", "Volta para o início da página",
-    "Abre o YouTube", "Abre a Wikipédia", "Abre uma nova aba", "Pesquisa o preço do dólar", "Abre uma nova janela", "Fecha a aba", "Abre o histórico",
-    "Abre o bloco de notas", "Escreve bom dia pessoal", "Copia tudo", "Minimiza o bloco de notas", "Maximiza o bloco de notas", "Fecha o bloco de notas sem salvar",
-    "Abre a calculadora", "Fecha a calculadora", "Abre as configurações", "Fecha as configurações", "Abre a pasta de documentos", "Abre a pasta de downloads", "Fecha a janela", "Abre a lixeira", "Fecha a lixeira", "Abre o painel de controle", "Abre o menu iniciar", "Aperta esc", "Quanto é 15 vezes 8?") {
+  foreach ($g in "Toca lofi hip hop no YouTube", "Que música é essa?", "Pausa o vídeo", "Pausa o vídeo", "Continua o vídeo", "Abre o bloco de notas", "Pausa a música", "Continua a música", "Escreve bom dia pessoal", "Copia tudo", "Minimiza o bloco de notas", "Maximiza o bloco de notas", "Fecha o bloco de notas sem salvar",
+    "Procura a palavra lofi na página", "Abre o histórico", "Abre uma nova janela", "Fecha a aba", "Toca Bach no YouTube", "Abre as configurações", "Fecha as configurações", "Abre a pasta de documentos", "Abre a pasta de downloads", "Fecha a janela", "Fecha a pasta de documentos", "Abre a lixeira", "Fecha a lixeira", "Quanto é 15 vezes 8?") {
     Ask $g; Start-Sleep 3; State $g
   }
 }

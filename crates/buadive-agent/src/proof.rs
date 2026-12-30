@@ -91,6 +91,9 @@ pub(crate) fn holds(field: &str, text: &str) -> bool {
 #[derive(Default)]
 pub(crate) struct Proof {
     pub before: Option<Before>,
+    /// The steps were not the model's but the only ones that these words can mean, such as the key for
+    /// the history of the browser. Nobody has to look whether that was what the user wanted.
+    pub sure: bool,
     /// What was really done for it, and whether any of it can be seen.
     pub did: Vec<String>,
     acts: Vec<Act>,
@@ -230,8 +233,12 @@ pub(crate) fn from_windows(request: &str, before: &[WindowInfo], now: &[WindowIn
     if !speech::asks_for(request, Risk::Close) {
         return None;
     }
-    let named: Vec<&WindowInfo> = before.iter().filter(|w| !buadive_uia::is_self_window(w) && !buadive_uia::is_browser_process(&w.process_name)
+    let mut named: Vec<&WindowInfo> = before.iter().filter(|w| !buadive_uia::is_self_window(w) && !buadive_uia::is_browser_process(&w.process_name)
         && by_name(request, w)).collect();
+    // "Fecha essa janela": the one that was in front.
+    if named.is_empty() && crate::known::means_front(request) {
+        named.extend(before.iter().find(|w| w.is_foreground && !buadive_uia::is_self_window(w) && !buadive_uia::is_browser_process(&w.process_name)));
+    }
     if named.is_empty() {
         return None;
     }
@@ -255,7 +262,9 @@ fn by_name(request: &str, w: &WindowInfo) -> bool {
     let title = fold(&w.title.to_lowercase());
     let program = w.process_name.to_ascii_lowercase();
     // "Bloco de notas" is Notepad, whatever language Windows is in.
-    speech::closes_program(&request, &w.process_name) || said.iter().any(|s| title.split(|c: char| !c.is_alphanumeric()).any(|t| t == *s) || program.trim_end_matches(".exe") == *s)
+    // An app from the store and a folder go by their title: "Configurações", "Lixeira - Explorador".
+    let by_title = matches!(program.as_str(), "applicationframehost.exe" | "explorer.exe") && speech::closes_program(&request, w.title.split(" - ").next().unwrap_or(""));
+    by_title || speech::closes_program(&request, &w.process_name) || said.iter().any(|s| title.split(|c: char| !c.is_alphanumeric()).any(|t| t == *s) || program.trim_end_matches(".exe") == *s)
 }
 
 /// Whether both pictures of one window are the same.
@@ -372,6 +381,15 @@ mod tests {
             assert_eq!(from_windows(request, &before, &[other.clone()]), None, "{request}");
         }
         assert_eq!(from_windows("Feche o Paint e abra o Word", &before, &[other.clone()]), None, "Word still needs a look");
+        let (mut settings, bin) = (window(3, "Settings", "ApplicationFrameHost.exe"), window(4, "Recycle Bin - File Explorer", "explorer.exe"));
+        settings.is_foreground = true;
+        let all = [settings.clone(), bin.clone(), other.clone()];
+        assert_eq!(from_windows("Fecha as configurações", &all, &[bin.clone(), other.clone()]), Some(Known::Yes));
+        assert_eq!(from_windows("Fecha a lixeira", &all, &[settings.clone(), other.clone()]), Some(Known::Yes));
+        assert!(matches!(from_windows("Fecha a lixeira", &all, &[bin.clone(), other.clone()]), Some(Known::No(..))));
+        // The window in front, while others of the same program stay open.
+        assert_eq!(from_windows("Fecha essa janela", &all, &[bin.clone(), other.clone()]), Some(Known::Yes));
+        assert!(matches!(from_windows("Fecha a janela", &all, &all), Some(Known::No(..))));
         // Known by its Portuguese name, and "tudo" is not about the other windows.
         let notepad = WindowInfo { hwnd: 9, title: "Untitled - Notepad".into(), process_name: "Notepad.exe".into(), ..Default::default() };
         let agent = WindowInfo { hwnd: 10, title: "hosted-compute-agent".into(), process_name: "WindowsTerminal.exe".into(), ..Default::default() };

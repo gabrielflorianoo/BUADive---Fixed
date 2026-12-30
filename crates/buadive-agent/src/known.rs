@@ -44,6 +44,25 @@ fn sized(ask: &str) -> Option<(&'static str, Vec<String>)> {
         .then_some((action, name))
 }
 
+/// Whether the window is as small or large as it was to be, if the request is about that.
+pub(crate) fn sized_as_asked(ask: &str, windows: &[WindowInfo]) -> Option<bool> {
+    if parts(ask).iter().filter(|p| p.asks).count() > 1 { return None; }
+    let (action, name) = sized(ask)?;
+    let w = windows.iter().find(|w| !is_self_window(w) && (is_program(&name.join(" "), &w.process_name) || titled(&w.title, &name)))?;
+    Some(match action { "minimize" => w.is_minimized, "maximize" => w.is_maximized && !w.is_minimized, _ => !w.is_minimized && !w.is_maximized })
+}
+
+/// "Fecha a janela", "feche esse programa": the one in front.
+pub(crate) fn means_front(ask: &str) -> bool {
+    speaks_of_closing(ask) && matches!(words(ask).iter().map(String::as_str).filter(|w| !matches!(*w, "pode" | "agora" | "por" | "favor" | "ai" | "e" | "jarvis" | "voce")).collect::<Vec<_>>()[..], [_, "a" | "essa" | "esta" | "o" | "esse" | "este", "janela" | "programa" | "aplicativo"])
+}
+
+/// Requests whose only steps are keys that always do the same, or a window that Windows itself
+/// makes small. Whether that was right needs no picture.
+pub(crate) fn sure(ask: &str) -> bool {
+    !speaks_of_closing(ask) && !words(ask).iter().take(4).any(|w| matches!(w.as_str(), "escreve" | "escreva" | "escrever" | "digita" | "digite" | "digitar"))
+}
+
 /// "Pesquisa o preço do dólar": what to look for, if no place is named. "Pesquisa … e me diz"
 /// wants an answer, and "pesquisa isso" needs somebody who sees what "isso" is.
 fn searched(ask: &str) -> Option<String> {
@@ -112,7 +131,7 @@ fn sum(ask: &str) -> Option<String> {
 
 /// Whether it is worth asking Windows what is open.
 pub(crate) fn may_know(ask: &str) -> bool {
-    if sized(ask).is_some() || searched(ask).is_some() { return true; }
+    if sized(ask).is_some() || searched(ask).is_some() || closed_folder(ask).is_some() { return true; }
     if speaks_of_closing(ask) && unsaved(ask).is_some() { return true; }
     closing(ask).is_some_and(|c| c.only && c.what == Closed::Named && c.at_most == Some(1)) || side(ask).is_some()
 }
@@ -170,6 +189,13 @@ fn closed_name(ask: &str) -> Option<Vec<String>> {
     if all.iter().any(|w| LOOK.contains(&w.as_str())) { return None; }
     let name: Vec<String> = all.iter().filter(|w| !AROUND.contains(&w.as_str())).cloned().collect();
     (1..=4).contains(&name.len()).then_some(name)
+}
+
+/// The folder in "fecha a pasta de downloads". Without the word "pasta" it may be a program too.
+fn closed_folder(ask: &str) -> Option<Vec<String>> {
+    if !speaks_of_closing(ask) { return None; }
+    let rest: Vec<&str> = ask.split_whitespace().filter(|w| words(w).concat() != "pasta").collect();
+    closed_name(&rest.join(" "))
 }
 
 /// "Feche o Bloco de Notas e não salve": what is closed, if nothing of it is to be kept.
@@ -297,9 +323,22 @@ pub(crate) fn plan(whole: &str, windows: &[WindowInfo], front: Option<&UiSnapsho
         ], &format!("Fechei {} sem salvar.", said(ask, &unsaved(ask)?))));
     }
     // "Fecha a janela": the one in front, unless it is the browser, where it may mean the tab.
-    if speaks_of_closing(ask) && matches!(words(ask).iter().map(String::as_str).filter(|w| !matches!(*w, "pode" | "agora" | "por" | "favor" | "ai" | "e")).collect::<Vec<_>>()[..], [_, "a" | "essa" | "esta" | "o" | "esse" | "este", "janela" | "programa" | "aplicativo"]) {
+    if means_front(ask) {
         let w = mine.iter().find(|w| w.is_foreground).filter(|w| !is_browser_process(&w.process_name) && w.title != "Program Manager")?;
         return Some(write(vec![step("window_control", json!({"action": "close", "title": called(w)?}))], "Fechei a janela."));
+    }
+    // "Fecha a pasta de downloads", "fecha a lixeira": a window of the explorer, by its folder.
+    if let Some(folder) = closed_folder(ask).filter(|_| asked.len() == 1) {
+        let named = words(ask).iter().any(|w| w == "pasta");
+        let w = only(&|w| w.process_name.eq_ignore_ascii_case("explorer.exe") && {
+            let title = w.title.split(" - ").next().unwrap_or("");
+            words(title) == folder || is_program(&folder.join(" "), title)
+        });
+        match w {
+            Some(w) => return Some(write(vec![step("window_control", json!({"action": "close", "title": called(w)?}))], &format!("Fechei {}.", said(ask, &folder)))),
+            None if named => return None,
+            None => {}
+        }
     }
     if asked.len() != 1 || !may_know(ask) {
         return None;
@@ -557,9 +596,35 @@ mod tests {
         let p = plan("Minimiza o Discord", &open(), None).unwrap();
         assert!(p.contains(r#""action":"minimize""#) && p.contains("discord"), "{p}");
         assert!(plan("Maximiza a janela do bloco de notas, por favor", &open(), None).unwrap().contains("notepad.exe"));
+        let mut now = open();
+        assert_eq!(sized_as_asked("Minimiza o Discord", &now), Some(false));
+        now[2].is_minimized = true;
+        assert_eq!(sized_as_asked("Minimiza o Discord", &now), Some(true));
+        assert_eq!(sized_as_asked("Fecha o Discord", &now), None);
         for ask in ["Minimiza tudo", "Minimiza e abre o Discord", "Minimiza o Telegram", "Esconde a barra", "Maximiza as janelas"] {
             assert_eq!(plan(ask, &open(), None), None, "{ask}");
         }
+    }
+
+    #[test]
+    fn a_folder_is_closed_by_its_name() {
+        let mut all = open();
+        all.extend([window(7, "Downloads - File Explorer", "explorer.exe"), window(8, "Recycle Bin - File Explorer", "explorer.exe"), window(9, "Contratos", "explorer.exe")]);
+        for (ask, title) in [("Fecha a pasta de downloads", "downloads"), ("Fecha a lixeira", "recycle bin"), ("Feche a pasta contratos, por favor", "contratos")] {
+            let p = plan(ask, &all, None).unwrap_or_else(|| panic!("{ask}"));
+            assert!(p.contains(&format!(r#""title":"{title}"#)), "{ask}: {p}");
+        }
+        // Not a page or a program that happens to have the name.
+        all.push(window(10, "Fotos - Brave", "brave.exe"));
+        for ask in ["Fecha a pasta fotos", "Fecha a pasta discord"] {
+            assert_eq!(plan(ask, &all, None), None, "{ask}");
+        }
+    }
+
+    #[test]
+    fn only_keys_need_no_look() {
+        for ask in ["Abre o histórico", "Copia tudo", "Minimiza o Discord", "Procura a palavra multa na página"] { assert!(sure(ask), "{ask}"); }
+        for ask in ["Fecha o Discord", "Fecha a janela", "Escreve bom dia pessoal"] { assert!(!sure(ask), "{ask}"); }
     }
 
     #[test]

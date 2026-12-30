@@ -594,7 +594,9 @@ pub fn is_program(name: &str, process: &str) -> bool {
     let process = process.to_lowercase();
     let process = process.trim_end_matches(".exe");
     let words = Words::new(name).plain;
-    let words: Vec<&str> = words.iter().map(String::as_str).filter(|w| !matches!(*w, "de" | "do" | "da" | "o" | "a" | "microsoft")).collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).filter(|w| !matches!(*w, "de" | "do" | "da" | "o" | "a" | "os" | "as" | "microsoft")).collect();
+    // "A pasta de documentos" is "documentos", and "a pasta" alone is the explorer.
+    let words: Vec<&str> = if words.len() > 1 { words.into_iter().filter(|w| *w != "pasta").collect() } else { words };
     let joined = words.concat();
     !words.is_empty() && (words.iter().all(|w| also_called(process).contains(w)) || joined == process || joined.len() > 5 && distance(&joined, process) <= 1)
 }
@@ -622,6 +624,12 @@ fn also_called(process: &str) -> &'static [&'static str] {
         "camera" => &["camera"],
         "clock" | "alarms & clock" => &["relogio", "alarme", "alarmes"],
         "microsoft store" => &["loja", "store"],
+        // Folders too.
+        "recycle bin" => &["lixeira"],
+        "control panel" => &["painel", "controle"],
+        "documents" => &["documentos"],
+        "pictures" => &["imagens", "fotos"],
+        "desktop" => &["area", "trabalho"],
         "brave" | "chrome" | "msedge" | "firefox" | "opera" | "vivaldi" | "dia" | "arc" => &["navegador", "browser", "internet"],
         "winword" => &["word", "documento"],
         "excel" => &["planilha"],
