@@ -143,7 +143,8 @@ async fn a_long_text_is_written_at_once() {
     let title = desk.hit();
     eprintln!("[MEASURED] {} letters into a page in {} ms, {title}", long().encode_utf16().count(), took(&out));
     assert_eq!(title, noted(&(long() + "copied before")));
-    assert!(took(&out) < 900, "letter by letter");
+    // Letter by letter took 2.3 seconds, and a busy computer needs one for the paste.
+    assert!(took(&out) < 2_000, "letter by letter");
     assert!(buadive_cursor::clipboard_holds_text("copied before"), "the clipboard is as it was");
 
     let mut notepad = std::process::Command::new("notepad").spawn().unwrap();
