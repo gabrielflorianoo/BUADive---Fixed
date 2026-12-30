@@ -108,6 +108,7 @@ pub async fn desk_on(page: &str, name: &str, script: Script) -> Desk {
     let start = || std::process::Command::new(edge)
         .args([&format!("--app=file:///{}{query}", file.display().to_string().replace('\\', "/")), &format!("--user-data-dir={}", dir.join("edge").display())])
         .args(["--no-first-run", "--no-default-browser-check", "--disable-sync", "--force-renderer-accessibility", "--window-position=0,0", "--window-size=1000,720"])
+        .args(if page == "music" { &["--autoplay-policy=no-user-gesture-required"][..] } else { &[] })
         .spawn().unwrap();
     start();
     let (url, asked, looks) = model(script, name.starts_with("slow"), Duration::from_millis(if name.starts_with("real") { 1500 } else { 300 })).await;

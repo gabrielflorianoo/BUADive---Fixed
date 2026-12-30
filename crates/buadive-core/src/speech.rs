@@ -15,6 +15,23 @@ const ORDERS: &[&str] = &[
     "chama", "chame", "publica", "publique", "posta", "poste", "deleta", "delete", "para", "pare", "vai", "va", "ponha", "poe", "bote", "bota",
     "pule", "pula", "aprende", "aprenda", "resolve", "resolva", "termina", "termine", "continua", "continue", "centraliza", "centralize",
     "copia", "copie", "junta", "junte", "separa", "separe", "escolhe", "escolha", "deixa", "deixe", "usa", "use", "foca", "foque", "mostra", "mostre",
+    "localiza", "localize", "silencia", "silencie", "esconde", "esconda", "restaura", "restaure", "bloqueia", "bloqueie", "desbloqueia", "desbloqueie", "reinicia", "reinicie",
+    "cancela", "cancele", "ativa", "ative", "desativa", "desative", "habilita", "habilite", "desabilita", "desabilite", "reduz", "reduza", "inscreve", "inscreva",
+    "arruma", "arrume", "conserta", "conserte", "ajeita", "ajeite", "ajusta", "ordena", "ordene", "filtra", "filtre", "converte", "converta", "edita", "edite", "duplica", "duplique",
+    "desfixa", "desfixe", "reproduz", "reproduza", "repete", "repita", "despausa", "despause", "muta", "mute", "desmuta", "desmute", "imprime", "imprima", "reabre", "reabra",
+    "recarrega", "recarregue", "confirma", "confirme", "recusa", "recuse", "rejeita", "rejeite", "aprova", "aprove", "desmarca", "desmarque", "expande", "expanda", "recolhe", "recolha",
+    "amplia", "amplie", "destaca", "circula", "circule", "multiplica", "multiplique", "agrupa", "agrupe", "exporta", "exporte", "anexa", "anexe", "encaminha", "encaminhe",
+    "arquiva", "arquive", "sincroniza", "sincronize", "conecta", "conecte", "desconecta", "desconecte", "cadastra", "cadastre", "investiga", "investigue", "examina", "examine",
+    "avalia", "avalie", "revisa", "revise", "formata", "formate", "transcreve", "transcreva", "sublinha", "sublinhe", "alinha", "alinhe", "finaliza", "finalize", "conclui", "conclua",
+    "compila", "compile", "recompila", "recompile", "mescla", "mescle", "dispara", "dispare", "reenvia", "reenvie", "desfaz", "desfaca", "refaz", "refaca", "puxa", "puxe", "toque",
+    "aplica", "aplique", "carrega", "carregue", "consulta", "consulte", "extrai", "extraia", "identifica", "identifique", "substitui", "substitua", "troque", "envia", "avanca", "avance",
+];
+/// Also adjectives or names of things: "uma senha forte e segura". An order only as the first word
+/// of what was said, never a reason to cut a sentence in two.
+const ORDERS_FIRST: &[&str] = &[
+    "grava", "grave", "completa", "complete", "aceita", "aceite", "fixa", "fixe", "favorita", "favorite", "solta", "solte", "segura", "segure", "reserva", "reserve", "ajuste", "destaque",
+    "marca", "programa", "programe", "soma", "corta", "corte", "clona", "clone", "registra", "registre", "vira", "vire", "segue", "siga", "tenta", "tente", "divide", "divida", "importa",
+    "importe", "combina", "combine", "cita", "cite", "loga", "logue", "atende", "atenda", "desenvolve", "desenvolva", "sai", "saia", "pega", "pegue", 
 ];
 const QUESTIONS: &[&str] = &[
     "qual", "quais", "quem", "quando", "onde", "como", "quanto", "quantos", "quanta", "quantas", "cade", "sera", "sabe", "por que", "porque",
@@ -92,7 +109,7 @@ pub fn parts(text: &str) -> Vec<Part> {
             continue;
         }
         let said = spoken[from..to].join(" ").trim_end_matches(',').to_string();
-        out.push(Part { asks: order(&part) || question(&part) || said.ends_with('?'), text: said });
+        out.push(Part { asks: asks_as(&part, &said), text: said });
     }
     out
 }
@@ -124,8 +141,15 @@ fn question(words: &Words) -> bool {
 }
 
 fn asks(text: &str) -> bool {
-    let words = Words::new(text);
-    order(&words) || question(&words) || text.trim_end().ends_with('?')
+    asks_as(&Words::new(text), text)
+}
+
+/// Whether one part is an order or a question. A whole command that needs no verb, such as "tela
+/// cheia" or "volume 50", is one too.
+fn asks_as(words: &Words, said: &str) -> bool {
+    order(words) || question(words) || said.trim_end().ends_with('?')
+        || words.clone().trimmed().plain.first().is_some_and(|w| ORDERS_FIRST.contains(&w.as_str()))
+        || crate::portuguese::canonical(said).is_some()
 }
 
 /// Something told in Portuguese that asks for nothing, such as what happened yesterday.
@@ -634,6 +658,19 @@ mod tests {
 
     fn texts(text: &str) -> Vec<String> {
         parts(text).into_iter().map(|p| p.text).collect()
+    }
+
+    /// The agent begins during the sentence only for what counts as a request.
+    #[test]
+    fn whole_commands_and_common_verbs_are_requests() {
+        for text in ["Cancele o run 31", "Localiza contrato nessa página", "Silencia o vídeo", "Tela cheia", "Volume 50", "Próxima música", "Grava a tela", "Aceita o convite", "Conecta no wifi", "Um pouco mais alto", "Revise esse texto"] {
+            assert!(cut(text).iter().all(|(_, asks)| *asks), "{text}");
+        }
+        for text in ["Ontem cancelei a assinatura", "Uma senha forte e segura", "A tela ficou cheia de coisas", "Eu acho que ficou bom"] {
+            assert_eq!(cut(text), [(text.to_string(), false)], "{text}");
+        }
+        assert_eq!(texts("Quero uma mesa bonita, completa e barata").len(), 1);
+        assert_eq!(texts("Cancele o run 31 e arquive o projeto").len(), 2);
     }
 
     #[test]

@@ -88,6 +88,7 @@ pub(crate) fn action_label(tool: &str) -> &'static str {
         "clear_annotations" => "Clearing highlights",
         "move_notch" => "Moving my bar",
         "set_volume" => "Setting the volume",
+        "media" => "Music and video",
         "move_reply" => "Moving my text",
         "listen" => "Listening",
         "inspect" => "Reading controls",
@@ -1977,6 +1978,37 @@ impl ToolExecutor {
                         output = format!("The volume is {}% now. It was {was}%.", to.min(100));
                     }
                     _ => return Err(anyhow!("set_volume needs 'to' (0 to 100) or 'mute'")),
+                }
+            }
+
+            "media" => {
+                let play = match args["action"].as_str().unwrap_or("") {
+                    "play" | "resume" => true,
+                    "pause" | "stop" => false,
+                    _ => return Err(anyhow!("media needs 'action': pause|play")),
+                };
+                let of = args["of"].as_str().unwrap_or("").to_string();
+                let front = self.uia.list_windows().await.ok().and_then(|all| all.into_iter().find(|w| w.is_foreground));
+                let (app, page) = front.map(|w| (w.process_name, w.title)).unwrap_or_default();
+                let came = tokio::task::spawn_blocking(move || buadive_cursor::media::set_playing(play, &of, &app)).await?;
+                let what = if play { "Playing" } else { "Paused" };
+                match came {
+                    Ok(buadive_cursor::media::Came::Done(name)) => {
+                        summary = what.into();
+                        output = format!("{what} in {name}.");
+                    }
+                    Ok(buadive_cursor::media::Came::Already(name)) => {
+                        summary = what.into();
+                        output = format!("{what} already in {name}.");
+                    }
+                    // A video that never played yet is not in the list. The page has its own key for it.
+                    Ok(_) if play && page.contains(" - YouTube") => {
+                        send_hotkey("k")?;
+                        summary = what.into();
+                        output = "Pressed play on the YouTube page.".into();
+                    }
+                    Ok(_) => return Err(anyhow!("Windows lists nothing that could be {}", if play { "played" } else { "paused" })),
+                    Err(e) => return Err(e),
                 }
             }
 

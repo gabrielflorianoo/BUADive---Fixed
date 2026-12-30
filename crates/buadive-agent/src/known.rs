@@ -27,8 +27,92 @@ fn speaks_of_closing(ask: &str) -> bool {
         .is_some_and(|w| matches!(w.as_str(), "feche" | "fecha" | "fechar" | "encerre" | "encerra" | "close"))
 }
 
+/// "Minimiza o Discord", "maximiza a janela do Spotify": what to do, and the words that name it.
+fn sized(ask: &str) -> Option<(&'static str, Vec<String>)> {
+    let all = words(ask);
+    let all: Vec<&str> = all.iter().map(String::as_str).filter(|w| !matches!(*w, "por" | "favor" | "agora" | "jarvis" | "pode" | "voce" | "pra" | "mim" | "ai")).collect();
+    let [verb, rest @ ..] = all.as_slice() else { return None };
+    let action = match *verb {
+        "minimiza" | "minimize" | "minimizar" | "esconde" | "esconda" | "esconder" => "minimize",
+        "maximiza" | "maximize" | "maximizar" => "maximize",
+        "restaura" | "restaure" | "restaurar" => "restore",
+        _ => return None,
+    };
+    let name: Vec<String> = rest.iter().filter(|w| !matches!(**w, "o" | "a" | "janela" | "programa" | "aplicativo" | "app" | "do" | "da" | "de")).map(|w| w.to_string()).collect();
+    // "Minimiza e abre o Discord" is more than one thing, and "todas as janelas" more than one window.
+    ((1..=4).contains(&name.len()) && !name.iter().any(|w| matches!(w.as_str(), "e" | "tudo" | "todas" | "todos" | "as" | "os" | "aba" | "guia" | "isso" | "essa" | "esse" | "esta" | "este" | "menos" | "outra" | "outro" | "outras" | "barra" | "menu" | "legenda")))
+        .then_some((action, name))
+}
+
+/// "Pesquisa o preço do dólar": what to look for, if no place is named. "Pesquisa … e me diz"
+/// wants an answer, and "pesquisa isso" needs somebody who sees what "isso" is.
+fn searched(ask: &str) -> Option<String> {
+    let mut said = ask.split_whitespace().skip_while(|w| matches!(words(w).concat().as_str(), "" | "jarvis" | "agora" | "pode" | "e" | "entao" | "ai" | "voce" | "quero" | "eu"));
+    if !matches!(words(said.next()?).concat().as_str(), "pesquisa" | "pesquise" | "pesquisar") { return None; }
+    let rest: Vec<&str> = said.skip_while(|w| matches!(words(w).concat().as_str(), "" | "por" | "sobre" | "ai" | "pra" | "mim")).collect();
+    let plain = words(&rest.join(" "));
+    const ELSE: &[&str] = &["isso", "isto", "esse", "essa", "este", "esta", "disso", "nisso", "desse", "dessa", "ele", "ela", "dele", "dela", "aqui", "ali", "la", "nele", "nela", "campo", "barra", "aba", "guia", "arquivo", "arquivos", "pasta", "pagina", "site", "loja",
+        "me", "diz", "diga", "fala", "fale", "conta", "conte", "mostra", "mostre", "clica", "abre", "abra", "e", "depois", "resume", "resuma", "compara", "compare", "video", "videos", "conversa", "chat", "email", "emails", "outro", "outra", "outros", "outras", "mais", "menos"];
+    if plain.is_empty() || plain.len() > 12 || plain.iter().any(|w| ELSE.contains(&w.as_str())) { return None; }
+    // "Gatos no Mercado Livre": a place that the list of sites does not have.
+    if plain.iter().enumerate().any(|(i, w)| i > 0 && matches!(w.as_str(), "no" | "na" | "nos" | "nas" | "pelo" | "pela") && plain.len() - i <= 3) { return None; }
+    Some(rest.join(" ").trim_end_matches(['.', '?', '!']).to_string())
+}
+
+/// "Procura a palavra contrato na página": what to look for on the page.
+fn found_on_page(ask: &str) -> Option<String> {
+    let all: Vec<&str> = ask.split_whitespace().map(|w| w.trim_matches([',', '.', '!', '?', '"', '“', '”'])).filter(|w| !w.is_empty()).collect();
+    let plain: Vec<String> = all.iter().map(|w| words(w).concat()).collect();
+    let is = |i: usize, list: &[&str]| plain.get(i).is_some_and(|w| list.contains(&w.as_str()));
+    let mut from = plain.iter().take_while(|w| matches!(w.as_str(), "jarvis" | "agora" | "pode" | "e" | "por" | "favor" | "voce")).count();
+    if !is(from, &["procura", "procure", "procurar", "localiza", "localize", "localizar", "acha", "ache", "achar", "busca", "busque", "buscar", "encontra", "encontre", "encontrar"]) { return None; }
+    from += 1;
+    if is(from, &["por", "pela", "pelo"]) { from += 1; }
+    if is(from, &["a", "o"]) && is(from + 1, &["palavra", "texto", "termo", "nome", "frase"]) { from += 2; }
+    let to = plain.len().checked_sub(2).filter(|i| is(*i, &["na", "nessa", "nesta"]) && is(*i + 1, &["pagina", "tela"]))?;
+    (from < to && to - from <= 5 && !is(from, &["isso", "isto", "um", "uma", "o", "a", "os", "as"])).then(|| all[from..to].join(" "))
+}
+
+/// "Quanto é 15 vezes 8": the sum itself. More than two numbers, or words for them, go to the model.
+fn sum(ask: &str) -> Option<String> {
+    let text = fold(&ask.to_lowercase());
+    let text = text.trim().trim_end_matches(['?', '.', '!']);
+    let rest = ["quanto e ", "quanto da ", "quanto que e ", "quanto fica ", "calcula ", "calcule ", "me diz quanto e ", "jarvis quanto e ", "jarvis, quanto e "].iter().find_map(|p| text.strip_prefix(p))?;
+    // "1.500,50" as it is written here.
+    let number = |w: &str| -> Option<f64> {
+        let w = w.trim_start_matches("r$");
+        let thousands = w.split('.').count() > 1 && w.split(',').next()?.split('.').skip(1).all(|p| p.len() == 3);
+        let plain = if thousands { w.replace('.', "").replace(',', ".") } else { w.replace(',', ".") };
+        plain.parse().ok().filter(|n: &f64| n.is_finite() && !plain.starts_with(['+', 'i', 'n']))
+    };
+    let spaced = rest.replace('×', " x ").replace('*', " x ").replace('+', " + ").replace('÷', " / ").replace('%', " % ");
+    let w: Vec<&str> = spaced.split_whitespace().collect();
+    let (a, b, n) = match w[..] {
+        [a, "mais" | "+", b] => (number(a)?, number(b)?, number(a)? + number(b)?),
+        [a, "menos" | "-", b] => (number(a)?, number(b)?, number(a)? - number(b)?),
+        [a, "vezes" | "x", b] | [a, "multiplicado", "por", b] => (number(a)?, number(b)?, number(a)? * number(b)?),
+        [a, "/", b] | [a, "dividido", "por", b] | [a, "dividido", "para", b] => (number(a)?, number(b)?, number(a)? / number(b).filter(|b| *b != 0.0)?),
+        [a, "%", "de", b] | [a, "por", "cento", "de", b] => (number(a)?, number(b)?, number(a)? * number(b)? / 100.0),
+        _ => return None,
+    };
+    if a.abs() >= 1e12 || b.abs() >= 1e12 || n.abs() >= 1e15 { return None; }
+    let whole = (n * 10_000.0).round() / 10_000.0;
+    let about = if (whole - n).abs() > 1e-9 { "cerca de " } else { "" };
+    let text = format!("{whole:.4}");
+    let (int, dec) = text.split_once('.')?;
+    let (minus, int) = int.strip_prefix('-').map_or(("", int), |i| ("-", i));
+    let mut grouped = String::new();
+    for (i, c) in int.chars().enumerate() {
+        if i > 0 && (int.len() - i) % 3 == 0 { grouped.push('.'); }
+        grouped.push(c);
+    }
+    let dec = dec.trim_end_matches('0');
+    Some(format!("{}{minus}{grouped}{}{dec}.", if about.is_empty() { "É ".to_string() } else { format!("É {about}") }, if dec.is_empty() { "" } else { "," }))
+}
+
 /// Whether it is worth asking Windows what is open.
 pub(crate) fn may_know(ask: &str) -> bool {
+    if sized(ask).is_some() || searched(ask).is_some() { return true; }
     if speaks_of_closing(ask) && unsaved(ask).is_some() { return true; }
     closing(ask).is_some_and(|c| c.only && c.what == Closed::Named && c.at_most == Some(1)) || side(ask).is_some()
 }
@@ -167,6 +251,36 @@ pub(crate) fn plan(whole: &str, windows: &[WindowInfo], front: Option<&UiSnapsho
     if let Some(text) = front.filter(|_| asked.len() == 1).and_then(|s| to_write(ask, s)) {
         return Some(write(vec![step("type_text", json!({"text": text}))], "Escrevi."));
     }
+    if let Some((action, name)) = sized(ask).filter(|_| asked.len() == 1) {
+        let w = program(&name).or_else(|| only(&|w| titled(&w.title, &name)))?;
+        return Some(write(vec![step("window_control", json!({"action": action, "title": called(w)?}))], "Pronto."));
+    }
+    // In a page, "pesquisa" may be about the search of that page.
+    let browser = front.filter(|s| is_browser_process(&s.window.process_name));
+    if let Some(what) = searched(ask).filter(|_| asked.len() == 1) {
+        let blank = |title: &str| { let t = title.to_lowercase(); ["google", "new tab", "nova guia", "nova aba", "bing", "duckduckgo"].iter().any(|b| t.starts_with(b)) || t.contains("pesquisa google") || t.contains("google search") };
+        let free = match front { Some(s) => browser.is_none() || blank(&s.window.title), None => !mine.iter().any(|w| w.is_foreground && is_browser_process(&w.process_name)) };
+        return free.then(|| write(vec![step("open_url", json!({"url": format!("https://www.google.com/search?q={}", crate::local::encode_query_param(&what))}))], &format!("Pesquisei {what}.")));
+    }
+    if asked.len() == 1 && browser.is_some() {
+        if let Some(what) = found_on_page(ask) {
+            return Some(write(vec![step("hotkey", json!({"keys": "ctrl+f"})), step("type_text", json!({"text": what, "press_enter": true}))], &format!("Procurei {what} na página.")));
+        }
+        let plain = words(ask);
+        let plain: Vec<&str> = plain.iter().map(String::as_str).filter(|w| !matches!(*w, "por" | "favor" | "jarvis" | "agora" | "pode" | "pra" | "mim" | "ai" | "a" | "o" | "os" | "do" | "no" | "nos" | "aos" | "essa" | "esta" | "esse" | "navegador")).collect();
+        let keys = match plain[..] {
+            ["abre" | "abra" | "abrir" | "mostra" | "mostre", "historico"] => Some(("ctrl+h", "Abri o histórico.")),
+            ["abre" | "abra" | "abrir" | "mostra" | "mostre", "favoritos"] => Some(("ctrl+shift+o", "Abri os favoritos.")),
+            ["abre" | "abra" | "abrir", "uma", "nova", "janela"] | ["abre" | "abra" | "abrir", "nova" | "outra", "janela"] | ["nova", "janela"] => Some(("ctrl+n", "Abri uma nova janela.")),
+            _ => None,
+        };
+        if let Some((keys, done)) = keys {
+            return Some(write(vec![step("hotkey", json!({"keys": keys}))], done));
+        }
+    }
+    if buadive_core::portuguese::canonical(ask).as_deref() == Some("copy all") && asked.len() == 1 {
+        return Some(write(vec![step("hotkey", json!({"keys": "ctrl+a"})), step("hotkey", json!({"keys": "ctrl+c"}))], "Copiei tudo."));
+    }
     if let Some((keys, name)) = side(ask) {
         let w = program(&name).or_else(|| only(&|w| titled(&w.title, &name)))?;
         let mut steps = vec![step("hotkey", json!({"keys": keys}))];
@@ -223,9 +337,25 @@ fn said(ask: &str, name: &[String]) -> String {
     from.zip(to).filter(|(a, b)| a <= b).map_or_else(|| name.join(" "), |(a, b)| all[a..=b].join(" "))
 }
 
-/// Answers that the computer has at hand: the time and the day.
+pub(crate) fn asks_what_plays(ask: &str) -> bool {
+    buadive_core::portuguese::canonical(ask).as_deref() == Some("what is playing")
+}
+
+/// `playing` is the title and who it is by, as its program tells Windows.
+pub(crate) fn what_plays(playing: Option<(String, String)>) -> String {
+    write(vec![], &match playing {
+        Some((title, by)) if !by.trim().is_empty() && !title.contains(by.trim()) => format!("Está tocando {title}, de {by}."),
+        Some((title, _)) => format!("Está tocando {title}."),
+        None => "Não tem nada tocando agora.".into(),
+    })
+}
+
+/// Answers that the computer has at hand: the time, the day and small sums.
 pub(crate) fn answer(ask: &str, now: chrono::DateTime<chrono::Local>) -> Option<String> {
     use chrono::{Datelike, Timelike};
+    if let Some(sum) = sum(ask) {
+        return Some(write(vec![], &sum));
+    }
     let say = match buadive_core::portuguese::canonical(ask)?.as_str() {
         "what time is it" => match (now.hour(), now.minute()) {
             (h, 0) => format!("{} {h}h em ponto.", if h == 1 { "É" } else { "São" }),
@@ -355,6 +485,72 @@ mod tests {
         for ask in ["Coloca o Spotify na esquerda", "Coloca a barra na esquerda", "Coloca o texto na direita", "Coloca na esquerda", "Clica no botão da esquerda"] {
             assert_eq!(plan(ask, &open(), None), None, "{ask}");
         }
+    }
+
+    #[test]
+    fn a_named_window_is_made_small_or_large() {
+        let p = plan("Minimiza o Discord", &open(), None).unwrap();
+        assert!(p.contains(r#""action":"minimize""#) && p.contains("discord"), "{p}");
+        assert!(plan("Maximiza a janela do bloco de notas, por favor", &open(), None).unwrap().contains("notepad.exe"));
+        for ask in ["Minimiza tudo", "Minimiza e abre o Discord", "Minimiza o Telegram", "Esconde a barra", "Maximiza as janelas"] {
+            assert_eq!(plan(ask, &open(), None), None, "{ask}");
+        }
+    }
+
+    #[test]
+    fn a_search_without_a_place_goes_to_google() {
+        let at = |title: &str, process: &str| UiSnapshot { window: window(9, title, process), ..Default::default() };
+        let (notes, blank, results, video) = (at("notas.txt - Notepad", "notepad.exe"), at("Nova guia - Brave", "brave.exe"), at("bolo - Pesquisa Google - Brave", "brave.exe"), at("Lofi - YouTube - Brave", "brave.exe"));
+        for front in [Some(&notes), Some(&blank), Some(&results)] {
+            let p = plan("Pesquisa o preço do dólar hoje.", &open(), front).unwrap();
+            assert!(p.contains("https://www.google.com/search?q=o+pre%C3%A7o+do+d%C3%B3lar+hoje") || p.contains("search?q=o%20pre"), "{p}");
+        }
+        assert_eq!(plan("Pesquisa gatos", &open(), Some(&video)), None, "that may be the search of the page");
+        for ask in ["Pesquisa isso", "Pesquisa o preço do dólar e me diz", "Pesquisa esse nome", "Pesquisa tênis na Netshoes", "Pesquisa", "Pesquisa o arquivo do contrato", "Pesquisa o vídeo do João", "Não pesquisa gatos"] {
+            assert_eq!(plan(ask, &open(), Some(&notes)), None, "{ask}");
+        }
+    }
+
+    #[test]
+    fn the_browser_has_keys_for_it() {
+        let page = browser(&[("Contrato - Google Drive", true)]);
+        let p = plan("Procura a palavra multa na página", &open(), Some(&page)).unwrap();
+        assert!(p.contains("ctrl+f") && p.contains(r#""text":"multa""#), "{p}");
+        assert!(plan("Localiza prazo de entrega nessa página.", &open(), Some(&page)).unwrap().contains(r#""text":"prazo de entrega""#));
+        assert!(plan("Abre o histórico do navegador", &open(), Some(&page)).unwrap().contains("ctrl+h"));
+        assert!(plan("Abre os favoritos", &open(), Some(&page)).unwrap().contains("ctrl+shift+o"));
+        assert!(plan("Abre uma nova janela", &open(), Some(&page)).unwrap().contains("ctrl+n"));
+        for ask in ["Procura isso na página", "Procura um botão na página", "Abre o histórico do João", "Procura o contrato"] {
+            assert_eq!(plan(ask, &open(), Some(&page)), None, "{ask}");
+        }
+        // Not in a browser, these mean something else.
+        for ask in ["Procura a palavra multa na página", "Abre os favoritos", "Abre uma nova janela"] {
+            assert_eq!(plan(ask, &open(), None), None, "{ask}");
+        }
+        let all = plan("Copia tudo", &open(), None).unwrap();
+        assert!(all.find("ctrl+a").unwrap() < all.find("ctrl+c").unwrap());
+    }
+
+    #[test]
+    fn small_sums_need_nobody() {
+        for (ask, is) in [
+            ("Quanto é 15 vezes 8?", "É 120."), ("Quanto é 20% de 350", "É 70."), ("Quanto é 20 por cento de 350?", "É 70."), ("quanto é 1.500,50 + 2", "É 1.502,5."),
+            ("Quanto dá 100 dividido por 3", "É cerca de 33,3333."), ("Quanto é 5 menos 12?", "É -7."), ("Quanto é 1000 x 1000", "É 1.000.000."), ("Jarvis, quanto é 7*6?", "É 42."),
+        ] {
+            assert_eq!(sum(ask).as_deref(), Some(is), "{ask}");
+        }
+        for ask in ["Quanto é 5 dividido por 0", "Quanto é o dólar", "Quanto é 2 mais 2 mais 2", "Quanto é isso", "Quanto é dois mais dois", "Quanto custa 15 vezes 8", "Quanto é inf mais 1"] {
+            assert_eq!(sum(ask), None, "{ask}");
+        }
+    }
+
+    #[test]
+    fn what_is_playing_is_told() {
+        assert!(asks_what_plays("Que música é essa?"));
+        assert!(!asks_what_plays("Que música é boa para dormir?"));
+        assert!(what_plays(Some(("Sozinho".into(), "Caetano Veloso".into()))).contains("Está tocando Sozinho, de Caetano Veloso."));
+        assert!(what_plays(Some(("Lofi hip hop radio".into(), String::new()))).contains("Está tocando Lofi hip hop radio."));
+        assert!(what_plays(None).contains("nada tocando"));
     }
 
     #[test]

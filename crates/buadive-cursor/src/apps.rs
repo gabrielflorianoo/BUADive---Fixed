@@ -203,6 +203,12 @@ impl AppCatalog {
             "cmd" | "command prompt" => Some("cmd.exe"),
             "powershell" => Some("powershell.exe"),
             "paint" => Some("mspaint.exe"),
+            "control panel" => Some("control.exe"),
+            "camera" => Some("microsoft.windows.camera:"),
+            "recycle bin" => Some("shell:RecycleBinFolder"),
+            "microsoft store" => Some("ms-windows-store:"),
+            "clock" => Some("ms-clock:"),
+            "photos" => Some("ms-photos:"),
             "vscode" | "vs code" | "visual studio code" => Some("code"),
             _ => None,
         };

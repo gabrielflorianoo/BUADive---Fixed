@@ -10,6 +10,8 @@ pub(crate) const FILLERS: &[&str] = &[
     "voce pode", "voce consegue", "sera que voce pode", "voce poderia", "pode", "poderia", "consegue",
     "jarvis", "bua dive", "agora", "entao", "ai", "ei", "olha so", "escuta", "oi", "ok", "okay", "ta", "ta bom", "bom", "beleza", "certo", "hum", "ah", "e",
 ];
+/// "Quero abrir o YouTube": an order only with the infinitive behind it.
+const WISHES: &[&str] = &["eu quero", "quero", "eu queria", "queria", "gostaria de", "eu gostaria de", "preciso", "eu preciso", "vamos", "bora"];
 const TRAILERS: &[&str] = &["por favor", "por gentileza", "pra mim", "para mim", "ai", "agora", "aqui", "entao"];
 
 /// "colar" and "cola" are the same order. Infinitives become the form listed below.
@@ -281,6 +283,9 @@ impl Words {
             if let Some(n) = FILLERS.iter().filter_map(|p| self.starts(p)).max().filter(|n| *n < before) {
                 self = self.slice(n, before);
             }
+            if let Some(n) = WISHES.iter().filter_map(|p| self.starts(p)).max().filter(|n| self.spoken.get(*n).is_some_and(|w| INFINITIVES.iter().any(|(verb, _)| *verb == fold(w)))) {
+                self = self.slice(n, self.plain.len());
+            }
             let len = self.plain.len();
             if let Some(n) = TRAILERS.iter().filter_map(|p| self.ends(p)).min().filter(|n| *n > 0) {
                 self = self.slice(0, n);
@@ -357,6 +362,13 @@ pub fn canonical(text: &str) -> Option<String> {
         }
         if matches!(name.as_str(), "navegador" | "browser") {
             return Some("open browser".into());
+        }
+    }
+    // "Bota no YouTube", "põe a Netflix".
+    if let Some(rest) = words.after(&["coloque", "coloca", "bote", "bota", "ponha", "poe", "assista", "assiste"]) {
+        let name = rest.without_articles().plain();
+        if name != "x" && (site(&name).is_some_and(|s| !matches!(s.names[0], "google")) || WEB_NAMES.contains(&name.as_str()) || matches!(name.as_str(), "spotify" | "discord")) {
+            return Some(format!("open {}", place(&name).unwrap_or(&name)));
         }
     }
     if let Some(rest) = words.after(CLICK) {
@@ -724,6 +736,15 @@ fn place(name: &str) -> Option<&'static str> {
         "google documentos" | "documentos do google" => "google docs",
         "google tradutor" | "tradutor" => "translate.google.com",
         "mapa" | "mapas" | "google mapas" => "google maps",
+        "camera" | "webcam" => "camera",
+        "painel de controle" => "control panel",
+        "prompt de comando" | "prompt" | "cmd" => "command prompt",
+        "ferramenta de captura" | "ferramenta de recorte" | "ferramenta de print" => "snipping tool",
+        "lixeira" => "recycle bin",
+        "loja" | "microsoft store" | "loja da microsoft" | "loja do windows" => "microsoft store",
+        "relogio" | "alarme" | "alarmes" | "cronometro" | "temporizador" => "clock",
+        "fotos" => "photos",
+        "agenda" | "calendario" => "google calendar",
         _ => return None,
     })
 }
@@ -740,6 +761,10 @@ fn search(words: &Words) -> Option<String> {
             }
         }
         return None;
+    }
+    // "Joga no Google como fazer pão".
+    if let Some(query) = words.after(&["joga no google", "jogue no google", "joga na internet", "bota no google", "coloca no google", "da um google em", "da uma pesquisada em", "da uma pesquisada sobre"]).and_then(query) {
+        return Some(results(site("google")?, &query));
     }
     let playing = words.after(PLAY).is_some();
     let rest = words.after(SEARCH).or_else(|| words.after(PLAY))?;
@@ -777,6 +802,10 @@ fn results(site: &Site, query: &str) -> String {
 fn query(words: Words) -> Option<String> {
     let skip = words.after(&["por", "sobre", "o video de", "um video de", "um video sobre", "o video", "a musica", "uma musica de", "um video do", "um video da"]);
     let words = skip.unwrap_or(words);
+    // "Pesquisa esse nome no Google": somebody has to see which name.
+    if words.plain.first().is_some_and(|w| matches!(w.as_str(), "esse" | "essa" | "este" | "esta" | "aquele" | "aquela" | "aquilo" | "isto" | "disso" | "desse" | "dessa")) {
+        return None;
+    }
     (!words.plain.is_empty() && !words.has_next_step() && !(1..words.plain.len()).any(|i| words.requirement_at(i)) && !matches!(words.plain().as_str(), "isso" | "algo" | "um video" | "uma musica" | "musica" | "video"))
         .then(|| words.spoken())
 }
@@ -787,6 +816,9 @@ fn shortcut(plain: &str) -> Option<&'static str> {
         .find_map(|v| plain.strip_prefix(v).filter(|r| r.is_empty() || r.starts_with(' ')).map(|r| (*v, r)));
     if let Some((verb, rest)) = scroll {
         let mut rest = rest.trim().to_owned();
+        for page in [" da pagina", " do site", " desta pagina", " dessa pagina"] {
+            if let Some(short) = rest.strip_suffix(page) { rest = short.to_owned(); }
+        }
         for noise in ["a pagina", "a tela", "essa pagina", "esta pagina", "para baixo", "pra baixo", "para cima", "pra cima"] {
             rest = rest.replace(noise, " ");
         }
@@ -799,10 +831,10 @@ fn shortcut(plain: &str) -> Option<&'static str> {
         return Some(match (up, amount.as_str()) {
             (false, "" | "mais") => "scroll down",
             (false, "um pouco" | "um pouquinho" | "mais um pouco") => "scroll down a bit",
-            (false, "tudo" | "bastante" | "muito" | "ate o final" | "ate o fim") => "scroll to bottom",
+            (false, "tudo" | "bastante" | "muito" | "ate o final" | "ate o fim" | "ate embaixo" | "ate la embaixo" | "pro final" | "para o final" | "pro fim" | "para o fim") => "scroll to bottom",
             (true, "" | "mais") => "scroll up",
             (true, "um pouco" | "um pouquinho" | "mais um pouco") => "scroll up a bit",
-            (true, "tudo" | "bastante" | "muito" | "ate o topo" | "ate o comeco" | "ate o inicio") => "scroll to top",
+            (true, "tudo" | "bastante" | "muito" | "ate o topo" | "ate o comeco" | "ate o inicio" | "pro topo" | "para o topo" | "ao topo" | "pro comeco" | "para o comeco" | "pro inicio" | "para o inicio") => "scroll to top",
             _ => return None,
         });
     }
@@ -812,10 +844,14 @@ fn shortcut(plain: &str) -> Option<&'static str> {
     {
         return Some(if way.ends_with("baixo") || way == "descendo" { "scroll down" } else { "scroll up" });
     }
+    // Without "da página" it is the page that a site calls "Início".
+    if let Some("volta para o inicio" | "volta pro inicio" | "vai para o inicio" | "vai pro inicio" | "volta para o comeco" | "volta pro comeco" | "vai para o comeco" | "vai pro comeco" | "volta ao inicio" | "volta ao topo") = plain.strip_suffix(" da pagina") {
+        return Some("scroll to top");
+    }
     let plain = plain.strip_suffix(" da pagina").unwrap_or(plain);
     // "Pausa o vídeo do YouTube". The recognizer also leaves out articles: "pause vídeo YouTube".
     let plain = [" do youtube", " no youtube", " youtube", " do spotify", " no spotify"].iter().find_map(|s| plain.strip_suffix(s))
-        .filter(|p| ["pausa", "pause", "continua", "despausa", "da play", "de play", "pula", "pule", "proxim", "muta", "desmuta"].iter().any(|v| p.starts_with(v))).unwrap_or(plain);
+        .filter(|p| ["pausa", "pause", "para a ", "para o ", "pare a ", "pare o ", "da pause", "de pause", "continua", "despausa", "da play", "de play", "pula", "pule", "proxim", "muta", "desmuta"].iter().any(|v| p.starts_with(v))).unwrap_or(plain);
     Some(match plain {
         "minimiza tudo" | "minimize tudo" | "minimiza todas as janelas" | "minimize todas as janelas" | "mostra a area de trabalho"
         | "mostre a area de trabalho" | "vai para a area de trabalho" => "show desktop",
@@ -834,7 +870,8 @@ fn shortcut(plain: &str) -> Option<&'static str> {
         "zoom normal" | "zoom padrao" | "volta o zoom" | "volta o zoom ao normal" | "zoom em cem" | "zoom em 100" | "reseta o zoom" | "tamanho normal" => "reset zoom",
         "imprime" | "imprima" | "imprime a pagina" | "imprime essa pagina" | "imprime isso" => "print page",
         "abre o gerenciador de tarefas" | "abra o gerenciador de tarefas" | "gerenciador de tarefas" => "open task manager",
-        "abre uma aba anonima" | "abra uma aba anonima" | "nova aba anonima" | "aba anonima" | "abre uma janela anonima" | "abra uma janela anonima" | "nova janela anonima" => "open incognito",
+        "abre uma aba anonima" | "abra uma aba anonima" | "nova aba anonima" | "aba anonima" | "abre uma janela anonima" | "abra uma janela anonima" | "nova janela anonima"
+        | "abre uma guia anonima" | "abra uma guia anonima" | "nova guia anonima" | "guia anonima" | "abre o modo anonimo" | "abra o modo anonimo" => "open incognito",
         "aumenta um pouco o volume" | "aumenta um pouco o som" | "aumenta o volume um pouco" | "aumenta o som um pouco" | "um pouco mais alto" | "aumenta so um pouco" => "raise the volume a bit",
         "diminui um pouco o volume" | "diminui um pouco o som" | "abaixa um pouco o volume" | "abaixa um pouco o som" | "diminui o volume um pouco" | "abaixa o volume um pouco"
         | "abaixa o som um pouco" | "um pouco mais baixo" => "lower the volume a bit",
@@ -847,10 +884,11 @@ fn shortcut(plain: &str) -> Option<&'static str> {
         | "atualiza essa pagina" | "atualiza" | "recarrega" => "refresh page",
         "fecha a aba" | "feche a aba" | "fecha essa aba" | "feche essa aba" | "fecha esta aba" | "feche esta aba"
         | "fecha a aba atual" | "feche a aba atual" => "close tab",
-        "nova aba" | "abre uma nova aba" | "abra uma nova aba" | "abre uma aba nova" | "abra uma aba nova"
+        "nova guia" | "abre uma nova guia" | "abra uma nova guia" | "abre uma guia nova" | "abre outra guia" | "abre uma aba" | "nova aba" | "abre uma nova aba" | "abra uma nova aba" | "abre uma aba nova" | "abra uma aba nova"
         | "abre outra aba" | "abra outra aba" => "new tab",
-        "proxima aba" | "vai para a proxima aba" | "va para a proxima aba" | "vai pra proxima aba" => "next tab",
-        "aba anterior" | "volta para a aba anterior" | "volte para a aba anterior" | "vai para a aba anterior"
+        "proxima aba" | "vai para a proxima aba" | "va para a proxima aba" | "vai pra proxima aba" | "passa para a proxima aba" | "passa pra proxima aba" | "muda para a proxima aba" | "muda pra proxima aba"
+        | "proxima guia" | "troca de aba" | "muda de aba" | "troca a aba" | "muda a aba" => "next tab",
+        "passa para a aba anterior" | "passa pra aba anterior" | "muda para a aba anterior" | "vai pra aba anterior" | "volta uma aba" | "volta a aba" | "guia anterior" | "aba anterior" | "volta para a aba anterior" | "volte para a aba anterior" | "vai para a aba anterior"
         | "volta pra aba anterior" => "previous tab",
         "reabre a aba" | "reabra a aba" | "reabre a ultima aba" | "abre a aba que eu fechei"
         | "abre a ultima aba fechada" => "reopen tab",
@@ -866,8 +904,14 @@ fn shortcut(plain: &str) -> Option<&'static str> {
         "salva" | "salve" | "salva isso" | "salva o arquivo" | "salve o arquivo" => "save",
         "aumenta o zoom" | "aumente o zoom" | "da zoom" | "mais zoom" => "zoom in",
         "diminui o zoom" | "diminua o zoom" | "tira o zoom" | "menos zoom" => "zoom out",
-        "aperta enter" | "aperte enter" | "da enter" | "aperta o enter" => "press enter",
-        "aperta esc" | "aperte esc" | "aperta escape" => "press escape",
+        "aperta enter" | "aperte enter" | "da enter" | "de enter" | "da um enter" | "de um enter" | "aperta o enter" | "enter" => "press enter",
+        "aperta esc" | "aperte esc" | "aperta escape" | "aperta o esc" | "da esc" | "da um esc" => "press escape",
+        "da f5" | "da um f5" => "refresh page",
+        // "Iniciar" is read as the verb.
+        "abre o menu inicia" | "abra o menu inicia" | "abre o inicia" | "menu inicia" | "aperta o botao do windows" | "aperta a tecla windows" | "aperta a tecla do windows" | "aperta o windows" => "open start menu",
+        "copia tudo" | "copie tudo" | "seleciona e copia tudo" | "copia o texto todo" | "copia todo o texto" => "copy all",
+        "que musica e essa" | "que musica e esta" | "que musica esta tocando" | "que musica ta tocando" | "qual e essa musica" | "qual e a musica" | "qual o nome dessa musica" | "qual e o nome dessa musica"
+        | "qual o nome da musica" | "o que esta tocando" | "o que ta tocando" => "what is playing",
         "aumenta o volume" | "aumente o volume" | "aumenta o som" | "aumente o som" | "mais alto"
         | "aumenta o volume do computador" | "aumente o volume do computador" => "raise the volume",
         "diminui o volume" | "diminua o volume" | "abaixa o volume" | "abaixe o volume" | "abaixa o som" | "abaixe o som"
@@ -880,12 +924,15 @@ fn shortcut(plain: &str) -> Option<&'static str> {
         | "maximize essa janela" => "maximize window",
         "tira um print" | "tire um print" | "tira print" | "tira um print da tela" | "tire um print da tela" | "tira print da tela" | "tira um print disso" | "tira um print dessa tela"
         | "tira uma captura de tela" | "tire uma captura de tela" | "tira uma foto da tela" | "tire uma foto da tela" | "da um print" | "da um print na tela" | "print da tela" => "take a screenshot",
-        "pausa video" | "pause video" | "pausa musica" | "pause musica" => "pause video",
-        "pausa" | "pause" | "pausa o video" | "pause o video" | "pausa a musica" | "pause a musica" => "pause video",
-        "da play" | "de play" | "continua o video" | "continue o video" | "despausa" | "continua a musica"
-        | "continue a musica" | "volta o video" => "play video",
-        "muta" | "mute" | "tira o som" | "tire o som" | "muta o video" => "mute",
-        "desmuta" | "desmute" | "volta o som" | "liga o som" => "unmute",
+        "pausa" | "pause" | "pausa isso" | "da pause" | "de pause" | "da um pause" | "coloca no pause" | "bota no pause" => "pause it",
+        "pausa video" | "pause video" | "pausa o video" | "pause o video" | "pausa esse video" | "pausa este video" | "para o video" | "pare o video" | "para esse video" | "da pause no video"
+        | "pausa o filme" | "pausa a serie" | "pausa o episodio" => "pause video",
+        "pausa musica" | "pause musica" | "pausa a musica" | "pause a musica" | "pausa essa musica" | "para a musica" | "pare a musica" | "para essa musica" | "pare essa musica" | "da pause na musica" => "pause music",
+        "da play" | "de play" | "despausa" | "tira do pause" | "da o play" | "aperta o play" | "aperta play" => "play it",
+        "continua o video" | "continue o video" | "volta o video" | "despausa o video" | "da play no video" | "continua o filme" | "continua o episodio" => "play video",
+        "continua a musica" | "continue a musica" | "despausa a musica" | "da play na musica" | "volta a tocar" | "volta a tocar a musica" => "play music",
+        "muta" | "mute" | "tira o som" | "tire o som" | "muta o video" | "silencia" | "silencie" | "silencia o video" | "deixa no mudo" | "coloca no mudo" | "bota no mudo" | "poe no mudo" | "mudo" | "corta o som" | "desliga o som" => "mute",
+        "desmuta" | "desmute" | "volta o som" | "liga o som" | "tira do mudo" | "tire do mudo" | "volta com o som" | "ativa o som" => "unmute",
         "tela cheia" | "coloca em tela cheia" | "coloque em tela cheia" | "bota em tela cheia" => "fullscreen",
         "sai da tela cheia" | "saia da tela cheia" | "tira da tela cheia" => "exit fullscreen",
         "proximo video" | "pula o video" | "pule o video" | "passa o video" => "next video",
@@ -1046,6 +1093,29 @@ mod tests {
             ("Onde está o relatório?", "where is relatório"),
         ] {
             assert_eq!(canonical(spoken).as_deref(), Some(english), "{spoken}");
+        }
+    }
+
+    /// Said in many ways, and each of them asked the model.
+    #[test]
+    fn the_same_request_in_other_words() {
+        for (spoken, english) in [
+            ("Quero abrir o YouTube", "open youtube"), ("Eu queria pesquisar gatos no YouTube", "search youtube for gatos"), ("Vamos abrir o Discord", "open discord"),
+            ("Bota no YouTube", "open youtube"), ("Põe a Netflix aí", "open netflix"), ("Joga no Google como fazer pão", "search google for como fazer pão"),
+            ("Sobe pro topo", "scroll to top"), ("Volta para o início da página", "scroll to top"), ("Desce até o final da página", "scroll to bottom"),
+            ("Passa pra próxima aba", "next tab"), ("Abre uma guia anônima", "open incognito"), ("Dá um enter", "press enter"), ("Abre o menu iniciar", "open start menu"),
+            ("Para a música", "pause music"), ("Para o vídeo do YouTube", "pause video"), ("Dá pause", "pause it"), ("Dá play", "play it"), ("Silencia", "mute"), ("Tira do mudo", "unmute"),
+            ("Que música é essa?", "what is playing"), ("Copia tudo", "copy all"), ("Abre a lixeira", "open recycle bin"), ("Abre o painel de controle", "open control panel"),
+        ] {
+            assert_eq!(canonical(spoken).as_deref(), Some(english), "{spoken}");
+        }
+        // Close to these, and something else.
+        for spoken in [
+            "Quero um YouTube novo", "Não quero abrir o YouTube", "Bota no YouTube aquele vídeo do João", "Para a aula de amanhã", "Para o vídeo da festa ficar bom", "Volta para o início",
+            "Copia tudo e cola no Word", "Que música é boa para dormir", "Põe a mesa", "Quero ver", "Bota o x", "Pesquisa esse nome no Google",
+        ] {
+            let got = canonical(spoken).unwrap_or_default();
+            assert!(got.is_empty() || got == "go back to início", "{spoken}: {got}");
         }
     }
 
