@@ -250,6 +250,7 @@ impl AgentHarness {
         let mut looked = looked_like.filter(|_| unseen && known.is_some_and(|k| aim.is_some_and(|a| !crate::pace::is_there(k, a, false))));
         loop {
             let snap = fresh.as_deref().or(known.filter(|_| !unseen));
+            eprintln!("    [WAIT] {} ms, fresh {}, near {:?}, helped {helped}, new {:?}", begun.elapsed().as_millis(), fresh.is_some(), near, fresh.as_deref().zip(pressed).map(|(s, p)| buadive_uia::view::fresh(s, &p.before).iter().map(|n| format!("{} {}", n.role, n.name)).collect::<Vec<_>>()));
             // A page that is still loading may only have something with a similar name.
             let sure = opened && begun.elapsed() < std::time::Duration::from_millis(1500);
             let kept = promise.is_none_or(|p| snap.is_some_and(|s| crate::pace::shows(s, p)
@@ -267,7 +268,9 @@ impl AgentHarness {
                 }
                 if !helped && begun.elapsed() >= crate::pace::OPENS_WITHIN {
                     helped = true;
-                    self.open_another_way(pressed, snap).await;
+                    let t = Instant::now();
+                    let did = self.open_another_way(pressed, snap).await;
+                    eprintln!("    [WAIT] another way {did} in {} ms", t.elapsed().as_millis());
                 }
             }
             let alike = kept && !opened && begun.elapsed() >= crate::pace::ALIKE_AFTER && aim.zip(snap).is_some_and(|(a, s)| crate::pace::alike(s, a).is_some());
@@ -293,6 +296,7 @@ impl AgentHarness {
                 } => {}
             }
             looked = buadive_cursor::front_app_window().and_then(buadive_cursor::ScreenPrint::capture);
+            eprintln!("    [WAIT] reads at {} ms", begun.elapsed().as_millis());
             match self.executor.read().await {
                 Some(now) => fresh = Some(Box::new(now)),
                 None if begun.elapsed() >= patience => return Watched::Missing(promise.or(aim).unwrap_or_default().to_string(), None),
