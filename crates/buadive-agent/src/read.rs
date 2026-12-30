@@ -63,9 +63,10 @@ pub(crate) fn place(texts: &[String], what: &str) -> Option<usize> {
         let with = (0..split.len()).filter(|i| has(*i, w)).count();
         if with == 0 { 0.0 } else { (1.0 + split.len() as f32 / with as f32).ln() }
     }).collect();
-    // Half of what was asked for has to be there, by weight of the words that the page knows.
+    // More than half of what was asked for has to be there: "projetos irmãos" is not any
+    // "projetos". Then somebody has to read it who knows other words for the same.
     let known = rare.iter().filter(|r| **r > 0.0).count();
-    if known * 2 < asked.len() || known == 0 { return None; }
+    if known * 2 <= asked.len() { return None; }
     let exact = words(what).join(" ");
     let near = |i: usize, w: &str| (i.saturating_sub(1)..(i + 4).min(split.len())).any(|j| j != i && has(j, w));
     let score = |i: usize| -> f32 {
@@ -263,6 +264,7 @@ mod tests {
         assert_eq!(place(&texts, "garantia"), Some(7));
         assert_eq!(place(&texts, "frete para o interior"), Some(9));
         assert_eq!(place(&texts, "a devolução"), Some(7));
+        assert_eq!(place(&texts, "garantia vitalícia"), None, "half of it is not it");
         assert_eq!(place(&texts, "parcelamento no cartão"), None);
         assert_eq!(place(&[], "preço"), None);
     }

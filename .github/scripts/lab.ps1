@@ -60,7 +60,7 @@ if ($what -match "words|all") {
   Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
   Start-Process $edge -ArgumentList "https://example.com", "--no-first-run", "--window-position=0,0", "--window-size=1000,720"
   Start-Sleep 14
-  foreach ($g in "Abre o Wi-Fi", "Abre as configurações de Bluetooth", "Abre as configurações de som", "Abre a central de notificações", "Aperta esc", "Fecha as configurações", "Tira um print dessa janela", "Salva nos favoritos", "Me avisa em 2 minutos pra testar", "Desliga o computador", "Coloca o Edge na esquerda", "Abre a Wikipédia", "Vai na parte que fala de projetos irmãos", "Qual é o artigo em destaque?") {
+  foreach ($g in "Duplica a aba", "Abre a Wikipédia", "Copia o link da página", "Mostra todas as janelas", "Aperta esc", "Abre os emojis", "Aperta esc", "Abre o histórico da área de transferência", "Aperta esc", "Vai na parte que fala de projetos irmãos", "Abre a pasta de documentos", "Cria uma pasta nova", "Abre o bloco de notas", "Escreve bom dia pessoal", "Apaga a última palavra", "Pula uma linha", "Escreve segunda linha", "Apaga essa linha") {
     Ask $g; Start-Sleep 3; State $g
   }
 }
