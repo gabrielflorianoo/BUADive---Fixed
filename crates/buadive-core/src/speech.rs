@@ -431,7 +431,36 @@ pub fn fix_names(text: &str) -> String {
             }
         }
     }
+    spell_ia(&mut out);
     out.join(" ")
+}
+
+/// "IA" is heard as "a A", "um a" or "i a": "eu conversando com um a" is about an AI, and as it
+/// ends in an article it also looked like a sentence that was not finished.
+fn spell_ia(words: &mut Vec<String>) {
+    const BEFORE: &[&str] = &["a", "um", "uma", "da", "na", "pela", "essa", "esta", "minha", "sua", "nossa"];
+    let mut i = 1;
+    while i < words.len() {
+        let bare = |w: &str| w.trim_end_matches(['.', ',', '!', '?']).to_string();
+        let before = fold(&words[i - 1].to_lowercase());
+        let word = bare(&words[i]).to_lowercase();
+        let tail = words[i][bare(&words[i]).len()..].to_string();
+        // Only a finished sentence: while it is being said, "um a" may still become "um abraço".
+        let heard = word == "a" && !tail.is_empty() || word == "ia";
+        let split = word == "i" && words.get(i + 1).is_some_and(|next| bare(next).eq_ignore_ascii_case("a"));
+        if BEFORE.contains(&before.as_str()) && (heard || split) {
+            if split {
+                let next = words.remove(i + 1);
+                words[i] = format!("IA{}", &next[bare(&next).len()..]);
+            } else {
+                words[i] = format!("IA{tail}");
+            }
+            if before == "um" {
+                words[i - 1] = if words[i - 1].starts_with('U') { "Uma".into() } else { "uma".into() };
+            }
+        }
+        i += 1;
+    }
 }
 
 fn request(text: &str) -> Words {
@@ -1091,5 +1120,25 @@ mod english_names {
         for (heard, is) in [("clique no leitest", "clique no Latest"), ("clica no setins.", "clica no Settings."), ("abre as relises", "abre as Releases"), ("tomei leiteste hoje", "tomei leiteste hoje")] {
             assert_eq!(super::fix_names(heard), is);
         }
+    }
+}
+
+#[cfg(test)]
+mod ai_heard {
+    #[test]
+    fn ia_is_not_taken_for_two_articles() {
+        for (heard, is) in [
+            ("Mande, eu conversando com a A.", "Mande, eu conversando com a IA."),
+            ("eu conversando com um a.", "eu conversando com uma IA."),
+            ("pergunta pra essa ia o que ela acha", "pergunta pra essa IA o que ela acha"),
+            ("fala com a i a agora", "fala com a IA agora"),
+            ("eu ia sair", "eu ia sair"),
+            ("manda um a", "manda um a"),
+            ("a opção a.", "a opção a."),
+            ("um a um eles saíram", "um a um eles saíram"),
+        ] {
+            assert_eq!(super::fix_names(heard), is);
+        }
+        assert!(!crate::portuguese::is_unfinished(&super::fix_names("eu conversando com a A.")));
     }
 }

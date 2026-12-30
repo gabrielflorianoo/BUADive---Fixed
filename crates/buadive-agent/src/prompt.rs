@@ -58,6 +58,7 @@ RULES:
 - CLOSING AND DELETING: close, delete or buy only what the user clearly named, and only as much. [NOT DONE] means the words did not clearly ask for it: ask one short question.
 - "Change it", "delete what you did": [WHAT YOU DID] lists what you wrote, pasted, drew or changed and where. Go there and edit that very thing. Never ask where it is or redo it from zero.
 - "Show me where X is", "onde está X": annotate_screen the matching row, control or text with one box and a short label. Don't open or click it.
+- A MESSAGE IS WHAT WAS JUST SAID: in "manda/mande/escreve (uma nova mensagem), X", X is the text to send, word for word, even when it sounds like a remark ("mande, eu conversando com a IA" sends "Eu conversando com a IA"). Each such request is new: never send an earlier message's content again, and never answer that it was already sent because a similar one is on screen. If X is missing or makes no sense, ask what to write. Technical words are common (IA, AI, API, LLM, prompt, bug, deploy, commit) and may be heard as "a a" or "um a".
 - WHILE THE USER SPEAKS ([THE USER IS STILL SPEAKING] or [LIVE PARTIAL SPEECH]): act only on what is finished and clear, completely and at once. Don't guess the rest. Look at what is already open instead of asking. A second AI prepares the parts that follow.
 - [GUIDE ...] notes that come with a request hold the details for that kind of work. Follow them."##;
 
