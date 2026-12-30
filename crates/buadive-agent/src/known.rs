@@ -58,7 +58,8 @@ fn side(ask: &str) -> Option<(&'static str, Vec<String>)> {
 pub(crate) fn placed(ask: &str, windows: &[WindowInfo], area: impl Fn(isize) -> Option<(i32, i32, i32, i32)>) -> Option<bool> {
     if parts(ask).iter().filter(|p| p.asks).count() > 1 { return None; }
     let (keys, name) = side(ask)?;
-    let w = windows.iter().find(|w| w.is_foreground && !is_self_window(w)).filter(|w| is_program(&name.join(" "), &w.process_name) || titled(&w.title, &name))?;
+    // Windows may offer the other windows for the free half meanwhile, and that offer is in front.
+    let w = windows.iter().find(|w| !is_self_window(w) && (is_program(&name.join(" "), &w.process_name) || titled(&w.title, &name)))?;
     let (left, _, right, _) = area(w.hwnd)?;
     // A window has a border that can't be seen, and the user may have chosen a third instead of a half.
     let near = |a: i32, b: i32| (a - b).abs() <= 16;
@@ -129,7 +130,9 @@ pub(crate) fn plan(whole: &str, windows: &[WindowInfo], front: Option<&UiSnapsho
     };
     if let Some((keys, name)) = side(ask) {
         let w = program(&name).or_else(|| only(&|w| titled(&w.title, &name)))?;
-        return Some(write(vec![step("window_control", json!({"action": "focus", "title": called(w)?})), step("hotkey", json!({"keys": keys}))], "Pronto."));
+        let mut steps = vec![step("hotkey", json!({"keys": keys}))];
+        if !w.is_foreground { steps.insert(0, step("window_control", json!({"action": "focus", "title": called(w)?}))); }
+        return Some(write(steps, "Pronto."));
     }
     if let Some(w) = unsaved(ask).filter(|_| speaks_of_closing(ask)).and_then(|name| program(&name)).filter(|w| !is_browser_process(&w.process_name)) {
         return Some(write(vec![
@@ -270,9 +273,11 @@ mod tests {
         assert!(p.contains("discord.exe") && p.contains("win+left"), "{p}");
         assert!(plan("Joga o bloco de notas para a direita", &open(), None).unwrap().contains("win+right"));
         assert!(plan("bota o navegador do lado direito", &open(), None).unwrap().contains("brave.exe"));
+        let mut front = open();
+        front[2].is_foreground = true;
+        assert!(!plan("Coloca o Discord na esquerda", &front, None).unwrap().contains("focus"));
         let area = |_| Some((0, 0, 1000, 700));
         let mut now = open();
-        now[2].is_foreground = true;
         assert_eq!(placed("Coloca o Discord na esquerda", &now, area), Some(false), "it fills the screen");
         now[2].rect = Rect { left: -7, top: 0, right: 507, bottom: 707 };
         assert_eq!((placed("Coloca o Discord na esquerda", &now, area), placed("Coloca o Discord na direita", &now, area)), (Some(true), Some(false)));

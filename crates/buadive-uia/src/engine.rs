@@ -173,6 +173,9 @@ pub struct UiaEngine {
     tx: mpsc::Sender<UiaCommand>,
     /// How often the numbers "e1", "e2" were given out anew.
     readings: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// How long all readings took together, in milliseconds.
+    spent: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    alone: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl UiaEngine {
@@ -426,7 +429,7 @@ impl UiaEngine {
             .recv()
             .map_err(|_| anyhow!("UIA worker failed during startup"))??;
 
-        Ok(Self { tx, readings: Default::default() })
+        Ok(Self { tx, readings: Default::default(), spent: Default::default(), alone: Default::default() })
     }
 
     async fn await_reply<T>(
@@ -544,7 +547,25 @@ impl UiaEngine {
                 reply: tx,
             })
             .map_err(|_| anyhow!("UIA worker disconnected"))?;
-        Self::await_reply(rx, "snapshot_foreground", Duration::from_millis(4500)).await
+        let begun = Instant::now();
+        let read = Self::await_reply(rx, "snapshot_foreground", Duration::from_millis(4500)).await;
+        if !observe_only { self.spent.fetch_add(begun.elapsed().as_millis() as u64, std::sync::atomic::Ordering::SeqCst); }
+        read
+    }
+
+    /// Readings so far, and the milliseconds they took with the time spent waiting for others.
+    pub fn effort(&self) -> (u64, u64) {
+        (self.readings(), self.spent.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// Every program is read through one thread, so a reading by the watcher holds up the agent's
+    /// own. While the agent looks for itself, the watcher only tells that something moved.
+    pub fn read_alone(&self, alone: bool) {
+        self.alone.store(alone, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(crate) fn is_read_alone(&self) -> bool {
+        self.alone.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The numbers of the elements in a list are only good until the next one is read.
@@ -979,7 +1000,12 @@ fn capture_window_snapshot(
     }
     let missing_composer =
         !nodes.iter().any(|n| matches!(n.role.as_str(), "edit" | "combo"));
-    if hit_scan_cap || (missing_composer && is_browser_process(&win_info.process_name)) {
+    // A page without any field is not searched for one again with every reading.
+    thread_local! {
+        static NO_FIELD: std::cell::RefCell<Option<(isize, String, Instant)>> = const { std::cell::RefCell::new(None) };
+    }
+    let none_there = NO_FIELD.with_borrow(|n| n.as_ref().is_some_and(|(h, t, at)| *h == win_info.hwnd && *t == win_info.title && at.elapsed() < Duration::from_secs(4)));
+    if hit_scan_cap || (missing_composer && !none_there && is_browser_process(&win_info.process_name)) {
         if let Ok(cond) = build_roles_condition(automation, &["edit", "combo"]) {
             if let Ok(editors) = unsafe { root.FindAllBuildCache(TreeScope_Subtree, &cond, cache_req) } {
                 let elen = unsafe { editors.Length().unwrap_or(0) }.min(32);
@@ -997,6 +1023,9 @@ fn capture_window_snapshot(
                             idx += 1;
                         }
                     }
+                }
+                if elen == 0 {
+                    NO_FIELD.set(Some((win_info.hwnd, win_info.title.clone(), Instant::now())));
                 }
             }
         }

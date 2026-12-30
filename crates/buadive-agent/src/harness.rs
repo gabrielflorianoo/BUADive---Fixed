@@ -725,6 +725,10 @@ impl AgentHarness {
                 format!("Started ({} · {}){}", cfg.provider.short_name(), cfg.model, input.quiet_ms.map(|ms| format!(", {ms} ms after the last word")).unwrap_or_default()), format!("Goal: {}", input.text))
         };
         self.traces.push_event(&run_id, event);
+        // A provider that keeps its own session needs to be told what changed. With an own key every
+        // question has the new list, and the program notices by itself when the page moves.
+        self.executor.uia.read_alone(cfg.provider.is_byok());
+        let effort = self.executor.uia.effort();
 
         // Capture initial foreground (or pinned sandbox) UIA DOM (reusing fresh SessionPreparer cache!)
         // Race against `hub.cancelled()` so pressing Stop during a heavy browser UIA scan aborts in <1ms!
@@ -4654,7 +4658,10 @@ impl AgentHarness {
         // Publish only after both status and total duration are committed, so a
         // local task shorter than a UI frame cannot leave the UI showing Running.
         self.traces.push_event(&run_id, TraceEvent::new(offset + steps_taken,
-            TraceEventKind::StatusUpdate, "Ready", "").with_duration(total_ms));
+            TraceEventKind::StatusUpdate, "Ready", {
+                let (n, ms) = self.executor.uia.effort();
+                format!("Read the screen {} times in {} ms.", n - effort.0, ms - effort.1)
+            }).with_duration(total_ms));
 
         if provider_blocked {
             used_provider = false;
