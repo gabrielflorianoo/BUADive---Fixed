@@ -73,6 +73,11 @@ pub fn parts(text: &str) -> Vec<Part> {
     let slice = |from: usize, to: usize| words.slice(from, to);
     let mut starts = vec![0];
     let mut skip_to = 0;
+    let word = |i: usize| words.plain.get(i).map(String::as_str).unwrap_or_default();
+    // "E aí", "em seguida".
+    let joins = |i: usize| JOINERS.contains(&word(i)) || word(i) == "em" && word(i + 1) == "seguida" || word(i) == "seguida" && i > 0 && word(i - 1) == "em";
+    // "E aí você entra no servidor".
+    let you = |i: usize| matches!(word(i), "voce" | "tu" | "ce");
     for i in 1..spoken.len() {
         if i < skip_to {
             continue;
@@ -80,8 +85,12 @@ pub fn parts(text: &str) -> Vec<Part> {
         let before = spoken[i - 1];
         let rest = slice(i, words.plain.len());
         let sentence = before.ends_with(['.', '?', '!', '…']);
-        let start = if JOINERS.contains(&words.plain[i].as_str()) {
-            let next = i + words.plain[i..].iter().take_while(|w| JOINERS.contains(&w.as_str())).count();
+        let start = if joins(i) {
+            let mut next = i;
+            while joins(next) { next += 1; }
+            // Words to be written are not orders: "escreve que eu saí e você entra depois".
+            let told = (starts[starts.len() - 1]..i).any(|k| matches!(word(k), "dizendo" | "falando" | "escreve" | "escreva" | "digita" | "digite" | "manda" | "mande" | "envia" | "envie"));
+            if !told && you(next) { next += 1; }
             let follows = next < words.plain.len() && {
                 let after = slice(next, words.plain.len());
                 order(&after) && !NOUNS_TOO.contains(&after.plain[0].as_str()) || question(&after) && (sentence || after.plain[0] == "me")
@@ -101,7 +110,7 @@ pub fn parts(text: &str) -> Vec<Part> {
     for (n, &from) in starts.iter().enumerate() {
         // The joiner between two parts belongs to neither.
         let mut to = starts.get(n + 1).copied().unwrap_or(spoken.len());
-        while to > from + 1 && JOINERS.contains(&words.plain[to - 1].as_str()) {
+        while to > from + 1 && (joins(to - 1) || you(to - 1) && to >= 2 && joins(to - 2)) {
             to -= 1;
         }
         let part = slice(from, to);
@@ -1004,5 +1013,19 @@ mod tests {
         assert!(names_window("feche essa janela", "Qualquer", "x.exe"));
         assert!(names_window("Fecha a lixeira", "Recycle Bin - File Explorer", "explorer.exe") && names_window("Fecha as configurações", "Settings", "ApplicationFrameHost.exe"));
         assert!(!names_window("Fecha a lixeira", "Downloads - File Explorer", "explorer.exe"));
+    }
+}
+
+#[cfg(test)]
+mod live_splitting {
+    #[test]
+    fn people_join_orders_in_many_ways() {
+        let split = |t: &str| super::parts(t).into_iter().map(|p| p.text).collect::<Vec<_>>();
+        assert_eq!(split("Jarvis eu preciso que você abra o Discord e aí você entra no servidor do trabalho"), ["Jarvis eu preciso que você abra o Discord", "entra no servidor do trabalho"]);
+        assert_eq!(split("Abre o Discord em seguida abre o Paint"), ["Abre o Discord", "abre o Paint"]);
+        assert_eq!(split("Abre o Discord daí abre o Paint").len(), 2);
+        // What is to be written stays whole, and "pra você" keeps its "você".
+        assert_eq!(split("Escreve que eu cheguei e você entra depois").len(), 1);
+        assert_eq!(split("Manda isso pra você e abre o Paint"), ["Manda isso pra você", "abre o Paint"]);
     }
 }

@@ -975,6 +975,9 @@ struct Opening {
     instant: Vec<String>,
     /// Parts, counted from the start, that the agent was told to get ready for.
     drafted: usize,
+    /// How long the part was when it was last drafted, and how often that happened.
+    drafted_words: usize,
+    drafts: u8,
 }
 
 impl Opening {
@@ -1101,13 +1104,18 @@ impl Opening {
         let parts = speech::parts(text);
         let index = parts.len().checked_sub(1)?;
         let open = &parts[index];
-        let waits = index >= self.drafted && index >= self.parts_sent && index <= self.parts_sent.max(self.sent);
-        if !waits || !open.asks || open.text.split_whitespace().count() < 4 || canonical(&open.text).is_some()
+        let length = open.text.split_whitespace().count();
+        // Again once much more was said about the same part.
+        let grown = index + 1 == self.drafted && length >= self.drafted_words + 4;
+        let waits = (index >= self.drafted || grown) && self.drafts < 4 && index >= self.parts_sent && index <= self.parts_sent.max(self.sent);
+        if !waits || !open.asks || length < 4 || canonical(&open.text).is_some()
+            // "Eu preciso que" says nothing yet.
+            || length <= 6 && open.text.split_whitespace().last().is_some_and(|w| ["que", "você", "voce"].contains(&w.to_lowercase().as_str()))
             || is_fragment(&open.text) || speech::closing(&open.text).is_some()
         {
             return None;
         }
-        self.drafted = index + 1;
+        (self.drafted, self.drafted_words, self.drafts) = (index + 1, length, self.drafts + 1);
         let so_far = speech::join_parts(parts.iter().map(|p| p.text.as_str()));
         Some(SteerEvent::draft(open.text.clone(), so_far, index))
     }
@@ -1166,7 +1174,7 @@ fn a_long_request_is_prepared_before_it_ends() {
     let event = o.draft(said, 3 * second).expect("a draft");
     assert_eq!((event.signal, event.revision), (buadive_core::SteerSignal::Draft, 0));
     assert!(o.draft(said, 4 * second).is_none(), "one per part");
-    for said in ["ontem eu fui na padaria com a minha mãe", "para de escrever o e-mail agora", "fecha a aba do youtube agora", "abre o bloco de notas"] {
+    for said in ["Jarvis eu preciso que", "ontem eu fui na padaria com a minha mãe", "para de escrever o e-mail agora", "fecha a aba do youtube agora", "abre o bloco de notas"] {
         assert!(Opening::default().draft(said, 4 * second).is_none(), "{said}");
     }
 }

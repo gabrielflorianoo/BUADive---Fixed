@@ -90,7 +90,7 @@ pub(crate) const NEXT_STEP: &[&str] = &[
     "acesse", "acessa", "vai", "va", "inicie", "inicia", "aumente", "aumenta", "diminua", "diminui", "abaixe", "abaixa", "pause", "pausa", "aperte", "aperta", "atualize", "atualiza", "bote", "bota",
 ];
 
-pub(crate) const JOINERS: &[&str] = &["e", "depois", "entao", "ai", "ja", "tambem"];
+pub(crate) const JOINERS: &[&str] = &["e", "depois", "entao", "ai", "dai", "ja", "tambem"];
 
 const BARE_VERBS: &[&str] = &[
     "pesquise", "pesquisa", "procure", "busque", "clique", "clica", "escreva", "digite", "digita", "mande", "abra", "abre", "selecione", "entra", "acesse", "acessa",

@@ -1551,7 +1551,7 @@ impl AgentHarness {
                         local_steps.push_back(ev.text);
                     }
                 // Words still being said are not part of the request yet. `Ears` keeps them.
-                } else if !matches!(ev.signal, SteerSignal::SpeechPause | SteerSignal::Draft) {
+                } else if !matches!(ev.signal, SteerSignal::SpeechPause | SteerSignal::Draft | SteerSignal::Part) {
                     if let Some(change) = agenda::route(&input, &ev) {
                         transition = Some(change);
                         continue 'planning;
@@ -1589,9 +1589,9 @@ impl AgentHarness {
 
             let speaking = input.signal == SteerSignal::FirstStep;
             let more_steps = speaking || local_steps.len() > 1;
-            let queued = local_steps.pop_front()
+            let queued = if thinking.is_some() { None } else { local_steps.pop_front() }
                 .and_then(|s| crate::local::follow_up(&s, more_steps, Some(&self.executor.apps)));
-            if queued.is_none() {
+            if queued.is_none() && thinking.is_none() {
                 // From here on the model sees the whole request and what is already done.
                 local_steps.clear();
             }
@@ -3162,7 +3162,13 @@ impl AgentHarness {
                             break None;
                         }
                         if let Ok(ev) = ev_res {
-                            if drafting && (ev.is_user_intent() || ev.signal == SteerSignal::Part) {
+                            // "Abra o Discord", heard while the model thinks. It is not said a second time.
+                            let early = ev.signal == SteerSignal::FirstStep && opened_while_speaking && self.runs_locally(&ev, &input);
+                            if early {
+                                local_steps.push_back(ev.text.clone());
+                                if !drafting { continue; }
+                            }
+                            if drafting && (early || ev.is_user_intent() || ev.signal == SteerSignal::Part) {
                                 // What the model was asked is out of date. Start again with all of it.
                                 (drafting, draft_asked, thinking, asked_for) = (false, false, None, None);
                                 if ev.is_user_intent() {

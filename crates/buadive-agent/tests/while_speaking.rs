@@ -208,6 +208,39 @@ async fn the_computer_goes_off_only_after_a_yes() {
     assert!(asked.lock().unwrap().len() <= models + 1, "the model has nothing to decide");
 }
 
+/// A command heard while the model gets ready for a long sentence runs at once, not at its end.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens Notepad"]
+async fn a_command_heard_while_the_model_thinks_runs_at_once() {
+    let (url, _) = server(["{\"tool\":\"listen\",\"args\":{}}"], "{}").await;
+    let desk = desk(&url, "early").await;
+    let mut events = desk.hub.subscribe();
+    let said = "Jarvis eu preciso que voce abra a pasta de documentos";
+    let draft = SteerEvent::draft(said, said, 0).in_session(9).in_utterance(1);
+    let hub = desk.hub.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        hub.send(SteerEvent::first_step("abre a pasta de documentos").in_session(9).in_utterance(1));
+        tokio::time::sleep(Duration::from_millis(5600)).await;
+        hub.send(SteerEvent::voice_final("Abre a pasta de documentos.", 5).in_session(9).in_utterance(1));
+    });
+    let begun = Instant::now();
+    // The folder has to be there long before the sentence is over at 6 s.
+    let watch = tokio::spawn(async move {
+        while begun.elapsed() < Duration::from_millis(4000) {
+            if uia().list_windows().await.unwrap_or_default().iter().any(|w| w.process_name.eq_ignore_ascii_case("explorer.exe") && w.title.contains("Documents")) { return Some(begun.elapsed()); }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        None
+    });
+    let out = desk.harness.run_with_events(draft, desk.cfg.clone(), None, None, &mut events).await.unwrap();
+    for e in &desk.traces.get_run(&out.run_id).unwrap().events { eprintln!("  {} | {}", e.title, e.content.chars().take(120).collect::<String>()); }
+    let seen = watch.await.unwrap();
+    eprintln!("[MEASURED] a folder asked for while the model thinks: {seen:?}");
+    assert!(seen.is_some(), "it waited for the end of the sentence: {}", out.summary);
+    std::process::Command::new("powershell").args(["-NoProfile", "-Command", "(New-Object -ComObject Shell.Application).Windows() | ForEach-Object { $_.Quit() }"]).status().ok();
+}
+
 /// After a longer pause the story is a sentence of its own, and still interrupts nothing.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "Opens Notepad"]
