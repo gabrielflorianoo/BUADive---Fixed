@@ -2282,6 +2282,9 @@ impl AgentHarness {
                 if let Some(ask) = wanted.as_ref().filter(|_| prepared.is_none() && known.as_ref() != wanted.as_ref() && !drafting && (thinking.is_some() || input.is_final)) {
                     let open = if crate::known::may_know(ask) { self.executor.uia.list_windows().await.unwrap_or_default() } else { Vec::new() };
                     prepared = crate::known::answer(ask, chrono::Local::now()).or_else(|| crate::known::plan(ask, &open, last_snap.as_ref()));
+                    if prepared.is_none() {
+                        prepared = crate::known::about_the_computer(ask).map(|say| serde_json::json!({"steps": [{"tool": "done", "args": {"summary": say}}]}).to_string());
+                    }
                     if prepared.is_none() && crate::known::asks_what_plays(ask) {
                         let title = tokio::task::spawn_blocking(buadive_cursor::media::title).await.ok().and_then(Result::ok);
                         prepared = title.map(crate::known::what_plays);

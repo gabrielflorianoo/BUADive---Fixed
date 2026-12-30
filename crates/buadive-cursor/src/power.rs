@@ -36,3 +36,25 @@ pub fn chime() {
         std::thread::sleep(std::time::Duration::from_millis(900));
     }
 }
+
+#[repr(C)]
+struct Status { line: u8, flag: u8, percent: u8, saver: u8, seconds: u32, full: u32 }
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetSystemPowerStatus(status: *mut Status) -> i32;
+    fn GetDiskFreeSpaceExW(folder: *const u16, free: *mut u64, total: *mut u64, all_free: *mut u64) -> i32;
+}
+
+/// The charge in percent and whether it is plugged in. `None` without a battery.
+pub fn battery() -> Option<(u8, bool)> {
+    let mut s = Status { line: 0, flag: 0, percent: 0, saver: 0, seconds: 0, full: 0 };
+    (unsafe { GetSystemPowerStatus(&mut s) } != 0 && s.flag & 128 == 0 && s.percent <= 100).then_some((s.percent, s.line == 1))
+}
+
+/// Free and whole space of the drive of Windows, in bytes.
+pub fn disk() -> Option<(u64, u64)> {
+    let drive: Vec<u16> = format!("{}\\", std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into())).encode_utf16().chain([0]).collect();
+    let (mut free, mut total, mut all) = (0, 0, 0);
+    (unsafe { GetDiskFreeSpaceExW(drive.as_ptr(), &mut free, &mut total, &mut all) } != 0).then_some((free, total))
+}

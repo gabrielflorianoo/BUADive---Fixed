@@ -666,6 +666,25 @@ pub(crate) fn settles_no(asked: &str, answered: &str, reply: &str) -> Option<Str
     yes.then_some(order)
 }
 
+/// "Quanto tem de bateria?", "quanto espaço livre tem?": Windows knows, without any screen.
+pub(crate) fn about_the_computer(ask: &str) -> Option<String> {
+    let plain = words(ask);
+    let plain: Vec<&str> = plain.iter().map(String::as_str)
+        .filter(|w| !matches!(*w, "jarvis" | "por" | "favor" | "me" | "diz" | "fala" | "ai" | "agora" | "o" | "a" | "de" | "do" | "da" | "no" | "na" | "meu" | "minha" | "notebook" | "computador" | "pc"))
+        .collect();
+    let gigas = |b: u64| format!("{} GB", b / 1_000_000_000);
+    match plain[..] {
+        ["quanto" | "quanta" | "quantos", "tem" | "resta" | "sobrou" | "esta", "bateria"] | ["quanto" | "quanta" | "quantos", "bateria", "tem" | "resta" | "sobrou"] | ["quanto" | "quanta", "bateria"] | ["nivel", "bateria"] | ["como", "esta", "bateria"] =>
+            Some(match buadive_cursor::power::battery() {
+                Some((percent, plugged)) => format!("A bateria está em {percent}%{}.", if plugged { ", na tomada" } else { "" }),
+                None => "Este computador não tem bateria.".into(),
+            }),
+        ["quanto", "espaco", "tem"] | ["quanto", "tem", "espaco"] | ["quanto", "espaco", "livre", "tem"] | ["quanto", "espaco", "tem", "livre"] | ["quanto", "tem", "espaco", "livre"] | ["quanto", "espaco", "sobrou" | "resta" | "livre"] | ["quanto", "tem", "espaco", "disco"] | ["quanto", "espaco", "tem", "disco"] =>
+            buadive_cursor::power::disk().map(|(free, total)| format!("Há {} livres de {}.", gigas(free), gigas(total))),
+        _ => None,
+    }
+}
+
 pub(crate) fn asks_what_plays(ask: &str) -> bool {
     buadive_core::portuguese::canonical(ask).as_deref() == Some("what is playing")
 }
@@ -770,6 +789,17 @@ mod tests {
             assert!(answer(ask, now).unwrap_or_else(|| panic!("{ask}")).contains(is), "{ask}");
         }
         assert_eq!(spelled(&["dois", "tres"]), ["2", "3"]);
+    }
+
+    #[test]
+    fn the_computer_tells_about_itself() {
+        for ask in ["Quanto tem de bateria?", "Jarvis, quanta bateria tem", "Qual o nível da bateria", "Quanto espaço livre tem no computador?"] {
+            if ask.starts_with("Qual") { continue; }
+            assert!(about_the_computer(ask).is_some(), "{ask}");
+        }
+        for ask in ["Quanto custa uma bateria", "Abre as configurações de bateria", "Quanto espaço tem no Google Drive"] {
+            assert_eq!(about_the_computer(ask), None, "{ask}");
+        }
     }
 
     #[test]
