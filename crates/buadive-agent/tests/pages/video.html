@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><title>HIT 0 ready</title>
+<style>body{margin:0;font:15px Segoe UI,sans-serif}#side{position:absolute;left:640px;top:20px}button{display:block;margin:8px;padding:8px 14px}</style>
+<canvas id="film" width="620" height="420"></canvas><div id="side"><button>Save</button><button>Share</button><button>Next film</button><p id="said"></p></div>
+<script>
+// A film that never stops, and buttons beside it.
+const film=document.getElementById('film').getContext('2d');
+(function play(){for(let i=0;i<60;i++){film.fillStyle=`hsl(${Math.random()*360},80%,${20+Math.random()*60}%)`;film.fillRect(Math.random()*600,Math.random()*400,30+Math.random()*160,30+Math.random()*120)}requestAnimationFrame(play)})();
+let hits=0;
+document.querySelectorAll('button').forEach(b=>b.onclick=()=>setTimeout(()=>{document.getElementById('said').textContent=b.textContent+' was pressed.';document.title='HIT '+(++hits)+' '+b.textContent.toLowerCase().split(' ')[0]},150));
+</script>

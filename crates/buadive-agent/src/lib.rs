@@ -1,4 +1,5 @@
 mod shapes;
+mod still;
 mod bot;
 mod search;
 mod agenda;
