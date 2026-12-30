@@ -4234,6 +4234,12 @@ pub(crate) fn enabled_button<'a>(snap: &'a UiSnapshot, alternatives: &str) -> Op
 
 /// Evaluates a semantic parsed-DOM watch condition against a live `UiSnapshot`.
 /// Returns `Some(reason)` the exact instant the condition triggers, or `None` to keep polling.
+/// "br.example.org/jobs/driver - Brave": a browser that has only the address to show so far.
+fn title_is_address(title: &str) -> bool {
+    let page = title.split(" - ").next().unwrap_or(title).trim();
+    !page.contains(char::is_whitespace) && page.contains('/') && page.contains('.')
+}
+
 fn eval_dom_watch_predicate(
     spec: &DomWatchSpec,
     snap: &UiSnapshot,
@@ -4244,7 +4250,9 @@ fn eval_dom_watch_predicate(
     }
     if let Some(ref needle) = spec.wait_for {
         for part in needle.split('|').map(str::trim).filter(|s| !s.is_empty()) {
-            if text_matches_needle(&snap.window.title, part) {
+            // While a page loads, its title is just the address, which holds the words of the
+            // request long before anything is there to see.
+            if !title_is_address(&snap.window.title) && text_matches_needle(&snap.window.title, part) {
                 return Some(format!("Window title now matches '{part}': \"{}\"", snap.window.title));
             }
         }
@@ -4345,6 +4353,13 @@ fn eval_dom_watch_predicate(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_title_that_is_only_the_address_does_not_end_a_wait() {
+        assert!(super::title_is_address("br.example.org/vagas-de-emprego-tratorista - Brave"));
+        assert!(!super::title_is_address("Vagas de tratorista - Example - Brave"));
+        assert!(!super::title_is_address("Inbox - mail.example.com - Brave"));
+    }
+
     /// Places from a real session with Windows 10 Paint, where "white" was the button "Color 2".
     #[test]
     fn colors_of_both_paints_are_found() {
