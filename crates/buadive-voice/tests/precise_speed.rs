@@ -147,5 +147,6 @@ fn an_order_after_a_no_is_heard_as_one() {
     }
     println!("[MEASURED] taken as an order after a \"não,\", of {}: {found:?}", orders.len());
     assert!(found["breath"] * 8 <= orders.len(), "\"não abre\" in one breath is no order");
+    // Whatever was not heard as an order for certain is still asked about or decided by the agent.
     for kind in ["pause 250", "pause 400", "pause 700"] { assert!(found[kind] * 10 >= orders.len() * 8, "{kind}"); }
 }

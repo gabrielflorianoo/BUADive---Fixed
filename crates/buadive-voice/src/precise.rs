@@ -72,20 +72,25 @@ impl PreciseEngine {
         )?;
         let (_, scores) = outputs[0].try_extract_tensor::<f32>()?;
         let mut text = decode(scores, &self.tokens, vocab);
-        if let Some(bare) = opening_no(&text).filter(|_| pause_after_no(scores, &self.tokens, pcm)) {
-            text.insert(bare, ',');
+        // The model writes "Não, fecha" for "não fecha" too, so only the sound counts.
+        if let Some((from, to)) = opening_no(&text) {
+            text.replace_range(from..to, if pause_after_no(scores, &self.tokens, pcm) { "," } else { "" });
         }
         Ok(vocab.repair_opening(&vocab.repair_names(&tidy(&text))))
     }
 }
 
-/// Where a "não" at the beginning ends, if nothing is written behind it and more follows.
-fn opening_no(text: &str) -> Option<usize> {
+/// Where the comma stands or would stand behind a "não" at the beginning, if more follows. Not a
+/// full stop, which the model writes only where a sentence ends.
+fn opening_no(text: &str) -> Option<(usize, usize)> {
     let mut words = text.split_whitespace().take(5).peekable();
     while let Some(word) = words.next() {
-        if matches!(word.to_lowercase().as_str(), "não" | "nao") {
-            words.peek()?;
-            return Some(word.as_ptr() as usize - text.as_ptr() as usize + word.len());
+        let bare = word.trim_end_matches([',', '?']);
+        if matches!(bare.to_lowercase().as_str(), "não" | "nao") {
+            // "Não, não, abre": the last one counts.
+            if words.peek()?.to_lowercase().trim_end_matches([',', '?']) == "não" { continue; }
+            let from = word.as_ptr() as usize - text.as_ptr() as usize;
+            return Some((from + bare.len(), from + word.len()));
         }
     }
     None
@@ -120,7 +125,9 @@ fn pause_after_no(scores: &[f32], tokens: &[String], pcm: &[f32]) -> bool {
             },
         }
     }
-    let Some(at) = words.iter().take(5).position(|(w, ..)| w.to_lowercase() == "não") else { return false };
+    // The comma is a letter of its own for the model, right behind the word.
+    for (word, ..) in &mut words { while word.ends_with([',', '?', '.']) { word.pop(); } }
+    let Some(at) = (0..words.len().min(5)).find(|i| words[*i].0.to_lowercase() == "não" && words.get(i + 1).is_some_and(|w| w.0.to_lowercase() != "não")) else { return false };
     let Some(next) = words.get(at + 1) else { return false };
     let sample = |row: usize| (row * pcm.len() / rows).min(pcm.len());
     let loud = |part: &[f32]| (part.iter().map(|s| s * s).sum::<f32>() / part.len().max(1) as f32).sqrt();
@@ -496,9 +503,11 @@ mod tests {
             let (scores, pcm) = said(rest);
             assert!(!pause_after_no(&scores, &tokens, &pcm), "{rest}");
         }
-        assert_eq!(opening_no("Não abre o"), Some(4));
-        assert_eq!(opening_no("Jarvis, não abre"), Some(12));
-        assert!(opening_no("Não, abre").is_none() && opening_no("Não").is_none() && opening_no("Abre o Discord e o YouTube não").is_none());
+        assert_eq!(opening_no("Não abre o"), Some((4, 4)));
+        assert_eq!(opening_no("Jarvis, não abre"), Some((12, 12)));
+        assert_eq!(opening_no("Não, abre"), Some((4, 5)));
+        assert_eq!(opening_no("Não, não, abre"), Some((10, 11)));
+        assert!(opening_no("Não").is_none() && opening_no("Abre o Discord e o YouTube não").is_none());
     }
 
     #[test]
