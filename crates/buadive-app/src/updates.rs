@@ -11,7 +11,8 @@ use std::{
 };
 use tokio::io::AsyncWriteExt;
 
-const REPO: &str = "AliSharjeell/BUADive";
+// This modified version updates only from itself: the original releases would undo its changes.
+const REPO: &str = "gabrielflorianoo/BUADive---Fixed";
 const LIMIT: u64 = 128 * 1024 * 1024;
 
 #[derive(Deserialize)]
