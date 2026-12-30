@@ -147,8 +147,8 @@ fn switch_wait(tool: &str, args: &Value, on_shell: bool, from_start: bool, in_br
 }
 
 /// Texts from this length on are put in as a whole. Letter by letter took up to 2.8 seconds in a
-/// real session.
-const AT_ONCE: usize = 120;
+/// real session, and in a page that was busy three letters of 877 got lost.
+const AT_ONCE: usize = 80;
 
 impl ToolExecutor {
     /// Writes a long text with one paste and gives the clipboard back. False if nothing arrived,

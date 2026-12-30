@@ -423,6 +423,11 @@ impl AgentHarness {
         // A page that is still white would only be judged "not done", and then the model has to be
         // asked once more. Four of five wrong verdicts in a real session were pages that loaded.
         while begun.elapsed() < Duration::from_millis(3500) && !self.hub.is_cancelled() {
+            // Where the page is did not change since the last reading, and the picture is enough to
+            // see that it is not white.
+            let front = buadive_cursor::front_app_window().unwrap_or(0);
+            let area = self.preparer.fresh_snapshot(Duration::from_secs(8)).filter(|s| s.window.hwnd == front).and_then(|s| buadive_uia::view::page(&s));
+            if area.zip(buadive_cursor::ScreenPrint::capture(front)).is_some_and(|(p, print)| !print.is_plain((p.left, p.top, p.right, p.bottom))) { break; }
             let Some(now) = self.preparer.glance(&self.executor.uia).await else { break };
             // A game has no names either, but it is not one plain color.
             let plain = buadive_uia::view::page(&now).zip(buadive_cursor::ScreenPrint::capture(now.window.hwnd))
