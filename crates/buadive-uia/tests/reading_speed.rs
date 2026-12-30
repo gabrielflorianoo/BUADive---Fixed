@@ -85,19 +85,39 @@ fn ways_to_read_a_page() {
         measure("only texts, 5 facts, no live elements", FEW, false, &texts);
         measure("everything, 3 facts", &FEW[..3], false, &everything);
         // The whole tree in one answer.
-        for (name, props, full) in [("tree in one go, 17 facts", ALL, true), ("tree in one go, 17 facts, no live elements", ALL, false), ("tree in one go, 5 facts, no live elements", FEW, false)] {
-            let req = request(props, full, TreeScope_Subtree);
-            req.SetTreeFilter(&useful).unwrap();
-            let (mut times, mut n) = (Vec::new(), 0usize);
+        let control = uia.ControlViewCondition().unwrap();
+        let content = uia.ContentViewCondition().unwrap();
+        let active_or_text = uia.CreateOrCondition(&active, &kind(UIA_TextControlTypeId)).unwrap();
+        let active_or_text_visible = uia.CreateAndCondition(&visible, &active_or_text).unwrap();
+        let found: Vec<String> = { let req = request(ALL, true, TreeScope_Element); let a = uia.ElementFromHandle(window).unwrap().FindAllBuildCache(TreeScope_Subtree, &useful, &req).unwrap();
+            (0..a.Length().unwrap()).filter_map(|i| a.GetElement(i).ok()).map(|e| e.CachedName().unwrap_or_default().to_string()).collect() };
+        for (name, props, filter) in [("useful, 17 facts", ALL, &useful), ("useful, 5 facts", FEW, &useful), ("visible, 17 facts", ALL, &visible), ("control view, 17 facts", ALL, &control), ("control view, 5 facts", FEW, &control),
+            ("content view, 17 facts", ALL, &content), ("pressable or text, visible, 17 facts", ALL, &active_or_text_visible), ("everything, 17 facts", ALL, &everything)] {
+            let req = request(props, true, TreeScope_Subtree);
+            req.SetTreeFilter(filter).unwrap();
+            let (mut times, mut names, mut shown) = (Vec::new(), Vec::new(), 0);
             for _ in 0..9 {
                 let b = Instant::now();
-                let root = uia.ElementFromHandleBuildCache(window, &req).unwrap();
-                fn count(e: &IUIAutomationElement) -> usize { unsafe { let Ok(kids) = e.GetCachedChildren() else { return 1 }; 1 + (0..kids.Length().unwrap_or(0)).filter_map(|i| kids.GetElement(i).ok()).map(|k| count(&k)).sum::<usize>() } }
-                n = count(&root);
+                let Ok(root) = uia.ElementFromHandleBuildCache(window, &req) else { continue };
+                (names, shown) = (Vec::new(), 0);
+                fn walk(e: &IUIAutomationElement, names: &mut Vec<String>, shown: &mut usize) { unsafe {
+                    names.push(e.CachedName().unwrap_or_default().to_string());
+                    *shown += usize::from(e.CachedIsOffscreen().is_ok_and(|o| !o.as_bool()));
+                    if let Ok(kids) = e.GetCachedChildren() { for i in 0..kids.Length().unwrap_or(0) { if let Ok(k) = kids.GetElement(i) { walk(&k, names, shown); } } }
+                } }
+                walk(&root, &mut names, &mut shown);
                 times.push(b.elapsed().as_secs_f64() * 1000.0);
             }
-            show(name, times, n);
+            if times.is_empty() { println!("[READ] tree, {name}: refused"); continue; }
+            show(&format!("tree in one go, {name}"), times, names.len());
+            let missing: Vec<&String> = found.iter().filter(|f| !names.contains(f)).take(5).collect();
+            let more: Vec<&String> = names.iter().filter(|f| !f.is_empty() && !found.contains(f)).take(6).collect();
+            println!("[READ]    visible {shown}, missing {missing:?}, more {more:?}");
         }
+        let (mut a, mut b2) = (Vec::new(), Vec::new());
+        for _ in 0..9 { let b = Instant::now(); let n = rt.block_on(engine.list_windows()).unwrap().len(); a.push(b.elapsed().as_secs_f64() * 1000.0); let b = Instant::now(); let _ = uia.ElementFromHandle(window); b2.push(b.elapsed().as_secs_f64() * 1000.0); let _ = n; }
+        show("the list of windows", a, 0);
+        show("the window element alone", b2, 0);
         // From the page itself, without the browser's own frame.
         if let Ok(doc) = uia.ElementFromHandle(window).and_then(|r| r.FindFirst(TreeScope_Subtree, &kind(UIA_DocumentControlTypeId))) {
             let req = request(ALL, true, TreeScope_Element);
