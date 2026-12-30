@@ -221,3 +221,34 @@ async fn what_loading_looks_like() {
         let _ = buadive_cursor::manage_window_hwnd(w.hwnd, buadive_cursor::WindowAction::Close);
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Lab"]
+async fn lab_paste() {
+    let desk = desk_on("note", "note", |_, _| json!({"done": "x"}).to_string()).await;
+    let field = uia().snapshot_window(desk.hwnd, 90).await.unwrap().nodes.iter().find(|n| n.name == "Note" && n.role == "edit").cloned();
+    println!("[LAB] field {field:?}");
+    let (x, y) = field.unwrap().center();
+    let _ = buadive_cursor::mouse_click(desk.hwnd, x, y, false, false);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let say = |what: &'static str| { let desk = &desk; async move { let t = uia().focused_text().await; println!("[LAB] {what}: title {:?}, field {:?} letters, starts {:?}", buadive_cursor::window_title(desk.hwnd), t.as_ref().map(|t| t.chars().count()), t.map(|t| t.chars().take(30).collect::<String>())); } };
+    say("clicked").await;
+    buadive_cursor::clipboard_write_text("plain way ").unwrap();
+    buadive_cursor::send_hotkey("ctrl+v").unwrap();
+    for ms in [30, 100, 300, 600] { tokio::time::sleep(Duration::from_millis(ms)).await; say("written the plain way").await; }
+    let lent = buadive_cursor::clipboard_lend_text("lent way ").unwrap();
+    println!("[LAB] lent {lent}, holds {}", buadive_cursor::clipboard_holds_text("lent way "));
+    buadive_cursor::send_hotkey("ctrl+v").unwrap();
+    for ms in [30, 100, 300, 600] { tokio::time::sleep(Duration::from_millis(ms)).await; say("written the lent way").await; }
+    for pace in [1u64, 2, 4] {
+        buadive_cursor::send_hotkey("ctrl+a").unwrap();
+        buadive_cursor::send_hotkey("backspace").unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let begun = std::time::Instant::now();
+        let text: String = (0..400).map(|i| char::from(b'a' + (i % 26) as u8)).collect();
+        buadive_cursor::type_unicode_text(&text).unwrap();
+        println!("[LAB] typed 400 letters in {:?} (round {pace})", begun.elapsed());
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        say("typed").await;
+    }
+}

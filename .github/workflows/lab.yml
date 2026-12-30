@@ -18,7 +18,4 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: cargo test --locked -p buadive-uia --test reading_speed -- --ignored --nocapture --test-threads=1
-        env:
-          SMALL: "1"
-      - run: cargo test --locked -p buadive-uia --test reading_speed -- --ignored --nocapture --test-threads=1
+      - run: cargo test --locked -p buadive-agent --test speed -- lab_paste --ignored --nocapture --test-threads=1
