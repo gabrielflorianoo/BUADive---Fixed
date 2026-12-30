@@ -497,6 +497,7 @@ pub fn is_allowed_tool(tool: &str) -> bool {
             | "clear_annotations"
             | "move_notch"
             | "set_volume"
+            | "media"
             | "move_reply"
             | "listen"
             | "wait"
