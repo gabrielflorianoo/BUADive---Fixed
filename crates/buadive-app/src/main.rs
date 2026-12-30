@@ -417,6 +417,11 @@ fn run_gui(rt: tokio::runtime::Runtime) -> Result<()> {
         open_companion: Arc::clone(&open_companion),
     });
     notch::spawn_dynamic_notch(notch_shared)?;
+    if let Some(dir) = AppConfig::config_path().parent() {
+        if just_updated(&dir.join("last-version.txt"), env!("CARGO_PKG_VERSION")) {
+            buadive_cursor::reply::say(concat!("Atualizado para a versão ", env!("CARGO_PKG_VERSION"), "."));
+        }
+    }
 
     let deps = Arc::new(companion::AppDeps {
         harness,
@@ -442,6 +447,26 @@ fn run_gui(rt: tokio::runtime::Runtime) -> Result<()> {
     // Nor may this process linger: the updated one waits only a few seconds for it to end.
     rt.shutdown_timeout(Duration::from_secs(2));
     result
+}
+
+/// Remembers the version that ran, and tells whether another one ran the last time. Without this
+/// there is no telling whether "Install and restart" did anything.
+fn just_updated(file: &Path, version: &str) -> bool {
+    let before = std::fs::read_to_string(file).ok();
+    if before.as_deref() != Some(version) {
+        let _ = std::fs::write(file, version);
+    }
+    before.is_some_and(|b| b != version)
+}
+
+#[test]
+fn a_new_version_is_told_once() {
+    let file = std::env::temp_dir().join(format!("buadive-version-{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    assert!(!just_updated(&file, "2.1.1"), "the first run");
+    assert!(just_updated(&file, "2.1.2"));
+    assert!(!just_updated(&file, "2.1.2"));
+    let _ = std::fs::remove_file(&file);
 }
 
 /// "Para tudo" drops the task and everything waiting. "Feche o BUA Dive" ends the program, after
