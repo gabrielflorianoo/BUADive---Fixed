@@ -633,18 +633,63 @@ impl AppConfig {
     }
 
     pub fn load() -> Self {
-        let path = Self::config_path();
-        if let Ok(raw) = std::fs::read_to_string(&path) {
-            if let Ok(mut cfg) = serde_json::from_str::<Self>(&raw) {
-                cfg.normalize_model_variant();
-                // Retire the original 24-round default for existing installations.
-                if cfg.max_steps == 24 { cfg.max_steps = 0; }
-                cfg.voice.prefer_portuguese();
-                cfg.byok.adopt_opencode_go_key();
-                return cfg;
+        let mut cfg = Self::load_from(&Self::config_path());
+        cfg.normalize_model_variant();
+        // Retire the original 24-round default for existing installations.
+        if cfg.max_steps == 24 { cfg.max_steps = 0; }
+        cfg.voice.prefer_portuguese();
+        cfg.byok.adopt_opencode_go_key();
+        cfg
+    }
+
+    /// The saved settings. A file that is damaged, or holds something this version does not know,
+    /// must never reset everything: what can be read is kept, and the last good copy stands in
+    /// for a file that cannot be read at all.
+    fn load_from(path: &std::path::Path) -> Self {
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            return std::fs::read_to_string(path.with_extension("backup.json")).ok()
+                .and_then(|raw| Self::read(&raw)).unwrap_or_default();
+        };
+        let raw = raw.trim_start_matches('\u{feff}');
+        if let Ok(cfg) = serde_json::from_str(raw) {
+            return cfg;
+        }
+        // It is about to be written over. Keep it.
+        let _ = std::fs::copy(path, path.with_extension("unreadable.json"));
+        Self::read(raw)
+            .or_else(|| std::fs::read_to_string(path.with_extension("backup.json")).ok().and_then(|raw| Self::read(&raw)))
+            .unwrap_or_default()
+    }
+
+    /// Every setting of `raw` that can be understood, the others as they are from the start.
+    /// None if it is not JSON.
+    fn read(raw: &str) -> Option<Self> {
+        let saved: serde_json::Value = serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok()?;
+        saved.as_object()?;
+        let mut kept = serde_json::to_value(Self::default()).ok()?;
+        Self::keep(&mut kept, "", &saved);
+        serde_json::from_value(kept).ok()
+    }
+
+    fn keep(all: &mut serde_json::Value, at: &str, saved: &serde_json::Value) {
+        let Some(saved) = saved.as_object() else { return };
+        for (key, value) in saved {
+            let with = |value: serde_json::Value| {
+                let mut trial = all.clone();
+                trial.pointer_mut(at)?.as_object_mut()?.insert(key.clone(), value);
+                serde_json::from_value::<Self>(trial.clone()).is_ok().then_some(trial)
+            };
+            if let Some(trial) = with(value.clone()) {
+                *all = trial;
+            } else if let Some(list) = value.as_array() {
+                // One account that cannot be read does not take the others with it.
+                let good = list.iter().filter(|one| with(serde_json::Value::Array(vec![(*one).clone()])).is_some()).cloned().collect();
+                if let Some(trial) = with(serde_json::Value::Array(good)) { *all = trial; }
+            } else {
+                let at = format!("{at}/{}", key.replace('~', "~0").replace('/', "~1"));
+                Self::keep(all, &at, value);
             }
         }
-        Self::default()
     }
 
     /// Migrates legacy combined Antigravity IDs like `"gemini-helium-low"` into clean base model
@@ -692,9 +737,22 @@ impl AppConfig {
                 .with_context(|| format!("failed to create config dir {}", parent.display()))?;
         }
         let body = serde_json::to_string_pretty(self)?;
-        std::fs::write(&path, body)
-            .with_context(|| format!("failed to write config {}", path.display()))?;
-        Ok(())
+        Self::write(&path, &body).with_context(|| format!("failed to write config {}", path.display()))
+    }
+
+    /// Writes beside the file and then puts it in its place, so that a PC that freezes or a
+    /// program that is closed meanwhile leaves the old settings and not half a file.
+    fn write(path: &std::path::Path, body: &str) -> std::io::Result<()> {
+        use std::io::Write;
+        if std::fs::read_to_string(path).is_ok_and(|old| serde_json::from_str::<Self>(&old).is_ok()) {
+            std::fs::copy(path, path.with_extension("backup.json"))?;
+        }
+        let new = path.with_extension("new.json");
+        let mut file = std::fs::File::create(&new)?;
+        file.write_all(body.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&new, path)
     }
 
     pub fn model_display_name(&self) -> String {
@@ -823,5 +881,28 @@ mod tests {
         for p in ProviderKind::all() {
             assert_eq!(ProviderKind::from_id(p.id()), Some(p.clone()));
         }
+    }
+
+    #[test]
+    fn settings_survive_a_damaged_or_unknown_file() {
+        let dir = std::env::temp_dir().join(format!("bua-config-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let mine = AppConfig { model: "mine".into(), think_ahead: false, ..AppConfig::default() };
+        let body = serde_json::to_string_pretty(&mine).unwrap();
+        AppConfig::write(&path, &body).unwrap();
+        AppConfig::write(&path, &body).unwrap();
+        // Cut off in the middle: the copy stands in.
+        std::fs::write(&path, &body[..body.len() / 2]).unwrap();
+        let back = AppConfig::load_from(&path);
+        assert!(back.model == "mine" && !back.think_ahead);
+        // One thing that is unknown and one that is missing lose only themselves.
+        let mut odd = serde_json::to_value(&mine).unwrap();
+        odd["notch_mode"] = "from the future".into();
+        odd["voice"].as_object_mut().unwrap().remove("n_threads");
+        std::fs::write(&path, odd.to_string()).unwrap();
+        let back = AppConfig::load_from(&path);
+        assert!(back.model == "mine" && !back.think_ahead);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
