@@ -75,7 +75,7 @@ Portuguese speech recognition runs on the CPU in two passes. Vosk shows tentativ
 
 ### Works while you talk
 
-**Live chat** (Settings, on by default) starts each complete request while you are still talking: the model can click, type, scroll or search before you finish. A search for YouTube or Google is written in that page's search box as you say it, and sent when you finish. A second, cheap model also plans the request you are still saying. Sending, deleting, buying, closing and shutting down wait for the end of the sentence. A correction such as "não, abre o outro" drops what you took back. This needs the precise speech model ("alta precisão"), and uses more of your provider quota.
+**Live chat** (Settings, on by default) starts each complete request while you are still talking: the model can click, type, scroll or search before you finish. A search for YouTube or Google is written in that page's search box as you say it, and sent when you finish. A second, cheap model also plans the request you are still saying. Sending, deleting, buying and shutting down wait for the end of the sentence, and so does closing unless the words leave no doubt. A correction such as "não, abre o outro" drops what you took back. This needs the precise speech model ("alta precisão"), and uses more of your provider quota.
 
 Any part of a request starts once it is complete, not only the ones that open or search something. "Abra o Paint, desenhe uma flor e pinte ela" opens Paint at "Paint" and has the model working on the drawing before you say how to paint it. A question followed by a story is answered during the story.
 
