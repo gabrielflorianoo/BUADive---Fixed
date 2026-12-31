@@ -13,13 +13,13 @@ use std::sync::{Arc, Mutex};
 const MAX_RECIPES: usize = 400;
 /// All of it together, in bytes.
 const MAX_FILE: usize = 256 * 1024;
-const MAX_STEPS: usize = 10;
+const MAX_STEPS: usize = 20;
 const MAX_TEXT: usize = 300;
 
 /// Tools that mean the same on any screen: no numbers of elements, no positions.
 const ANYWHERE: &[&str] = &[
     "open_url", "open_app", "open_path", "switch_tab", "window_control", "focus_window", "hotkey", "scroll", "type_text", "click",
-    "clipboard_write", "fill_drawing", "wait", "move_notch", "move_reply", "set_volume", "media", "set_brightness",
+    "repeat", "clipboard_write", "fill_drawing", "wait", "move_notch", "move_reply", "set_volume", "media", "set_brightness",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -54,7 +54,12 @@ pub(crate) fn blind(tool: &str, args: &Value) -> bool {
     let look = args["look"].is_string();
     let placed = ["id", "x", "y", "at", "from_x", "from_id", "one_of", "pick", "watch_id", "strokes"].iter().any(|k| !args[*k].is_null());
     let named = tool != "click" || look || args["name"].as_str().is_some_and(|n| !n.trim().is_empty());
-    ANYWHERE.contains(&tool) && !placed && named && crate::guard::check(tool, args, "", false, None) == crate::guard::Verdict::Go
+    // A repeat is as blind as what it repeats.
+    let inside = tool != "repeat" || args["steps"].as_array().is_some_and(|all| all.iter().all(|s| {
+        let tool = s["tool"].as_str().unwrap_or("");
+        tool != "repeat" && blind(tool, &s["args"])
+    }));
+    ANYWHERE.contains(&tool) && !placed && named && inside && crate::guard::check(tool, args, "", false, None) == crate::guard::Verdict::Go
 }
 
 /// Words that point at something on the screen or in the conversation.
@@ -143,6 +148,33 @@ fn difference(old: &str, new: &str) -> Option<(String, String)> {
     (names(x) && names(y)).then(|| (part(old, x), part(new, y)))
 }
 
+/// Every text in the arguments of a step, however deep. A remembered look is not text.
+fn texts(value: &Value) -> Vec<&str> {
+    match value {
+        Value::String(text) => vec![text],
+        Value::Array(all) => all.iter().flat_map(texts).collect(),
+        Value::Object(map) => map.iter().filter(|(k, _)| *k != "look" && *k != "tool").flat_map(|(_, v)| texts(v)).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn swap_all(value: &mut Value, old: &str, new: &str) -> bool {
+    match value {
+        Value::String(text) => match swapped(text, old, new) {
+            Some(to) => { *text = to; true }
+            None => false,
+        },
+        Value::Array(all) => all.iter_mut().fold(false, |found, v| swap_all(v, old, new) | found),
+        Value::Object(map) => map.iter_mut().filter(|(k, _)| *k != "look" && *k != "tool").fold(false, |found, (_, v)| swap_all(v, old, new) | found),
+        // "Baixa 5" and then "baixa 10": the number of rounds.
+        Value::Number(n) => match (old.parse::<u64>(), new.parse::<u64>()) {
+            (Ok(old), Ok(new)) if n.as_u64() == Some(old) => { *value = json!(new); true }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 /// Whom a message goes to and what is deleted or bought is thought about every time.
 fn delicate(request: &str) -> bool {
     use speech::Risk::*;
@@ -155,7 +187,7 @@ impl Recipe {
     fn adapted(&self, request: &str) -> Option<(Vec<(String, Value)>, String)> {
         let (old, new) = difference(&self.request, request).filter(|_| self.exact)?;
         // Most requests of the same kind fail here, before the costly questions.
-        if !self.steps.iter().any(|(_, args)| args.as_object().into_iter().flatten().any(|(k, v)| k != "look" && v.as_str().is_some_and(|v| swapped(v, &old, &new).is_some()))) {
+        if !self.steps.iter().any(|(_, args)| swap_all(&mut args.clone(), &old, &new)) {
             return None;
         }
         let asked = |t: &str| speech::parts(t).iter().filter(|p| p.asks).count();
@@ -165,11 +197,7 @@ impl Recipe {
         let mut found = false;
         let steps = self.steps.iter().map(|(tool, args)| {
             let mut args = args.clone();
-            for (key, value) in args.as_object_mut().into_iter().flatten() {
-                if let Some(to) = value.as_str().filter(|_| key != "look").and_then(|v| swapped(v, &old, &new)) {
-                    (*value, found) = (json!(to), true);
-                }
-            }
+            found |= swap_all(&mut args, &old, &new);
             (tool.clone(), args)
         }).collect();
         let summary = swapped(&self.summary, &old, &new).unwrap_or_else(|| "Feito.".into());
@@ -225,6 +253,20 @@ impl Trail {
         self.bound = true;
     }
 
+    /// Where the trail stands now.
+    pub(crate) fn mark(&self) -> (usize, bool) {
+        (self.steps.len(), self.bound)
+    }
+
+    /// A plan with a repeat worked: what was recorded round by round becomes the plan itself.
+    pub(crate) fn repeated<'a>(&mut self, mark: (usize, bool), plan: impl Iterator<Item = (&'a str, &'a Value)>, app: &str) {
+        self.steps.truncate(mark.0);
+        self.bound = mark.1;
+        for (tool, args) in plan {
+            self.add(tool, args, None, app);
+        }
+    }
+
     /// The plan depended on what was open, and is worked out anew each time. Repeated blindly,
     /// "feche o bloco de notas" would close the first of two.
     pub(crate) fn only_now(&mut self) {
@@ -263,7 +305,10 @@ impl Recipes {
         }
         // Text that the model made up must be new each time. Text from the request is the same.
         let said = request.to_lowercase();
-        let made_up = trail.steps.iter().any(|(_, a)| a["text"].as_str().is_some_and(|t| !said.contains(&t.trim().to_lowercase())));
+        let unsaid = |t: &str| !t.contains("{n}") && !t.contains("{item}") && !said.contains(&t.trim().to_lowercase());
+        let made_up = trail.steps.iter().any(|(tool, a)| a["text"].as_str().is_some_and(unsaid) || tool == "repeat" && (
+            texts(&a["items"]).into_iter().any(unsaid)
+                || a["steps"].as_array().is_some_and(|all| all.iter().any(|s| s["args"]["text"].as_str().is_some_and(unsaid)))));
         // "Qual…?" has another answer each time.
         let asks = request.contains('?') || speech::parts(request).iter().any(|p| plain(&p.text).first().is_some_and(|w| matches!(w.as_str(), "qual" | "quais" | "quem" | "quando" | "onde" | "como" | "quanto" | "que")))
             // "Veja minha cota": the answer of last time is not the answer of today.
@@ -326,7 +371,7 @@ impl Recipes {
                 (score >= 0.5).then(|| {
                     let steps: Vec<String> = r.steps.iter().take(6).map(|(t, a)| {
                         if a["look"].is_string() { return format!("{t} on a place without a name"); }
-                        let args: String = a.to_string().chars().take(140).collect();
+                        let args: String = a.to_string().chars().take(if t == "repeat" { 500 } else { 140 }).collect();
                         format!("{t} {args}")
                     }).collect();
                     (score, format!("- \"{}\": {}", r.request, steps.join(" → ")))
@@ -473,5 +518,17 @@ mod tests {
             recipes.learn(&format!("abre o site numero{i} teste{i}"), trail(&[("open_url", json!({"url": "https://a.b"}))]), "ok");
         }
         assert_eq!(recipes.with(|l| l.len()), MAX_RECIPES);
+    }
+
+    #[test]
+    fn a_repeat_is_remembered_and_runs_again_for_another_number() {
+        let (recipes, mut trail) = (Recipes::default(), Trail::default());
+        let plan = json!({"times": 5, "steps": [{"tool": "hotkey", "args": {"keys": "pagedown"}}]});
+        trail.only_now();
+        trail.repeated((0, false), [("repeat", &plan)].into_iter(), "brave.exe");
+        recipes.learn("desce a lista 5 vezes", trail, "Desci 5 vezes.");
+        let again = recipes.replay("desce a lista 8 vezes", "brave.exe", |_| true).expect("adapted");
+        assert!(again.adapted && again.plan.contains("\"times\":8"), "{}", again.plan);
+        assert!(recipes.replay("desce a lista 5 vezes", "brave.exe", |_| true).is_some_and(|a| !a.adapted));
     }
 }

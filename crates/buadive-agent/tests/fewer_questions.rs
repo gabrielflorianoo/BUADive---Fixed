@@ -241,6 +241,19 @@ async fn a_pick_is_asked_on_its_own_once_the_list_is_there() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "Opens a stand-in program"]
+async fn a_repeat_runs_every_round_after_one_question() {
+    let desk = desk("repeat", BUTTONS.len(), |_, _| {
+        json!({"steps": [{"tool": "repeat", "args": {"items": BUTTONS.map(|b| b.0), "steps": [{"tool": "click", "args": {"name": "{item}"}}]}},
+            {"tool": "done", "args": {"summary": "Exportei os pedidos pendentes."}}]}).to_string()
+    }).await;
+    let (out, _) = desk.ask("Entra nos pedidos e exporta os pendentes").await;
+    assert!(out.success);
+    assert_eq!(desk.pressed(), BUTTONS.map(|b| b.0), "each once, in order");
+    assert_eq!(desk.asked.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Opens a stand-in program"]
 async fn a_button_that_takes_seconds_is_waited_for() {
     let desk = desk_slow("slow", BUTTONS.len(), Some(2300), whole_plan).await;
     let (out, _) = desk.ask("Entra nos pedidos e exporta os pendentes").await;

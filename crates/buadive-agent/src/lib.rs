@@ -21,6 +21,7 @@ mod proof;
 mod real_eye;
 mod read;
 mod recipes;
+mod repeat;
 mod reflex;
 pub mod arena;
 pub mod controller;

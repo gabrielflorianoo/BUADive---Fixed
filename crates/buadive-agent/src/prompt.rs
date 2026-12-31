@@ -35,6 +35,7 @@ click {id|name,of?|at|x,y,double?,right?,if_there?} or click {pick} (pick: a tar
 set_volume {to:0-100|mute:true|false} is the computer's volume, exact and at once | media {action:"pause|play",of?:"music|video"} for what plays in any program, also behind others | set_brightness {to:0-100|by:20} of a notebook | remind {in:seconds|at:"HH:MM",text} tells the user then
 hotkey {keys:"ctrl+l",x?,y?} | scroll {direction,amount?:6,id?}
 wait {ms, wait_for?|wait_gone?|watch_id?|watch_name?+current_value?|watch_text?|until_change?|wait_for_button?:"A|B"} wakes the moment the text appears, disappears or changes, or a new chat reply comes after watch_text. Never while the user is speaking. Not after a click just to let the screen settle: the next look waits for that by itself.
+repeat {times|items:[..]|while_there:name,steps} for actions that come back ({item},{n}); never send/delete
 clipboard_read {} | clipboard_write {text,paste?,x?,y?} paste:true for long text
 clipboard_copy_files {paths,paste?,as_image?} | drag_drop {from_id|from_name,to_window?,to_id?,to_x?,to_y?}
 snippet {window?,crop?:"photo|canvas|content",name?,id?,x?,y?,width?,height?,max_width?,attach?,copy_to_clipboard?,save_path?} cuts out a picture and copies it

@@ -3787,6 +3787,13 @@ impl AgentHarness {
                         }
                         steps
                     };
+                    let asked_to_repeat = batch_steps.iter().any(|s| s.tool == "repeat");
+                    let original = if asked_to_repeat { batch_steps.clone() } else { Vec::new() };
+                    let batch_steps = crate::repeat::unroll(batch_steps, pre_batch_snap.as_ref());
+                    // Kept as the repeat itself once all of it worked, never as the rounds it took.
+                    let kept = asked_to_repeat.then(|| (trail.mark(), original.into_iter().skip(streamed_actions_in_turn).collect::<Vec<_>>()));
+                    if asked_to_repeat { trail.only_now(); }
+                    let (mut skip_until, mut round_window) = (0, 0);
                     let batch_len = batch_steps.len();
                     let mut part_done: Option<String> = None;
                     let mut part_held = false;
@@ -3887,7 +3894,46 @@ impl AgentHarness {
                     // The step before ran on without a look at the screen.
                     let mut ran_on = false;
                     'steps: for (idx, mut planned) in batch_steps.into_iter().enumerate() {
-                        if selects_all[idx] { continue; }
+                        if selects_all[idx] || idx < skip_until { continue; }
+                        if planned.tool == crate::repeat::REFUSED {
+                            batch_reports.push(format!("- repeat not run: {}.", planned.args["why"].as_str().unwrap_or("")));
+                            batch_failed = true;
+                            trail.failed();
+                            break;
+                        }
+                        if planned.tool == crate::repeat::CHECK {
+                            if self.hub.is_cancelled() {
+                                aborted = true;
+                                final_summary = "Cancelled by user.".into();
+                                break;
+                            }
+                            // Only the latest rounds are worth telling the model about.
+                            if batch_reports.len() > 30 { batch_reports.drain(5..batch_reports.len() - 20); }
+                            let (round, of) = (planned.args["round"].as_u64().unwrap_or(1), planned.args["of"].as_u64().unwrap_or(1));
+                            if let Some(fresh) = self.executor.read().await {
+                                let window = fresh.window.hwnd;
+                                last_snap = Some(fresh);
+                                exec_gate.note_dom_refreshed();
+                                unseen = false;
+                                if round == 1 {
+                                    round_window = window;
+                                } else if planned.args["same_window"] == true && window != round_window {
+                                    batch_reports.push(format!("- repeat stopped before round {round} of {of}: another window came up. Look at the current screen and go on from there."));
+                                    batch_failed = true;
+                                    trouble = true;
+                                    break;
+                                }
+                            }
+                            if let Some(name) = planned.args["while_there"].as_str() {
+                                if self.comes_up(name, 0, "").await.is_none() {
+                                    skip_until = idx + 1 + planned.args["skip"].as_u64().unwrap_or(0) as usize;
+                                    batch_reports.push(format!("- repeat over after {} rounds: \"{name}\" is no longer there.", round - 1));
+                                    continue;
+                                }
+                            }
+                            self.live_status.write().thinking_text = format!("Repeating: {round} of {of}");
+                            continue;
+                        }
                         // Never replay an action that already executed incrementally during streaming!
                         let step_seq = (idx + 1) as u64;
                         let step_key = ActionKey {
@@ -4925,6 +4971,10 @@ impl AgentHarness {
 
                     if let Some(ref flag) = self.dom_watch_flag {
                         flag.store(cfg.dom_event_steering, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    if let Some((mark, steps)) = kept.filter(|_| !batch_failed && !aborted) {
+                        let app = last_snap.as_ref().map_or("", |s| s.window.process_name.as_str());
+                        trail.repeated(mark, steps.iter().map(|s| (s.tool.as_str(), &s.args)), app);
                     }
                     if !batch_reports.is_empty() {
                         last_action_report = batch_reports.join("\n");
