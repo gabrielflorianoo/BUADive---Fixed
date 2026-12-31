@@ -309,7 +309,7 @@ struct Job {
     id: u64,
     pcm: Vec<f32>,
     vocab: Vocabulary,
-    options: Arc<RunOptions>,
+    cancel: Cancel,
 }
 
 /// Leaves one core for the rest of the computer, which matters on old quad-cores.
@@ -326,13 +326,52 @@ pub struct PreciseWorker {
     jobs: mpsc::Sender<Job>,
     results: mpsc::Receiver<(u64, Result<String>)>,
     state: Arc<AtomicU8>,
-    running: Option<(u64, usize, Arc<RunOptions>)>,
+    running: Option<(u64, usize, Cancel)>,
+    cloud: bool,
     /// Answer for the current recording, kept until `finish` takes it.
     answer: Option<Result<String>>,
     next: u64,
 }
 
+#[derive(Clone)]
+enum Cancel {
+    Local(Arc<RunOptions>),
+    Cloud(Arc<std::sync::atomic::AtomicBool>),
+}
+
 impl PreciseWorker {
+    /// Reads with Whisper on OpenRouter. `report` hears how long each answer took, or why
+    /// there was none.
+    pub fn cloud(key: &str, report: impl Fn(std::result::Result<u128, String>) + Send + 'static) -> Option<Self> {
+        let engine = crate::cloud::Cloud::new(key).map_err(|e| tracing::warn!("Cloud transcription unavailable: {e:#}")).ok()?;
+        let (jobs, job_rx) = mpsc::channel::<Job>();
+        let (result_tx, results) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("buadive-voice-cloud".into())
+            .spawn(move || {
+                while let Ok(mut job) = job_rx.recv() {
+                    while let Ok(newer) = job_rx.try_recv() {
+                        job = newer;
+                    }
+                    let Cancel::Cloud(stale) = &job.cancel else { continue };
+                    let started = Instant::now();
+                    let result = engine.transcribe(&job.pcm, stale);
+                    if !stale.load(Ordering::SeqCst) {
+                        report(result.as_ref().map(|_| started.elapsed().as_millis()).map_err(|e| format!("{e:#}")));
+                    }
+                    if result_tx.send((job.id, result)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self { jobs, results, state: Arc::new(AtomicU8::new(READY)), running: None, cloud: true, answer: None, next: 1 })
+    }
+
+    pub fn is_cloud(&self) -> bool {
+        self.cloud
+    }
+
     /// `None` when the model is not installed. `on_ready` runs once it can be used.
     pub fn start(model: PathBuf, on_ready: impl FnOnce() + Send + 'static) -> Option<Self> {
         if !model.is_file() {
@@ -366,7 +405,8 @@ impl PreciseWorker {
                         job = newer;
                     }
                     let started = Instant::now();
-                    let result = engine.run(&job.pcm, &job.vocab, &job.options);
+                    let Cancel::Local(options) = &job.cancel else { continue };
+                    let result = engine.run(&job.pcm, &job.vocab, options);
                     tracing::info!(
                         "Precise pass: {:.1}s of audio in {}ms",
                         job.pcm.len() as f32 / 16_000.0,
@@ -378,7 +418,7 @@ impl PreciseWorker {
                 }
             })
             .ok()?;
-        Some(Self { jobs, results, state, running: None, answer: None, next: 1 })
+        Some(Self { jobs, results, state, running: None, cloud: false, answer: None, next: 1 })
     }
 
     pub fn available(&self) -> bool {
@@ -392,22 +432,24 @@ impl PreciseWorker {
     /// Starts recognizing a recording and drops any older one.
     pub fn submit(&mut self, pcm: &[f32], vocab: Vocabulary) -> Result<()> {
         self.cancel();
-        let options = Arc::new(RunOptions::new()?);
+        let cancel = if self.cloud { Cancel::Cloud(Default::default()) } else { Cancel::Local(Arc::new(RunOptions::new()?)) };
         let id = self.next;
         self.next += 1;
         self.jobs
-            .send(Job { id, pcm: pcm.to_vec(), vocab, options: Arc::clone(&options) })
+            .send(Job { id, pcm: pcm.to_vec(), vocab, cancel: cancel.clone() })
             .ok()
             .context("O reconhecimento preciso parou")?;
-        self.running = Some((id, pcm.len(), options));
+        self.running = Some((id, pcm.len(), cancel));
         Ok(())
     }
 
     /// The user kept talking: free the CPU right away.
     pub fn cancel(&mut self) {
         self.answer = None;
-        if let Some((_, _, options)) = self.running.take() {
-            let _ = options.terminate();
+        match self.running.take() {
+            Some((_, _, Cancel::Local(options))) => { let _ = options.terminate(); }
+            Some((_, _, Cancel::Cloud(stale))) => stale.store(true, Ordering::SeqCst),
+            None => {}
         }
     }
 

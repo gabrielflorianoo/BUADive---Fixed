@@ -240,6 +240,20 @@ fn run_with_config(
 
     // Loads in the background. Vosk answers alone until it is ready or if it is missing.
     let mut precise = match engine {
+        Some(TranscribeEngine::Vosk(_)) if cfg.cloud_transcription && !cfg.openrouter_api_key.trim().is_empty() => {
+            ui.write().backend_label = "Português (Brasil) · Whisper na nuvem".into();
+            let ui = Arc::clone(ui);
+            PreciseWorker::cloud(&cfg.openrouter_api_key, move |answer| {
+                let mut st = ui.write();
+                match answer {
+                    Ok(ms) => {
+                        st.backend_label = format!("Português (Brasil) · Whisper na nuvem ({:.1} s)", ms as f64 / 1000.0);
+                        st.last_error = None;
+                    }
+                    Err(why) => st.last_error = Some(why),
+                }
+            })
+        }
         Some(TranscribeEngine::Vosk(_)) => {
             let ui = Arc::clone(ui);
             PreciseWorker::start(
@@ -760,7 +774,7 @@ fn run_continuous_listening(
             if matches!(stt, TranscribeEngine::Vosk(_)) {
                 if voiced {
                     if let Some(worker) = precise.as_deref_mut().filter(|w| w.available() && !w.pending()) {
-                        if opening.should_check(&last_partial, phrase.len()) {
+                        if (!worker.is_cloud() || phrase.len() >= opening.checked + 16_000) && opening.should_check(&last_partial, phrase.len()) {
                             worker.submit(&phrase[pieces.from..], corrector.vocabulary())?;
                         }
                     }

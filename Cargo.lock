@@ -300,11 +300,13 @@ name = "buadive-voice"
 version = "2.0.1"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "buadive-core",
  "cpal",
  "libloading 0.8.9",
  "ort",
  "parking_lot",
+ "reqwest",
  "serde",
  "serde_json",
  "tokio",

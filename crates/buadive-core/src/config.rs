@@ -266,6 +266,12 @@ pub struct VoiceConfig {
     pub vad_silence_ms: u64,
     pub n_threads: i32,
     pub use_vulkan: bool,
+    /// Whisper on OpenRouter reads the speech instead of the local precise model. The audio
+    /// leaves the computer.
+    #[serde(default)]
+    pub cloud_transcription: bool,
+    #[serde(default)]
+    pub openrouter_api_key: String,
     /// Context-aware phonetic normalization for app names & visible controls (never rewrites quoted/dictated text)
     #[serde(default = "default_true")]
     pub contextual_correction: bool,
@@ -369,6 +375,8 @@ impl Default for VoiceConfig {
             steer_word_stride: 3,
             vad_silence_ms: 780,
             n_threads: 4,
+            cloud_transcription: false,
+            openrouter_api_key: String::new(),
             use_vulkan: false,
             contextual_correction: true,
             speaker_filter_enabled: false,

@@ -73,6 +73,10 @@ BUA Dive saves time by deciding which work Windows can do locally and which deci
 
 Portuguese speech recognition runs on the CPU in two passes. Vosk shows tentative words while you speak. When you pause, a FastConformer model transcribes the whole phrase again and favors command verbs, installed apps and visible controls. The same model also keeps reading the unfinished sentence while you talk, so an app or site opens as soon as its name is heard: in "open Brave and go to Wikipedia", Brave comes forward at "Brave" and the page loads at "Wikipedia". The final phrase passes through the speaker and echo checks before dispatch. Short stop commands can interrupt a running task. The [voice steerer](crates/buadive-voice/src/steerer.rs) retains live three-word steering for the legacy English models.
 
+### Slow computer? Cloud transcription
+
+In **Settings → Voice**, paste your OpenRouter API key and turn on **Cloud transcription**. Whisper Large V3 then reads your speech online instead of the local precise model. It is off by default. While it is on, what the microphone picks up as speech is sent to OpenRouter and the provider it picks, and is billed to your account. The key is kept in `config.json` on your computer. The voice line shows how long the last answer took.
+
 ### Works while you talk
 
 **Live chat** (Settings, on by default) starts each complete request while you are still talking: the model can click, type, scroll or search before you finish. A search for YouTube or Google is written in that page's search box as you say it, and sent when you finish. A second, cheap model also plans the request you are still saying. Sending, deleting, buying and shutting down wait for the end of the sentence, and so does closing unless the words leave no doubt. A correction such as "não, abre o outro" drops what you took back. This needs the precise speech model ("alta precisão"), and uses more of your provider quota.

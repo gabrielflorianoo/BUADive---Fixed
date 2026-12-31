@@ -1,3 +1,4 @@
+mod cloud;
 pub mod capture;
 pub mod corrector;
 pub mod ffi;

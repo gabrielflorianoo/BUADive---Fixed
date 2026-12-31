@@ -130,6 +130,7 @@ pub struct CompanionState {
     anthropic_key_edit: TextEdit,
     anthropic_url_edit: TextEdit,
     gemini_key_edit: TextEdit,
+    openrouter_key_edit: TextEdit,
     gemini_url_edit: TextEdit,
     opencode_go_key_edit: TextEdit,
 
@@ -194,6 +195,7 @@ impl CompanionState {
             anthropic_key_edit: TextEdit::new(&cfg.api().anthropic_api_key),
             anthropic_url_edit: TextEdit::new(&cfg.api().anthropic_base_url),
             gemini_key_edit: TextEdit::new(&cfg.api().gemini_api_key),
+            openrouter_key_edit: TextEdit::new(&cfg.voice.openrouter_api_key),
             gemini_url_edit: TextEdit::new(&cfg.api().gemini_base_url),
             opencode_go_key_edit: TextEdit::new(&cfg.api().opencode_go_api_key),
             recording_hotkey: false,
@@ -325,6 +327,7 @@ impl CompanionState {
             anthropic_key_edit: TextEdit::new(""),
             anthropic_url_edit: TextEdit::new(""),
             gemini_key_edit: TextEdit::new(""),
+            openrouter_key_edit: TextEdit::new(""),
             gemini_url_edit: TextEdit::new(""),
             opencode_go_key_edit: TextEdit::new(""),
             recording_hotkey: false,
@@ -868,6 +871,7 @@ impl CompanionState {
         api.gemini_api_key = self.gemini_key_edit.text.trim().to_string();
         api.gemini_base_url = self.gemini_url_edit.text.trim().to_string();
         api.opencode_go_api_key = self.opencode_go_key_edit.text.trim().to_string();
+        self.cfg_snapshot.voice.openrouter_api_key = self.openrouter_key_edit.text.trim().to_string();
 
         if let Some(ref deps) = self.deps {
             let account = self.cfg_snapshot.account_id(&self.cfg_snapshot.provider);
@@ -875,7 +879,12 @@ impl CompanionState {
                 .providers
                 .for_account(account)
                 .invalidate_readiness(&self.cfg_snapshot.provider);
+            let heard_by = |c: &buadive_core::config::VoiceConfig| c.cloud_transcription.then(|| c.openrouter_api_key.clone());
+            let changed = heard_by(&deps.config.read().voice) != heard_by(&self.cfg_snapshot.voice);
             *deps.config.write() = self.cfg_snapshot.clone();
+            if changed {
+                deps.voice.reload(self.cfg_snapshot.voice.clone());
+            }
             crate::notch::wake();
         }
         if save_to_disk {
@@ -2400,7 +2409,27 @@ fn build_models_pane(s: &CompanionState, k: &Kit) -> El {
                     s.commit_config(true);
                 },
                 k,
-            )),
+            ))
+            .child(toggle_row(
+                "Cloud transcription (OpenRouter)",
+                "Whisper reads your speech online, for slow computers. Your voice is sent to OpenRouter and the provider it picks, and it uses your credits. Needs the key below.",
+                s.cfg_snapshot.voice.cloud_transcription,
+                "sw-cloud-transcription",
+                |s: &mut CompanionState| {
+                    s.cfg_snapshot.voice.cloud_transcription = !s.cfg_snapshot.voice.cloud_transcription;
+                    s.commit_config(true);
+                },
+                k,
+            ))
+            .child(field_label("OpenRouter API key"))
+            .child(TextInput::new(&s.openrouter_key_edit)
+                .secure()
+                .width(None)
+                .placeholder("sk-or-...")
+                .on_edit(|s: &mut CompanionState| &mut s.openrouter_key_edit)
+                .on_blur(|s: &mut CompanionState, _| s.commit_config(true))
+                .build(k)
+                .label("OpenRouter API key")),
     );
 
     // Clean Controls card (NO BYOK keys here — BYOK lives in OpenAI / Anthropic / Gemini under Model!)
