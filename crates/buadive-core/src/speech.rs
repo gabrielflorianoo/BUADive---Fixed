@@ -135,7 +135,10 @@ pub fn parts(text: &str) -> Vec<Part> {
 /// Parts of an unfinished sentence that can no longer change, because the next one began.
 pub fn settled_parts(partial: &str) -> Vec<Part> {
     let mut all = parts(partial);
-    all.pop();
+    // "... e depois": the user moved on, so the last part is complete too.
+    if !(moves_on(partial) && all.last().is_some_and(|p| p.asks && p.text.split_whitespace().count() >= 2)) {
+        all.pop();
+    }
     all
 }
 
@@ -170,8 +173,24 @@ fn asks(text: &str) -> bool {
 
 /// Whether one part is an order or a question. A whole command that needs no verb, such as "tela
 /// cheia" or "volume 50", is one too.
+/// Ends in words that only lead to the next request.
+fn moves_on(text: &str) -> bool {
+    let said: Vec<String> = text.split_whitespace().map(|w| fold(&w.to_lowercase()).trim_matches(|c: char| !c.is_alphanumeric()).to_owned()).filter(|w| !w.is_empty()).collect();
+    let said = said.join(" ");
+    [" e depois", " e ai", " e em seguida", " e entao", " depois disso", " feito isso"].iter().any(|end| said.ends_with(end))
+}
+
+/// "Quero saber o preço do dólar" asks as much as "qual é o preço do dólar".
+fn wants_to(words: &Words) -> bool {
+    let words = words.clone().trimmed();
+    let said = words.plain();
+    let said = said.strip_prefix("eu ").unwrap_or(&said);
+    ["quero saber", "quero ver", "quero ouvir", "queria saber", "queria ver", "queria ouvir", "gostaria de saber", "gostaria de ver", "preciso saber", "preciso ver"]
+        .iter().any(|start| said.strip_prefix(start).is_some_and(|rest| rest.starts_with(' ')))
+}
+
 fn asks_as(words: &Words, said: &str) -> bool {
-    order(words) || question(words) || said.trim_end().ends_with('?')
+    wants_to(words) || order(words) || question(words) || said.trim_end().ends_with('?')
         || words.clone().trimmed().plain.first().is_some_and(|w| ORDERS_FIRST.contains(&w.as_str()))
         || crate::portuguese::canonical(said).is_some()
 }
@@ -340,7 +359,7 @@ pub fn opening_no(text: &str, doing: Option<&str>) -> No {
 /// "Abre o Discord, não, abre o YouTube": the user took the first one back while speaking. `None` if
 /// nothing was. The "não" needs its comma, as "fecha o Paint, não salva" takes nothing back.
 pub fn taken_back_midway(text: &str) -> Option<String> {
-    let no = |w: &str| fold(&w.to_lowercase()).trim_end_matches([',', '.', '!', ';', '…']) == "nao";
+    let no = |w: &str| matches!(fold(&w.to_lowercase()).trim_end_matches([',', '.', '!', ';', '…']), "nao" | "alias");
     let all = parts(text);
     let mut kept: Vec<String> = Vec::new();
     let mut dropped = false;
@@ -1173,5 +1192,18 @@ mod ai_heard {
         for text in ["Desliga o microfone", "Fecha o bloco de notas", "Para de desenhar", "Para tudo"] {
             assert!(!super::is_voice_off(text) && !super::is_quit(text), "{text}");
         }
+    }
+
+    #[test]
+    fn a_request_is_complete_when_the_user_moves_on() {
+        for said in ["pesquise gatos persas no youtube e depois", "Abre o bloco de notas, e em seguida"] {
+            assert_eq!(super::settled_parts(said).len(), 1, "{said}");
+        }
+        for said in ["pesquise gatos persas", "pesquise gatos e cachorros", "me lembra de ligar depois"] {
+            assert!(super::settled_parts(said).is_empty(), "{said}");
+        }
+        assert!(super::parts("quero saber o preço do dólar hoje")[0].asks);
+        assert!(!super::parts("quero vermelho")[0].asks);
+        assert_eq!(super::taken_back_midway("abre o Discord aliás, abre o Spotify").map(|t| t.to_lowercase()).as_deref(), Some("abre o spotify"));
     }
 }

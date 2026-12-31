@@ -37,6 +37,9 @@ pub enum SteerSignal {
     /// The request the user is still saying. It only lets the agent get ready, such as by
     /// opening the app it is about. A `Part` or the final sentence takes its place.
     Draft,
+    /// Words of a search still being said, for the box of the site. Never sends it. `text`
+    /// holds them and `stable_prefix` names the site.
+    Typing,
     DirectLocal,
     AppendDependency,
     ParallelPrep,
@@ -216,6 +219,12 @@ impl SteerEvent {
         Self { signal: SteerSignal::Draft, ..Self::part(text, so_far, index) }
     }
 
+    pub fn typing(site: &str, words: impl Into<String>) -> Self {
+        let words = words.into();
+        let count = words.split_whitespace().count();
+        Self { signal: SteerSignal::Typing, stable_prefix: site.into(), ..Self::voice_partial(words.clone(), words, count) }
+    }
+
     pub fn speech_pause(heard: impl Into<String>) -> Self {
         Self { signal: SteerSignal::SpeechPause, ..Self::prepare_session(heard) }
     }
@@ -339,7 +348,7 @@ impl SteerEvent {
     }
 
     pub fn is_user_intent(&self) -> bool {
-        !matches!(self.signal, SteerSignal::FirstStep | SteerSignal::Part | SteerSignal::Draft) && matches!(
+        !matches!(self.signal, SteerSignal::FirstStep | SteerSignal::Part | SteerSignal::Draft | SteerSignal::Typing) && matches!(
             self.source,
             SteerSource::VoicePartial
                 | SteerSource::VoiceFinal

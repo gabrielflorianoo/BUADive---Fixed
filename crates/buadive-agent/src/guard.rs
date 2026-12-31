@@ -1,7 +1,7 @@
 //! Keeps a misheard sentence from destroying something. While the user still speaks, closing,
 //! deleting and buying wait for the end, unless the words leave no doubt. After the end, the
 //! request must still ask for it and name the window.
-use buadive_core::speech::{asks_for, closes_without_doubt, closing, names_window, Closed, Risk};
+use buadive_core::speech::{asks_for, closing, names_window, Closed, Risk};
 use buadive_uia::{UiNode, WindowInfo};
 use serde_json::Value;
 use std::sync::Mutex;
@@ -123,11 +123,8 @@ pub(crate) fn check(tool: &str, args: &Value, said: &str, ended: bool, front: Op
         front.is_some_and(|w| names_window(said, &format!("{} {title}", w.title), &w.process_name)) || (front.is_none() || !title.is_empty()) && names_window(said, title, title)
     };
     if !ended {
-        return match risk {
-            Risk::Send if asked => Verdict::Go,
-            Risk::Close if whole && closes_without_doubt(said) && (tool != "window_control" || named()) => Verdict::Go,
-            _ => Verdict::Wait,
-        };
+        // Nothing that cannot be taken back runs before the end: "não, o outro" may still come.
+        return Verdict::Wait;
     }
     let fine = match risk {
         // Sending keeps its own checks.
@@ -189,13 +186,13 @@ mod tests {
         assert_eq!(ask("Feche o Brave", true, &brave), Verdict::Go);
         // Still speaking: only a sentence without doubt closes.
         assert_eq!(ask("Feche o bloco de notas", false, &notes), Verdict::Wait);
-        assert_eq!(ask("Feche o bloco de notas e não salve", false, &notes), Verdict::Go);
+        assert_eq!(ask("Feche o bloco de notas e não salve", false, &notes), Verdict::Wait);
         assert_eq!(ask("Feche o bloco de notas e não salve", false, &brave), Verdict::Wait);
         // A story that mentions it.
         assert_eq!(ask("ontem eu quase fechei o bloco de notas sem salvar", false, &notes), Verdict::Wait);
         assert!(matches!(ask("Escreva no bloco de notas a história de ontem", true, &notes), Verdict::Ask(_)));
         assert_eq!(check("hotkey", &json!({"keys": "alt+f4"}), "abre o Discord", false, Some(&notes)), Verdict::Wait);
-        assert_eq!(check("click", &json!({"name": "Não salvar"}), "Feche o bloco de notas e não salve", false, Some(&notes)), Verdict::Go);
+        assert_eq!(check("click", &json!({"name": "Não salvar"}), "Feche o bloco de notas e não salve", false, Some(&notes)), Verdict::Wait);
     }
 
     #[test]
@@ -274,7 +271,8 @@ mod tests {
             assert_eq!(check(tool, &args, "qualquer coisa", false, Some(&chat)), Verdict::Go, "{tool}");
         }
         let send = json!({"text": "oi", "name": "Conversar com @amigo", "press_enter": true});
-        assert_eq!(check("type_text", &send, "mande oi para o meu amigo", false, Some(&chat)), Verdict::Go);
+        assert_eq!(check("type_text", &send, "mande oi para o meu amigo", false, Some(&chat)), Verdict::Wait);
+        assert_eq!(check("type_text", &send, "mande oi para o meu amigo", true, Some(&chat)), Verdict::Go);
         assert_eq!(check("type_text", &send, "ontem ele me contou uma coisa", false, Some(&chat)), Verdict::Wait);
         let shell = window("cmd", "cmd.exe");
         assert!(matches!(check("type_text", &json!({"text": "del /q *", "press_enter": true}), "liste os arquivos", true, Some(&shell)), Verdict::Ask(_)));

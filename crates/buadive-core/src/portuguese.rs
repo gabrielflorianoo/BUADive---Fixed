@@ -503,6 +503,13 @@ fn runnable(partial: &str, mut steps: Vec<String>, started: bool) -> Vec<String>
 
 /// The name at the start of an unfinished sentence, when nobody extends it into another
 /// one. Trust it only after the live text stays the same for a moment.
+/// The site and words of a search, to be shown in the site's box while it is still being said.
+pub fn search_so_far(part: &str) -> Option<(&'static str, String)> {
+    let command = canonical(part)?;
+    [("youtube", "search youtube for "), ("google", "search google for ")].into_iter()
+        .find_map(|(site, start)| command.strip_prefix(start).map(|words| (site, words.to_string())))
+}
+
 pub fn named_app(partial: &str) -> Option<String> {
     const WHOLE_NAMES: &[&str] = &[
         "calculator", "notepad", "whatsapp", "spotify", "discord", "gmail", "github", "instagram", "netflix",
@@ -1380,5 +1387,11 @@ mod tests {
         for text in ["Abre o Discord", "O que é isso", "para tudo", "Mande a foto", "a música toca alto"] {
             assert!(!is_fragment(text), "{text}");
         }
+    }
+
+    #[test]
+    fn a_search_can_be_read_before_it_ends() {
+        assert_eq!(super::search_so_far("pesquise gatos persas no youtube"), Some(("youtube", "gatos persas".into())));
+        assert_eq!(super::search_so_far("abre o bloco de notas"), None);
     }
 }

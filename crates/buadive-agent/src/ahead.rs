@@ -51,6 +51,11 @@ impl Prepared {
     }
 }
 
+/// The same words, however they were punctuated.
+fn words(part: &str) -> String {
+    part.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
 struct Job {
     parts: Vec<String>,
     begun: Instant,
@@ -76,19 +81,19 @@ impl Shelf {
         // Later parts were planned further from the screen they will meet.
         let prepared = if advice_only || n > 0 && !opens_only(&prepared) { prepared.advice() } else { prepared };
         let mut ready = self.ready.lock().unwrap_or_else(|e| e.into_inner());
-        ready.retain(|(p, _)| p != part);
+        ready.retain(|(p, _)| words(p) != words(part));
         ready.push((part.clone(), prepared));
         drop(ready);
         self.news.notify_one();
     }
 
     fn has(&self, part: &str) -> bool {
-        self.ready.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(p, _)| p == part)
+        self.ready.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(p, _)| words(p) == words(part))
     }
 
     fn pull(&self, part: &str) -> Option<Prepared> {
         let mut ready = self.ready.lock().unwrap_or_else(|e| e.into_inner());
-        let i = ready.iter().position(|(p, _)| p == part)?;
+        let i = ready.iter().position(|(p, _)| words(p) == words(part))?;
         Some(ready.remove(i).1)
     }
 }
@@ -126,7 +131,12 @@ pub(crate) struct Situation<'a> {
 
 impl Ahead {
     fn prepares(&self, part: &str) -> bool {
-        self.shelf.has(part) || self.job.as_ref().is_some_and(|j| j.parts.iter().any(|p| p == part) && !j.task.is_finished())
+        self.shelf.has(part) || self.job.as_ref().is_some_and(|j| j.parts.iter().any(|p| words(p) == words(part)) && !j.task.is_finished())
+    }
+
+    /// Whether a plan for these words is ready or on the way.
+    pub(crate) fn has(&self, part: &str) -> bool {
+        self.prepares(part)
     }
 
     /// Stops asking, and keeps what has arrived.
@@ -349,5 +359,8 @@ mod tests {
         assert!(ahead.advice(&parts[2]).is_some());
         ahead.cancel();
         assert!(ahead.take(&parts[0]).await.is_none());
+        // Planned while it was being said, and the finished sentence has a full stop.
+        ahead.shelf.put(&parts, false, &mut Vec::new(), r#"{"part":1,"steps":[{"tool":"open_url","args":{"url":"https://example.com"}}]}"#);
+        assert!(ahead.has("Abre o Mercado Livre.") && ahead.take("Abre o Mercado Livre.").await.is_some());
     }
 }

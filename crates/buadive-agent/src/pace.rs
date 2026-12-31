@@ -282,7 +282,8 @@ pub(crate) fn may_prepare(tool: &str, args: &Value) -> bool {
     // A search or a filled address would use words that may still change.
     let plain = |key: &str| args[key].as_str().is_none_or(|a| !a.contains('?') && !a.to_ascii_lowercase().contains("/search"));
     match tool {
-        "open_app" | "switch_tab" | "list_apps" | "list_windows" | "focus_window" | "inspect" | "screenshot" => true,
+        // Looking only: it costs nothing to have read before the request ends.
+        "open_app" | "switch_tab" | "list_apps" | "list_windows" | "focus_window" | "inspect" | "screenshot" | "read_page" => true,
         "open_url" | "open_path" => plain("url") && plain("path"),
         "window_control" => args["action"] == "focus",
         _ => false,

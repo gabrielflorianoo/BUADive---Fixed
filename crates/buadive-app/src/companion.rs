@@ -2597,6 +2597,17 @@ fn build_models_pane(s: &CompanionState, k: &Kit) -> El {
                 k,
             ))
             .child(toggle_row(
+                "Live chat",
+                "Starts each complete request while you are still talking: the model thinks and acts before you finish. Sending, deleting, buying and closing wait for the end.",
+                s.cfg_snapshot.early_thinking,
+                "sw-live-chat",
+                |s: &mut CompanionState| {
+                    s.cfg_snapshot.early_thinking = !s.cfg_snapshot.early_thinking;
+                    s.commit_config(true);
+                },
+                k,
+            ))
+            .child(toggle_row(
                 "Think ahead",
                 "A cheap model of the same provider plans the next part of a request while the current one is being done.",
                 s.cfg_snapshot.think_ahead,

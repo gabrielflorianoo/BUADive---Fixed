@@ -42,6 +42,8 @@ pub(crate) struct Live {
     parts: Vec<Part>,
     /// The model did at least one part, so the end needs a comparison.
     pub thought: bool,
+    /// The user turned live chat off: the model hears the whole sentence first.
+    pub model_waits: bool,
 }
 
 /// What is left once the sentence is complete.
@@ -69,6 +71,16 @@ impl Live {
             Some(_) => {}
             None => self.parts.push(part),
         }
+        // "Abre o Discord, não, abre o Spotify": what was taken back is not done any more.
+        if !draft && speech::taken_back_midway(&ev.stable_prefix).is_some() {
+            let kept = speech::parts(&speech::taken_back_midway(&ev.stable_prefix).unwrap_or_default());
+            for old in self.parts.iter_mut().take(index).filter(|p| matches!(p.state, State::New | State::Prepared | State::Held)) {
+                if !kept.iter().any(|k| speech::same_part(&k.text, &old.text)) {
+                    old.state = State::Done("taken back by the user".into());
+                    old.asks = false;
+                }
+            }
+        }
     }
 
     pub(crate) fn text(&self, i: usize) -> &str {
@@ -86,6 +98,7 @@ impl Live {
                 continue;
             }
             if self.parts[i].draft {
+                if self.model_waits { continue; }
                 self.thought = true;
                 return Next::Think(i);
             }
@@ -100,6 +113,7 @@ impl Live {
                     }
                     self.parts[i].state = State::Held;
                 }
+                None if self.model_waits => continue,
                 None => return Next::Think(i),
             }
         }
@@ -161,7 +175,8 @@ impl Live {
     pub(crate) fn finish(&self, sentence: &str, ran: &[(&'static str, Value)], apps: Option<&AppCatalog>) -> Rest {
         let mut used = vec![false; self.parts.len()];
         let (mut rest, mut so_far) = (Rest::default(), String::new());
-        for part in speech::parts(sentence) {
+        let meant = speech::taken_back_midway(sentence);
+        for part in speech::parts(meant.as_deref().unwrap_or(sentence)) {
             so_far = speech::join_parts([so_far.as_str(), &part.text]);
             let handled = (0..self.parts.len()).find(|&i| {
                 !used[i] && matches!(self.parts[i].state, State::Done(_)) && speech::same_part(&self.parts[i].text, &part.text)

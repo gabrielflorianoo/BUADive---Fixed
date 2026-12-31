@@ -770,6 +770,7 @@ fn run_continuous_listening(
                     heard.push(SteerEvent::first_step(command));
                 }
                 heard.extend(opening.next_parts());
+                heard.extend(opening.typing.take().map(|(site, words)| SteerEvent::typing(site, words)));
                 if voiced {
                     heard.extend(opening.draft(&last_partial, phrase.len()));
                 }
@@ -978,6 +979,10 @@ struct Opening {
     /// How long the part was when it was last drafted, and how often that happened.
     drafted_words: usize,
     drafts: u8,
+    /// The search being said: what the last reading held and how many words are shown.
+    query: (String, usize),
+    /// Words for the search box that are still to be sent.
+    typing: Option<(&'static str, String)>,
 }
 
 impl Opening {
@@ -1011,8 +1016,24 @@ impl Opening {
         self.asked |= buadive_core::speech::parts(text).iter().any(|p| p.asks);
         let bare = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
         let settled = buadive_core::speech::settled_parts(text);
-        let alike = settled.iter().zip(&self.before).take_while(|(p, before)| bare(&p.text) == **before).count();
+        // Heard alike twice, or followed by the next request already: its audio is complete then.
+        let all = buadive_core::speech::parts(text);
+        let alike = settled.iter().enumerate()
+            .take_while(|(i, p)| self.before.get(*i).is_some_and(|before| *before == bare(&p.text)) || all.get(i + 1).is_some_and(|next| next.asks))
+            .count();
         self.before = settled.iter().map(|p| bare(&p.text)).collect();
+        // Words heard the same twice are shown in the search box. The last one may be half said.
+        match all.last().and_then(|p| buadive_core::portuguese::search_so_far(&p.text)) {
+            Some((site, query)) => {
+                let same: Vec<&str> = query.split_whitespace().zip(self.query.0.split_whitespace()).take_while(|(a, b)| a == b).map(|(a, _)| a).collect();
+                let kept = same.len().min(query.split_whitespace().count().saturating_sub(1));
+                if kept > 0 && kept != self.query.1 {
+                    self.typing = Some((site, same[..kept].join(" ")));
+                }
+                self.query = (query, kept);
+            }
+            None => self.query = Default::default(),
+        }
         if alike > self.parts_sent {
             self.parts = settled[..alike].to_vec();
         }
@@ -1094,7 +1115,7 @@ impl Opening {
     fn draft(&mut self, live: &str, samples: usize) -> Option<SteerEvent> {
         use buadive_core::portuguese::{canonical, is_fragment};
         use buadive_core::speech;
-        const LEAST: usize = 32_000;
+        const LEAST: usize = 24_000;
         // Without the precise model the live text has to do.
         const NO_PRECISE: usize = 40_000;
         let text = if !self.heard.is_empty() { self.heard.as_str() } else if samples >= NO_PRECISE { live } else { return None };
@@ -1108,7 +1129,7 @@ impl Opening {
         // Again once much more was said about the same part.
         let grown = index + 1 == self.drafted && length >= self.drafted_words + 4;
         let waits = (index >= self.drafted || grown) && self.drafts < 4 && index >= self.parts_sent && index <= self.parts_sent.max(self.sent);
-        if !waits || !open.asks || length < 4 || canonical(&open.text).is_some()
+        if !waits || !open.asks || length < 3 || canonical(&open.text).is_some()
             // "Eu preciso que" says nothing yet.
             || length <= 6 && open.text.split_whitespace().last().is_some_and(|w| ["que", "você", "voce"].contains(&w.to_lowercase().as_str()))
             || is_fragment(&open.text) || speech::closing(&open.text).is_some()
@@ -1119,6 +1140,15 @@ impl Opening {
         let so_far = speech::join_parts(parts.iter().map(|p| p.text.as_str()));
         Some(SteerEvent::draft(open.text.clone(), so_far, index))
     }
+}
+
+#[test]
+fn a_search_is_shown_as_far_as_it_was_heard_twice() {
+    let mut o = Opening::default();
+    o.answer("pesquise gatos persas no youtube", 16_000);
+    assert_eq!(o.typing, None);
+    o.answer("pesquise gatos persas filhotes no youtube", 24_000);
+    assert_eq!(o.typing.take(), Some(("youtube", "gatos persas".into())));
 }
 
 #[test]
@@ -1226,13 +1256,12 @@ fn names_run_as_soon_as_the_precise_model_hears_them() {
     // Anything else goes to the agent as soon as the next part begins, or at a pause.
     let mut o = Opening::default();
     assert!(o.should_check("abra o paint e", second));
-    o.answer("Abra o Paint te e desenhe uma flor e pinte", 2 * second);
-    assert!(o.next_parts().is_empty(), "heard only once");
-    o.answer("Abra o Paint e desenhe uma flor e pinte", 2 * second);
-    assert!(o.next_parts().is_empty());
+    // One reading is enough for a part once the next request began.
+    o.answer("Abra o Paint e desenhe uma flor", 2 * second);
+    assert!(o.next_parts().iter().map(|e| e.text.as_str()).eq(["Abra o Paint"]));
     o.answer("Abra o Paint e desenhe uma flor e pinte ela", 2 * second);
     let parts: Vec<_> = o.next_parts().into_iter().map(|e| (e.text, e.stable_prefix, e.revision)).collect();
-    assert_eq!(parts, [("Abra o Paint".into(), "Abra o Paint".into(), 0), ("desenhe uma flor".to_string(), "Abra o Paint, desenhe uma flor".to_string(), 1)]);
+    assert_eq!(parts, [("desenhe uma flor".to_string(), "Abra o Paint, desenhe uma flor".to_string(), 1)]);
     assert!(o.next_parts().is_empty());
     o.paused("Abra o Paint e desenhe uma flor e pinte de");
     assert!(o.next_parts().is_empty(), "more words must follow");

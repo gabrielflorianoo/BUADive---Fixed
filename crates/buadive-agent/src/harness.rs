@@ -237,6 +237,20 @@ impl AgentHarness {
             .is_some_and(|l| crate::local::is_opening(&l) || buadive_core::portuguese::is_instant(&ev.text))
     }
 
+    /// Writes the words of a search still being said in the box of the page in front, so that
+    /// they are seen as they are said. Nothing is sent: the finished request does the search.
+    pub async fn preview_search(&self, site: &str, words: &str) {
+        let Some(snap) = self.executor.look().await else { return };
+        if !buadive_uia::is_browser_process(&snap.window.process_name) || !snap.window.title.to_lowercase().contains(site) {
+            return;
+        }
+        if let Some(field) = search_field(&snap.nodes) {
+            if let Err(e) = self.executor.uia.set_value(&field.id, words).await {
+                tracing::debug!("Could not show the search being said: {e:#}");
+            }
+        }
+    }
+
     /// Waits until the screen shows what the last step promised and has the element the next one
     /// needs. Costs nothing when both are there already.
     #[allow(clippy::too_many_arguments)]
@@ -843,6 +857,7 @@ impl AgentHarness {
         self.settle_question(&mut input);
         settle_no(&mut input);
         let (mut ears, mut live) = (Ears::new(steer_rx, input.utterance), Live::default());
+        live.model_waits = !cfg.early_thinking;
         let steer_rx = &mut ears;
         // The number of the spoken part that the model works on.
         let mut thinking: Option<usize> = None;
@@ -1296,6 +1311,7 @@ impl AgentHarness {
                     }
                 }
                 (live, thinking, opened_while_speaking) = (Live::default(), None, false);
+                live.model_waits = !cfg.early_thinking;
                 (next_part, asked_for, trail) = (None, None, Trail::default());
                 (drafting, draft_asked) = (false, false);
                 ahead.cancel();
@@ -1545,6 +1561,7 @@ impl AgentHarness {
                 // Only got ready so far: the finished request is worked on as a whole.
                 let untouched = done.is_empty() && !live.has_worked();
                 (live, opened_while_speaking) = (Live::default(), false);
+                live.model_waits = !cfg.early_thinking;
                 if !untouched {
                     told = rest.told;
                 }
@@ -1614,7 +1631,7 @@ impl AgentHarness {
                         local_steps.push_back(ev.text);
                     }
                 // Words still being said are not part of the request yet. `Ears` keeps them.
-                } else if !matches!(ev.signal, SteerSignal::SpeechPause | SteerSignal::Draft | SteerSignal::Part) {
+                } else if !matches!(ev.signal, SteerSignal::SpeechPause | SteerSignal::Draft | SteerSignal::Part | SteerSignal::Typing) {
                     if let Some(change) = agenda::route(&input, &ev) {
                         transition = Some(change);
                         continue 'planning;
@@ -2315,7 +2332,12 @@ impl AgentHarness {
             let mut paper = None;
             // The same request again needs no model, and the second AI may have a plan by now.
             let part = thinking.filter(|_| !drafting).map(|i| live.text(i).to_string()).or_else(|| next_part.take());
-            let wanted = part.or_else(|| (round == 1 && input.is_final).then(|| input.text.clone()));
+            let wanted = part.or_else(|| (input.is_final && (round == 1 || ahead.has(&input.text))).then(|| input.text.clone()));
+            // While the words are still being said, the second AI plans them. The plan is used
+            // only if the finished request says exactly this.
+            if let Some(i) = thinking.filter(|_| drafting) {
+                ahead.start(&self.eye, &cfg, Situation { request: live.so_far(i), doing: "nothing yet: the user is still speaking", next: live.text(i), later: &[], advice_only: false, screen: crate::ahead::screen(last_snap.as_ref(), live.text(i)) });
+            }
             if asked_for.is_none() {
                 asked_for = wanted.clone();
             }
@@ -3247,7 +3269,12 @@ impl AgentHarness {
                                 local_steps.push_back(ev.text.clone());
                                 if !drafting { continue; }
                             }
-                            if drafting && (early || ev.is_user_intent() || ev.signal == SteerSignal::Part) {
+                            // The part being done was taken back: "não, abre o outro".
+                            let taken_back = thinking.is_some_and(|i| ev.signal == SteerSignal::Part
+                                && buadive_core::speech::taken_back_midway(&ev.stable_prefix).is_some_and(|kept| {
+                                    !buadive_core::speech::parts(&kept).iter().any(|k| buadive_core::speech::same_part(&k.text, live.text(i)))
+                                }));
+                            if taken_back || drafting && (early || ev.is_user_intent() || ev.signal == SteerSignal::Part) {
                                 // What the model was asked is out of date. Start again with all of it.
                                 (drafting, draft_asked, thinking, asked_for) = (false, false, None, None);
                                 if ev.is_user_intent() {
@@ -6172,6 +6199,16 @@ fn public_plan(raw: &str) -> Option<String> {
 fn ready_reply(raw: &str) -> bool {
     raw.trim().eq_ignore_ascii_case("READY") ||
         matches!(extract_decision(raw), Ok(AgentDecision::Done { summary, .. }) if summary.trim().eq_ignore_ascii_case("READY"))
+}
+
+/// The search box of a page: never the address bar, a password or the box of a chat.
+fn search_field(nodes: &[buadive_uia::UiNode]) -> Option<&buadive_uia::UiNode> {
+    nodes.iter().find(|n| {
+        let name = n.name.to_lowercase();
+        matches!(n.role.as_str(), "edit" | "combo") && n.is_enabled
+            && ["search", "pesquis", "busca"].iter().any(|w| name.contains(w))
+            && !["address", "endereço", "url", " or ", " ou ", "chat", "conversa", "mensage", "message", "senha", "password"].iter().any(|w| name.contains(w))
+    })
 }
 
 #[cfg(test)]

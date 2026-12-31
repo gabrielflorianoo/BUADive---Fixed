@@ -360,6 +360,12 @@ fn run_gui(rt: tokio::runtime::Runtime) -> Result<()> {
                     }
                     continue;
                 }
+                Ok(ev) if ev.signal == SteerSignal::Typing => {
+                    if !runner.status().running && settings.read().early_thinking {
+                        runner.preview_search(&ev.stable_prefix, &ev.text).await;
+                    }
+                    continue;
+                }
                 // Only an opening or a command that changes the view starts a task this early.
                 Ok(ev) if ev.signal == SteerSignal::FirstStep => {
                     if runner.status().running || !runner.runs_early(&ev) { continue; }
@@ -372,7 +378,7 @@ fn run_gui(rt: tokio::runtime::Runtime) -> Result<()> {
                 }
                 // Any other complete part of a sentence starts the work too, if it asks for something.
                 Ok(ev) if ev.signal == SteerSignal::Part => {
-                    if runner.status().running || !buadive_core::speech::parts(&ev.text).iter().any(|p| p.asks) { continue; }
+                    if runner.status().running || !settings.read().early_thinking || !buadive_core::speech::parts(&ev.text).iter().any(|p| p.asks) { continue; }
                     ev
                 }
                 Ok(ev) if ev.is_user_intent() => {
